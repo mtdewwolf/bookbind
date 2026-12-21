@@ -12,7 +12,14 @@ const engine: Provider = {
     return { providers: [], models: [{ id: modelId, name: "Rules", provider: "local" }] };
   },
   async generate(_model, { task }) {
-    if (task.skill === "discover") return extract(task.text);
+    if (
+      task.skill === "discover" ||
+      task.skill === "story-architect" ||
+      task.skill === "worldbuild" ||
+      task.skill === "character-forge" ||
+      task.skill === "reader-simulation"
+    )
+      return extract(task.text);
     if (task.skill === "continuity-check")
       return { replacement: task.diagnostic.expected, rationale: "This matches the approved fact." };
     return {
@@ -380,4 +387,29 @@ test("editorial prose and dialogue reviews require the latest non-empty scene an
   expect(
     after.messages.some((m) => m.role === "agent" && m.text.includes("Offline dialogue scan")),
   ).toBe(true);
+});
+
+test("specialized creative skills record their role and beta reader never mutates canon proposals", async () => {
+  const { studio, context, send, read } = await setup(new Providers());
+  await send({
+    type: "idea.submit",
+    ...context,
+    skill: "story-architect",
+    text: "Mira has amber eyes and must cross the frozen river before dawn.",
+  });
+  await studio.idle();
+  await send({
+    type: "idea.submit",
+    ...context,
+    skill: "reader-simulation",
+    text: "Sable has blue eyes. The lantern flickered as the pier doors slammed.",
+  });
+  await studio.idle();
+  const snap = read();
+  expect(snap.runs.map((r) => [r.skill, r.status])).toEqual([
+    ["story-architect", "completed"],
+    ["reader-simulation", "completed"],
+  ]);
+  expect(snap.canon.some((c) => c.name === "Mira")).toBe(true);
+  expect(snap.canon.some((c) => c.name === "Sable")).toBe(false);
 });

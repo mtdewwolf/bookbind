@@ -130,7 +130,34 @@ export class Providers implements Provider {
       case "opencode":
         return this.opencode.generate(active, prompt, signal, progress);
       case "local": {
-        if (job.task.skill === "discover") return extract(job.task.text);
+        if (job.task.skill === "discover" || job.task.skill === "character-forge")
+          return extract(job.task.text);
+        if (job.task.skill === "story-architect") {
+          const base = extract(job.task.text);
+          return {
+            reply:
+              "Offline Story Architect saved your beat note. Select an AI model for structural pacing and arc analysis.",
+            question: "What irreversible consequence follows if this turning point fails?",
+            proposals: base.proposals,
+          };
+        }
+        if (job.task.skill === "worldbuild") {
+          const base = extract(job.task.text);
+          return {
+            reply:
+              "Offline Worldbuilder saved your setting note. Select an AI model to stress-test world rules and ripple effects.",
+            question: "What practical cost or constraint keeps this part of the world grounded?",
+            proposals: base.proposals,
+          };
+        }
+        if (job.task.skill === "reader-simulation") {
+          const scan = analyzeProse(job.task.text, { format: job.book.project.format, maxNotes: 3 });
+          return {
+            reply: `Offline Beta Reader received your ${scan.metrics.words}-word passage (${scan.metrics.sentences} sentences) without looking at private story-bible spoilers. Select an AI model for a full first-time reader reaction.`,
+            question: "What should a first-time reader be wondering by the end of this passage?",
+            proposals: [],
+          };
+        }
         if (job.task.skill === "continuity-check") {
           const { expected, resolution } = job.task.diagnostic;
           return {

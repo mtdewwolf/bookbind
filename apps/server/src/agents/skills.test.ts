@@ -8,6 +8,7 @@ import {
   formatEditorialReview,
   instructions,
   proseRefineInput,
+  readerSimulationInput,
   type SkillId,
   skills,
 } from "./skills";
@@ -165,9 +166,18 @@ function assertOpenAiStrictSchema(node: unknown, path = "$") {
 }
 
 describe("Bstack skill registry and metadata", () => {
-  test("defines discover, continuity-check, prose-refine, and dialogue-review with read-only zero-tool capabilities", () => {
+  test("defines all registered Bstack skills with read-only zero-tool capabilities", () => {
     const ids = Object.keys(skills).sort() as SkillId[];
-    expect(ids).toEqual(["continuity-check", "dialogue-review", "discover", "prose-refine"]);
+    expect(ids).toEqual([
+      "character-forge",
+      "continuity-check",
+      "dialogue-review",
+      "discover",
+      "prose-refine",
+      "reader-simulation",
+      "story-architect",
+      "worldbuild",
+    ]);
 
     for (const id of ids) {
       const skill = skills[id];
@@ -876,5 +886,61 @@ describe("prose-refine and dialogue-review Bstack skills", () => {
     expect(rendered).toContain("What works:");
     expect(rendered).toContain("Suggestions:");
     expect(rendered).toContain("What does Mira fear finding inside?");
+  });
+});
+
+describe("specialized creative roles (story-architect, worldbuild, character-forge, reader-simulation)", () => {
+  test("reader-simulation excludes private story-bible canon spoilers", () => {
+    const book = makeBook({
+      canon: [
+        makeCanon({
+          name: "SecretTraitor",
+          status: "locked",
+          description: "Hidden plot twist the beta reader must never see.",
+        }),
+      ],
+    });
+    const run = makeRun({ skill: "reader-simulation" });
+    const prompt = instructions({
+      book,
+      run,
+      task: {
+        skill: "reader-simulation",
+        text: "The harbor bell tolled twice before Mira unlocked the pier gate.",
+      },
+    });
+    expect(prompt.data).not.toContain("SecretTraitor");
+    expect(prompt.data).not.toContain("Hidden plot twist");
+    const parsed = readerSimulationInput.parse(JSON.parse(prompt.data));
+    expect(parsed.currentNote).toContain("harbor bell");
+  });
+
+  test("worldbuild prioritizes world entities over unrelated canon kinds", () => {
+    const book = makeBook({
+      canon: [
+        makeCanon({
+          name: "Salt Charter",
+          kind: "rule",
+          status: "approved",
+          description: "No vessel sails after dusk.",
+          createdAt: 1,
+        }),
+        makeCanon({
+          name: "Side Note",
+          kind: "theme",
+          status: "approved",
+          description: "Longing.",
+          createdAt: 20,
+        }),
+      ],
+    });
+    const run = makeRun({ skill: "worldbuild" });
+    const prompt = instructions({
+      book,
+      run,
+      task: { skill: "worldbuild", text: "How does harbor trade work?" },
+    });
+    const parsed = discoverInput.parse(JSON.parse(prompt.data));
+    expect(parsed.establishedCanon[0]?.name).toBe("Salt Charter");
   });
 });

@@ -1,5 +1,13 @@
 import type { Canon } from "@bookbind/core";
-import type { Catalog, Change, Command, Receipt, Snapshot, Thread } from "@bookbind/core/protocol";
+import type {
+  Catalog,
+  Change,
+  Command,
+  CreativeSkill,
+  Receipt,
+  Snapshot,
+  Thread,
+} from "@bookbind/core/protocol";
 import {
   ArrowRight,
   BookOpen,
@@ -54,10 +62,16 @@ export function Conversation({
   onChangeReview,
   onSettings,
 }: ConversationProps) {
-  const [threadSelectId, ideaInputId, modelSelectId] = [useId(), useId(), useId()];
+  const [threadSelectId, ideaInputId, modelSelectId, roleSelectId] = [
+    useId(),
+    useId(),
+    useId(),
+    useId(),
+  ];
   const [notes] = useState(() => providedNotes ?? new Notes(book.project.id, dispatch));
   useSyncExternalStore(notes.subscribe, notes.snapshot, notes.snapshot);
   const [pendingModels, setPendingModels] = useState<Record<string, string>>({});
+  const [role, setRole] = useState<CreativeSkill>("discover");
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
 
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -132,7 +146,14 @@ export function Conversation({
     nearBottomRef.current = true;
     runBusy(`submit:${id}`, async () => {
       if (!(await notes.flush())) return;
-      await dispatch({ type: "idea.submit", projectId, threadId: id, modelId: selectedModel.id, text });
+      await dispatch({
+        type: "idea.submit",
+        projectId,
+        threadId: id,
+        modelId: selectedModel.id,
+        ...(role !== "discover" ? { skill: role } : {}),
+        text,
+      });
     });
   };
 
@@ -369,7 +390,7 @@ export function Conversation({
         </div>
         <p className="conversation-run-copy">{m.resolveRunFailureCopy(run)}</p>
         <div className="conversation-actions">
-          {run.skill === "discover" && sourceMessage && (
+          {m.isCreativeSkill(run.skill) && sourceMessage && (
             <>
               <button
                 type="button"
@@ -377,14 +398,16 @@ export function Conversation({
                 disabled={!selectedModel || retrying}
                 title={selectedModel ? undefined : "Select a model below to retry"}
                 onClick={() => {
-                  if (!thread || !selectedModel) return;
+                  if (!thread || !selectedModel || !m.isCreativeSkill(run.skill)) return;
                   nearBottomRef.current = true;
+                  const retrySkill = run.skill;
                   runBusy(`retry:${run.id}`, () =>
                     dispatch({
                       type: "idea.submit",
                       projectId,
                       threadId: thread.id,
                       modelId: selectedModel.id,
+                      ...(retrySkill !== "discover" ? { skill: retrySkill } : {}),
                       text: sourceMessage.text,
                     }),
                   );
@@ -505,7 +528,34 @@ export function Conversation({
         <label className="conversation-sr-only" htmlFor={ideaInputId}>
           Story idea
         </label>
-        {thread && notes.failed === thread.id ? (
+        <div className="conversation-role-row">
+          <label className="conversation-role-label" htmlFor={roleSelectId}>
+            Partner
+          </label>
+          <div className="conversation-select-box conversation-role-box">
+            <select
+              id={roleSelectId}
+              aria-label="Creative partner"
+              className="conversation-select conversation-role-select"
+              value={role}
+              disabled={!thread || isSubmitting}
+              onChange={(e) => setRole(e.target.value as CreativeSkill)}
+            >
+              {m.CREATIVE_ROLES.map((item) => (
+                <option key={item.skill} value={item.skill}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={13} className="conversation-chevron" aria-hidden="true" />
+          </div>
+          {thread && draft && notes.failed !== thread.id && (
+            <span className="note-status">
+              {notes.pending(thread.id) ? "Saving draft…" : "Draft saved · unsent"}
+            </span>
+          )}
+        </div>
+        {thread && notes.failed === thread.id && (
           <div className="note-status">
             Your draft is still here.
             <button
@@ -521,11 +571,7 @@ export function Conversation({
               Save in a new thread
             </button>
           </div>
-        ) : thread && draft ? (
-          <span className="note-status">
-            {notes.pending(thread.id) ? "Saving draft…" : "Draft saved · unsent"}
-          </span>
-        ) : null}
+        )}
         <textarea
           ref={textareaRef}
           id={ideaInputId}

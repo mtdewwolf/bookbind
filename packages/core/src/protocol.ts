@@ -38,11 +38,19 @@ export const message = z.strictObject({
   createdAt: timestamp,
   runId: id,
 });
+export const creativeSkills = [
+  "discover",
+  "story-architect",
+  "worldbuild",
+  "character-forge",
+  "reader-simulation",
+] as const;
+export type CreativeSkill = (typeof creativeSkills)[number];
 export const run = z.strictObject({
   id,
   threadId: id,
   modelId,
-  skill: z.enum(["discover", "continuity-check", "prose-refine", "dialogue-review"]),
+  skill: z.enum([...creativeSkills, "continuity-check", "prose-refine", "dialogue-review"]),
   createdAt: timestamp,
   status: z.enum(["running", "cancelled", "failed", "interrupted", "completed"]),
   error: z.string().max(500).nullable(),
@@ -134,6 +142,7 @@ export const command = z.discriminatedUnion("type", [
     ...scope,
     threadId: id,
     modelId,
+    skill: z.enum(creativeSkills).optional(),
     text: z
       .string()
       .min(1)

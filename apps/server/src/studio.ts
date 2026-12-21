@@ -26,7 +26,8 @@ function begin(
   let task: Job["task"];
   let text: string;
   if (cmd.type === "idea.submit") {
-    task = { skill: "discover", text: cmd.text };
+    const skill = cmd.skill ?? "discover";
+    task = { skill, text: cmd.text };
     text = cmd.text;
     if (thread.note?.text === text) delete thread.note;
   } else if (cmd.type === "editorial.review") {
@@ -94,21 +95,29 @@ function begin(
 function resolveResult(db: Library, book: Book, run: Run, task: Job["task"], raw: unknown) {
   const now = Date.now();
   let text: string;
-  if (task.skill === "discover") {
-    const data = skills.discover.output.parse(raw);
+  if (
+    task.skill === "discover" ||
+    task.skill === "story-architect" ||
+    task.skill === "worldbuild" ||
+    task.skill === "character-forge" ||
+    task.skill === "reader-simulation"
+  ) {
+    const data = skills[task.skill].output.parse(raw);
     text = [data.reply, data.question].filter(Boolean).join("\n\n");
-    for (const concept of data.proposals) {
-      const quote = task.text.includes(concept.quote) ? concept.quote : "";
-      book.canon.push({
-        ...concept,
-        quote,
-        id: uuid(),
-        createdAt: now,
-        version: 1,
-        status: "proposed",
-        sourceId: run.inputId,
-        origin: "agent",
-      });
+    if (task.skill !== "reader-simulation") {
+      for (const concept of data.proposals) {
+        const quote = task.text.includes(concept.quote) ? concept.quote : "";
+        book.canon.push({
+          ...concept,
+          quote,
+          id: uuid(),
+          createdAt: now,
+          version: 1,
+          status: "proposed",
+          sourceId: run.inputId,
+          origin: "agent",
+        });
+      }
     }
   } else if (task.skill === "prose-refine" || task.skill === "dialogue-review") {
     const data = skills[task.skill].output.parse(raw);

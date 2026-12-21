@@ -31,6 +31,10 @@ export type Job = {
   run: Run;
   task:
     | { skill: "discover"; text: string }
+    | { skill: "story-architect"; text: string }
+    | { skill: "worldbuild"; text: string }
+    | { skill: "character-forge"; text: string }
+    | { skill: "reader-simulation"; text: string }
     | {
         skill: "continuity-check";
         diagnostic: Diagnostic;

@@ -208,6 +208,29 @@ export function formatTime(timestamp: number): string {
   }
 }
 
+export const CREATIVE_ROLES: ReadonlyArray<{
+  skill: "discover" | "story-architect" | "worldbuild" | "character-forge" | "reader-simulation";
+  label: string;
+}> = [
+  { skill: "discover", label: "Story partner" },
+  { skill: "story-architect", label: "Story architect" },
+  { skill: "worldbuild", label: "Worldbuilder" },
+  { skill: "character-forge", label: "Character dev" },
+  { skill: "reader-simulation", label: "Beta reader" },
+];
+
+export function isCreativeSkill(
+  skill: Run["skill"] | undefined,
+): skill is "discover" | "story-architect" | "worldbuild" | "character-forge" | "reader-simulation" {
+  return (
+    skill === "discover" ||
+    skill === "story-architect" ||
+    skill === "worldbuild" ||
+    skill === "character-forge" ||
+    skill === "reader-simulation"
+  );
+}
+
 export function resolveActivityStage(run: Run, progress: Record<string, string>): string {
   const stage = progress[run.id]?.trim();
   if (stage) return stage;
@@ -218,6 +241,14 @@ export function resolveActivityStage(run: Run, progress: Record<string, string>)
       return "Reviewing scene prose…";
     case "dialogue-review":
       return "Reviewing scene dialogue…";
+    case "story-architect":
+      return "Shaping story structure…";
+    case "worldbuild":
+      return "Developing world details…";
+    case "character-forge":
+      return "Exploring character depth…";
+    case "reader-simulation":
+      return "Reading as a first-time reader…";
     default:
       return "Reading your note…";
   }
@@ -231,6 +262,14 @@ export function formatSkillRole(skill: Run["skill"] | undefined): string {
       return "Prose editor";
     case "dialogue-review":
       return "Dialogue editor";
+    case "story-architect":
+      return "Story architect";
+    case "worldbuild":
+      return "Worldbuilder";
+    case "character-forge":
+      return "Character dev";
+    case "reader-simulation":
+      return "Beta reader";
     default:
       return "Story partner";
   }

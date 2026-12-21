@@ -536,6 +536,32 @@
   background-color: var(--panel);
 }
 
+.conversation-role-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.conversation-role-label {
+  font-size: 0.72rem;
+  font-weight: 550;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.conversation-role-box {
+  width: auto;
+  min-width: 8.25rem;
+  max-width: 11.5rem;
+}
+
+.conversation-role-select {
+  padding-top: 0.2rem;
+  padding-bottom: 0.2rem;
+  font-size: 0.76rem;
+}
+
 .conversation-textarea {
   width: 100%;
   min-height: 4.75rem;
@@ -623,4 +649,7 @@
 .note-status {
   font-size: 13px;
   color: var(--muted-foreground);
+}
+.conversation-role-row .note-status {
+  margin-left: auto;
 }
