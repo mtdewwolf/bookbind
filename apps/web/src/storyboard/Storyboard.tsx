@@ -136,6 +136,39 @@ export function Storyboard({ book, onOpenScene }: Props) {
       });
       return;
     }
+    const widest = sidePanels.reduce<Spread["panels"][number] | null>(
+      (best, candidate) => (!best || candidate.bounds.width > best.bounds.width ? candidate : best),
+      null,
+    );
+    if (widest && widest.bounds.width >= 56) {
+      const leftWidth = Math.floor((widest.bounds.width - gap) / 2);
+      const rightWidth = widest.bounds.width - leftWidth - gap;
+      const nextPanels = active.panels.map((p) =>
+        p.id === widest.id ? { ...p, bounds: { ...p.bounds, width: leftWidth } } : p,
+      );
+      nextPanels.push({
+        id: panelId,
+        name: `Panel ${n}`,
+        role: "scene",
+        bounds: {
+          x: widest.bounds.x + leftWidth + gap,
+          y: widest.bounds.y,
+          width: rightWidth,
+          height: widest.bounds.height,
+        },
+        bleed: false,
+      });
+      saveSpread({
+        ...active,
+        panels: nextPanels,
+        readingOrder: [...active.readingOrder, { targetType: "panel", targetId: panelId }],
+      });
+      return;
+    }
+    if (sidePanels.length > 0) {
+      session.report(new Error("This page has no room for another panel."));
+      return;
+    }
     const x = onRight ? (trim.width + gutter) / 2 + 4 : safeMargin;
     const next: Spread = {
       ...active,

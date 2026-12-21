@@ -125,7 +125,9 @@ export function validateSpreadReferences(
     if (!canonVersions.has(`${link.entityId}/${link.version}`))
       throw new Rejected(`${label} references an unknown canon version.`);
   }
+  const stateIds = new Set<string>();
   for (const state of item.characterStates) {
+    if (stateIds.has(state.id)) throw new Rejected(`${label} repeats a character state id.`);
     if (
       (state.panelId !== null && !panelIds.has(state.panelId)) ||
       (state.layerId !== null && !layerIds.has(state.layerId)) ||
@@ -133,6 +135,7 @@ export function validateSpreadReferences(
       !canonVersions.has(`${state.entityId}/${state.canonVersion}`)
     )
       throw new Rejected(`${label} character state references an unknown target.`);
+    stateIds.add(state.id);
   }
 }
 
