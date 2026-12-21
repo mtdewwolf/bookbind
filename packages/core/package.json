@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./compiler": "./src/compiler.ts",
+    "./import": "./src/import.ts",
     "./layout": "./src/layout.ts",
     "./prose": "./src/prose.ts",
     "./protocol": "./src/protocol.ts",

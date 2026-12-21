@@ -1,3 +1,4 @@
+import { type ImportResult, importManuscript, MAX_IMPORT_BYTES } from "@bookbind/core/import";
 import type { Thread } from "@bookbind/core/protocol";
 import { FileUp, GitBranch, Plus } from "lucide-react";
 import { useRef, useState } from "react";
@@ -69,9 +70,12 @@ export function NewThread({ projectId, parent, onCreated, onClose }: { parent?: 
 }
 export function NewScene({ projectId, number, onCreated, onClose }: { number: number } & CreateProps) {
   const [title, setTitle] = useState("");
-  const [source, setSource] = useState<{ name: string; text: string }>();
+  const [source, setSource] = useState<{ name: string; imported: ImportResult }>();
   const picker = useRef<HTMLInputElement>(null);
   const { busy, run } = useAction();
+  const importedScenes = source?.imported.scenes ?? [];
+  const multiScene = importedScenes.length > 1;
+  const totalWords = importedScenes.reduce((sum, item) => sum + item.words, 0);
   return (
     <Modal title="New scene" onClose={onClose}>
       <form
@@ -79,25 +83,42 @@ export function NewScene({ projectId, number, onCreated, onClose }: { number: nu
         onSubmit={(e) => {
           e.preventDefault();
           run(async () => {
+            if (source && multiScene) {
+              let firstId = "";
+              for (const item of source.imported.scenes) {
+                const { id } = await session.dispatch({
+                  type: "scene.create",
+                  projectId,
+                  title: item.title,
+                  doc: item.doc,
+                });
+                if (!firstId) firstId = id;
+              }
+              if (firstId) onCreated(firstId);
+              return;
+            }
+            const single = source?.imported.scenes[0];
             const { id } = await session.dispatch({
               type: "scene.create",
               projectId,
-              title: title.trim() || `Scene ${number}`,
-              ...(source ? { doc: { text: source.text, marks: [] } } : {}),
+              title: title.trim() || single?.title || `Scene ${number}`,
+              ...(single ? { doc: single.doc } : {}),
             });
             onCreated(id);
           });
         }}
       >
-        <label className="field">
-          Scene title
-          <input
-            maxLength={140}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder={`Scene ${number}`}
-          />
-        </label>
+        {!multiScene && (
+          <label className="field">
+            Scene title
+            <input
+              maxLength={140}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={`Scene ${number}`}
+            />
+          </label>
+        )}
         <input
           hidden
           type="file"
@@ -109,28 +130,45 @@ export function NewScene({ projectId, number, onCreated, onClose }: { number: nu
             e.target.value = "";
             if (!file) return;
             run(async () => {
-              if (file.size > 800000) throw Error("Choose a shorter file, up to 200,000 characters.");
-              let text: string;
+              if (file.size > MAX_IMPORT_BYTES)
+                throw Error("Choose a shorter file, up to 2 MB of UTF-8 text or Markdown.");
+              let raw: string;
               try {
-                text = new TextDecoder("utf-8", { fatal: true })
-                  .decode(await file.arrayBuffer())
-                  .replace(/\r\n?/g, "\n");
+                raw = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
               } catch {
                 throw Error("Choose a plain text or Markdown file encoded as UTF-8.");
               }
-              if (!text.trim() || text.includes("\0") || text.length > 200000)
-                throw Error("Import 1–200,000 characters of plain text.");
-              setTitle((v) => v || file.name.replace(/\.(txt|md)$/i, "").slice(0, 140));
-              setSource({ name: file.name, text });
+              const fallbackTitle =
+                file.name
+                  .replace(/\.(txt|md)$/i, "")
+                  .trim()
+                  .slice(0, 140) || `Scene ${number}`;
+              const imported = importManuscript(raw, { fallbackTitle });
+              if (imported.scenes.every((item) => !item.doc.text.trim()))
+                throw Error("This file contained no importable text.");
+              if (imported.scenes.length === 1) {
+                setTitle((v) => v || imported.scenes[0]?.title || fallbackTitle);
+              }
+              setSource({ name: file.name, imported });
             });
           }}
         />
         {source ? (
-          <div className="row-between">
-            <span className="clip">{source.name}</span>
-            <Button type="button" variant="ghost" onClick={() => setSource(undefined)}>
-              Remove
-            </Button>
+          <div className="stack tight">
+            <div className="row-between">
+              <span className="clip">
+                {source.name} · {importedScenes.length}{" "}
+                {importedScenes.length === 1 ? "scene" : "scenes"} ({totalWords} words)
+              </span>
+              <Button type="button" variant="ghost" onClick={() => setSource(undefined)}>
+                Remove
+              </Button>
+            </div>
+            {source.imported.warnings.map((warning) => (
+              <p className="hint" key={warning}>
+                {warning}
+              </p>
+            ))}
           </div>
         ) : (
           <div>
@@ -141,9 +179,12 @@ export function NewScene({ projectId, number, onCreated, onClose }: { number: nu
               onClick={() => picker.current?.click()}
             >
               <FileUp />
-              Import text
+              Import Markdown or text
             </Button>
-            <p className="hint">Optional · UTF-8 text or Markdown, imported as plain text.</p>
+            <p className="hint">
+              Optional · UTF-8 Markdown or text. Preserves bold/italic, splits # headings into scenes,
+              and strips HTML/scripts safely.
+            </p>
           </div>
         )}
         <div className="action-row">
@@ -152,7 +193,7 @@ export function NewScene({ projectId, number, onCreated, onClose }: { number: nu
           </Button>
           <Button type="submit" disabled={busy}>
             <Plus />
-            Create scene
+            {multiScene ? `Import ${importedScenes.length} scenes` : "Create scene"}
           </Button>
         </div>
       </form>
