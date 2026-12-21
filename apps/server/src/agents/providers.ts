@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { Concept, Fact } from "@bookbind/core";
 import { type Catalog, catalog, type Model } from "@bookbind/core/protocol";
 import { Rejected } from "../library";
@@ -108,7 +109,14 @@ export class Providers implements Provider {
     progress: Progress,
   ) {
     signal.throwIfAborted();
-    const active = (await this.catalog()).models.find((item) => item.id === selected.id);
+    const cancelled = Promise.withResolvers<never>();
+    const subscription = addAbortListener(signal, () => cancelled.reject(signal.reason));
+    const active = await Promise.race([this.catalog(), cancelled.promise])
+      .then(({ models }) =>
+        models.find((item) => item.id === selected.id && item.provider === selected.provider),
+      )
+      .finally(() => subscription[Symbol.dispose]());
+    signal.throwIfAborted();
     if (!active) throw new Rejected("This model is unavailable. Select another model to retry.");
     switch (active.provider) {
       case "codex":

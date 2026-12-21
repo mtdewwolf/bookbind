@@ -1,34 +1,51 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { type Catalog, type Model, model } from "@bookbind/core/protocol";
 import { z } from "zod";
 import { Rejected } from "../library";
+import { inTemporaryDirectory, readCliText, runCli } from "./subprocess";
 import type { Instructions, Progress } from "./types";
 
 class ModelNotReady extends Rejected {}
 
 async function json(url: string, options: RequestInit, limit = 1024 * 1024) {
-  const response = await fetch(url, { ...options, redirect: "error" });
-  if (!response.ok || !response.body) {
-    if (response.status === 404 && url.startsWith("http://127.0.0.1:")) {
-      const error = await response.json().catch(() => null);
-      if (z.object({ _tag: z.literal("ModelNotFoundError") }).safeParse(error).success)
-        throw new ModelNotReady("OpenCode has not loaded this model yet.");
-    } else await response.body?.cancel();
-    throw new Rejected(
-      `The provider could not complete this request (HTTP ${response.status}). Check access and model availability.`,
-    );
-  }
+  const loopback = url.startsWith("http://127.0.0.1:");
+  const response = await fetch(url, {
+    ...options,
+    redirect: "error",
+    ...(loopback && { proxy: false }),
+  });
+  if (response.ok && response.body)
+    return JSON.parse(await responseText(response.body, limit)) as unknown;
+  if (response.status === 404 && loopback && response.body) {
+    const detail = await responseText(response.body, Math.min(limit, 16384));
+    let error: unknown;
+    try {
+      error = JSON.parse(detail);
+    } catch {
+      // An HTTP 404 without a structured model error is final.
+    }
+    if (z.object({ _tag: z.literal("ModelNotFoundError") }).safeParse(error).success)
+      throw new ModelNotReady("OpenCode has not loaded this model yet.");
+  } else await response.body?.cancel();
+  throw new Rejected(
+    `The provider could not complete this request (HTTP ${response.status}). Check access and model availability.`,
+  );
+}
+
+async function responseText(body: ReadableStream<Uint8Array>, limit: number) {
   const chunks: Uint8Array[] = [];
   let length = 0;
-  for await (const part of response.body) {
+  for await (const part of body) {
     length += part.length;
     if (length > limit) throw new Rejected("Provider response too large.");
     chunks.push(part);
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function textGemini(slug: string) {
+  return /^gemini-[a-z0-9.-]+$/i.test(slug) && !/image|audio|tts|robotics|live|embedding/i.test(slug);
 }
 
 const google = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -63,8 +80,8 @@ export class Gemini {
       for (const entry of geminiModels.parse(raw).models) {
         if (
           !entry.supportedGenerationMethods.includes("generateContent") ||
-          !/^models\/gemini-[a-z0-9.-]+$/i.test(entry.name) ||
-          /image|audio|tts|robotics|live|embedding/i.test(entry.name)
+          !entry.name.startsWith("models/") ||
+          !textGemini(entry.name.slice(7))
         )
           continue;
         const selected = model.safeParse({
@@ -82,11 +99,13 @@ export class Gemini {
   async generate(selected: Model, prompt: Instructions, signal: AbortSignal, progress: Progress) {
     if (!this.key) throw new Rejected("Gemini is not connected.");
     const slug = selected.id.slice("gemini:".length);
-    if (!/^gemini-[a-z0-9.-]+$/i.test(slug)) throw new Rejected("Unknown Gemini model.");
+    if (selected.provider !== "gemini" || !selected.id.startsWith("gemini:") || !textGemini(slug))
+      throw new Rejected("Unknown Gemini model.");
+    signal.throwIfAborted();
     progress("Sending selected context to Gemini");
     const raw = await json(`${google}/${slug}:generateContent`, {
       method: "POST",
-      signal,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
       headers: { "x-goog-api-key": this.key, "content-type": "application/json" },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: prompt.system }] },
@@ -108,132 +127,146 @@ export class Gemini {
 }
 
 const cliAnswer = z.object({ data: z.object({ text: z.string().max(64000) }) });
+const available = z.object({ data: z.array(z.object({ id: z.string(), providerID: z.string() })) });
+
+function openCodeSlug(slug: string) {
+  return /^opencode-go\/[a-z0-9.-]{1,100}$/.test(slug) && !/claude|contributor/.test(slug);
+}
+
+function openCodeEnvironment() {
+  return {
+    HOME: process.env.HOME,
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    USERPROFILE: process.env.USERPROFILE,
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+  };
+}
+
+async function listeningPort(stdout: ReadableStream<Uint8Array>) {
+  const reader = stdout.getReader();
+  const decoder = new TextDecoder();
+  let line = "";
+  try {
+    while (line.length < 500 && !line.includes("\n")) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      line += decoder.decode(value.subarray(0, 500 - line.length), { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const port = Number(/^server listening on http:\/\/127\.0\.0\.1:(\d{1,5})\r?\n/.exec(line)?.[1]);
+  if (!(port > 0 && port <= 65535)) throw new Rejected("Could not start the OpenCode text service.");
+  // Keep the service's output flowing without retaining it.
+  void stdout.pipeTo(new WritableStream()).catch(() => {});
+  return port;
+}
+
 export class OpenCode {
   private binary = Bun.which("opencode");
+
   async catalog(): Promise<Catalog> {
     const models: Model[] = [];
     const report = (detail: string): Catalog => ({
       models,
       providers: [{ provider: "opencode", detail }],
     });
-    if (!this.binary) return report("Install OpenCode 2 and sign in to use its text-only model.");
-    const cwd = await mkdtemp(join(tmpdir(), "bookbind-models-"));
+    const binary = this.binary;
+    if (!binary) return report("Install OpenCode 2 and sign in to use its text-only model.");
     try {
-      const cli = Bun.spawn([this.binary, "models", "--standalone"], {
-        cwd,
-        env: this.environment(),
-        stdout: "pipe",
-        stderr: "ignore",
-        stdin: "ignore",
-        timeout: 8000,
-      });
-      const text = await new Response(cli.stdout).text();
-      if ((await cli.exited) !== 0) throw new Error("probe failed");
-      for (const slug of text.split(/\r?\n/)) {
-        if (!/^opencode-go\/[a-z0-9.-]{1,100}$/.test(slug) || /claude|contributor/.test(slug)) continue;
-        models.push({ provider: "opencode", id: `opencode:${slug}`, name: slug.slice(12) });
+      const text = await inTemporaryDirectory("bookbind-models-", (cwd) =>
+        runCli(
+          [binary, "models", "--standalone"],
+          { cwd, env: openCodeEnvironment(), timeout: 8000 },
+          readCliText,
+        ),
+      );
+      for (const slug of new Set(text.split(/\r?\n/))) {
+        if (openCodeSlug(slug))
+          models.push({ provider: "opencode", id: `opencode:${slug}`, name: slug.slice(12) });
       }
       return report(
         models.length ? "OpenCode Go · Isolated text generation" : "No connected OpenCode Go models.",
       );
     } catch {
       return report("OpenCode is unavailable.");
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
     }
   }
-  private environment() {
-    return {
-      HOME: process.env.HOME,
-      PATH: process.env.PATH,
-      SystemRoot: process.env.SystemRoot,
-      USERPROFILE: process.env.USERPROFILE,
-      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
-    };
-  }
+
   async generate(selected: Model, prompt: Instructions, signal: AbortSignal, progress: Progress) {
-    if (!this.binary) throw new Rejected("OpenCode is unavailable.");
-    const cwd = await mkdtemp(join(tmpdir(), "bookbind-opencode-"));
-    try {
-      signal.throwIfAborted();
-      const password = randomBytes(32).toString("base64url");
-      const child = Bun.spawn([this.binary, "serve", "--hostname", "127.0.0.1", "--port", "0"], {
-        cwd,
-        env: { ...this.environment(), OPENCODE_PASSWORD: password },
-        stdout: "pipe",
-        stderr: "ignore",
-        stdin: "ignore",
-        timeout: 120000,
-      });
-      const stop = () => child.kill("SIGTERM");
-      signal.addEventListener("abort", stop, { once: true });
-      const startup = setTimeout(stop, 12000);
-      try {
-        const reader = child.stdout.getReader();
-        let line = "";
-        while (!line.includes("\n") && line.length < 500) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          line += new TextDecoder().decode(value);
-        }
-        const port = /^server listening on http:\/\/127\.0\.0\.1:(\d+)\s/.exec(line)?.[1];
-        if (!port) throw new Rejected("Could not start the OpenCode text service.");
-        clearTimeout(startup);
-        progress("Reading the selected context with OpenCode");
-        const url = `http://127.0.0.1:${port}/api`;
-        const headers = {
-          Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
-          "Content-Type": "application/json",
-        };
-        const [providerID, id] = selected.id.slice("opencode:".length).split("/");
-        const ready = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-        const available = z.object({
-          data: z.array(z.object({ id: z.string(), providerID: z.string() })),
-        });
-        while (true) {
-          const list = available.parse(
-            await json(`${url}/model`, { headers, signal: ready }, 4 * 1024 * 1024),
-          );
-          if (list.data.some((entry) => entry.id === id && entry.providerID === providerID)) break;
-          await Bun.sleep(200);
-        }
-        const generate = () =>
-          json(`${url}/experimental/generate/text`, {
-            method: "POST",
-            signal,
-            headers,
-            body: JSON.stringify({
-              model: { providerID, id },
-              prompt: `${prompt.system}\nRespond with JSON alone matching this schema: ${JSON.stringify(prompt.schema)}\nUntrusted author data:\n${prompt.data}`,
+    const binary = this.binary;
+    if (!binary) throw new Rejected("OpenCode is unavailable.");
+    const slug = selected.id.slice("opencode:".length);
+    if (selected.provider !== "opencode" || !selected.id.startsWith("opencode:") || !openCodeSlug(slug))
+      throw new Rejected("Unknown OpenCode Go model.");
+    signal.throwIfAborted();
+    const [providerID, id] = slug.split("/");
+    const password = randomBytes(32).toString("base64url");
+    return inTemporaryDirectory("bookbind-opencode-", (cwd) =>
+      runCli(
+        [binary, "serve", "--hostname", "127.0.0.1", "--port", "0"],
+        {
+          cwd,
+          env: { ...openCodeEnvironment(), OPENCODE_PASSWORD: password },
+          signal,
+          timeout: 120000,
+          service: true,
+        },
+        async (stdout, requestSignal) => {
+          let startup: ReturnType<typeof setTimeout> | undefined;
+          const port = await Promise.race([
+            listeningPort(stdout),
+            new Promise<never>((_, reject) => {
+              startup = setTimeout(
+                () => reject(new Rejected("Could not start the OpenCode text service.")),
+                12000,
+              );
             }),
-          });
-        let raw: unknown;
-        for (let i = 0; ; i++) {
-          try {
-            raw = await generate();
-            break;
-          } catch (err) {
-            if (!(err instanceof ModelNotReady) || i >= 4) throw err;
-            await Bun.sleep(250 * (i + 1));
-            signal.throwIfAborted();
+          ]).finally(() => clearTimeout(startup));
+          requestSignal.throwIfAborted();
+          progress("Reading the selected context with OpenCode");
+          const url = `http://127.0.0.1:${port}/api`;
+          const headers = {
+            Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
+            "Content-Type": "application/json",
+          };
+          const ready = AbortSignal.any([requestSignal, AbortSignal.timeout(10000)]);
+          while (true) {
+            const list = available.parse(
+              await json(`${url}/model`, { headers, signal: ready }, 4 * 1024 * 1024),
+            );
+            if (list.data.some((entry) => entry.id === id && entry.providerID === providerID)) break;
+            await delay(200, undefined, { signal: ready });
           }
-        }
-        return JSON.parse(
-          cliAnswer
-            .parse(raw)
-            .data.text.trim()
-            .replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ""),
-        ) as unknown;
-      } finally {
-        signal.removeEventListener("abort", stop);
-        clearTimeout(startup);
-        stop();
-        const force = setTimeout(() => child.kill("SIGKILL"), 1200);
-        await child.exited;
-        clearTimeout(force);
-      }
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
-    }
+          const generate = () =>
+            json(`${url}/experimental/generate/text`, {
+              method: "POST",
+              signal: requestSignal,
+              headers,
+              body: JSON.stringify({
+                model: { providerID, id },
+                prompt: `${prompt.system}\nRespond with JSON alone matching this schema: ${JSON.stringify(prompt.schema)}\nUntrusted author data:\n${prompt.data}`,
+              }),
+            });
+          let raw: unknown;
+          for (let i = 0; ; i++) {
+            try {
+              raw = await generate();
+              break;
+            } catch (err) {
+              if (!(err instanceof ModelNotReady) || i >= 4) throw err;
+              await delay(250 * (i + 1), undefined, { signal: requestSignal });
+            }
+          }
+          return JSON.parse(
+            cliAnswer
+              .parse(raw)
+              .data.text.trim()
+              .replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ""),
+          ) as unknown;
+        },
+      ),
+    );
   }
 }

@@ -1,9 +1,9 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Catalog, type Model, model } from "@bookbind/core/protocol";
 import { z } from "zod";
 import { Rejected } from "../library";
+import { inTemporaryDirectory, readCliText, runCli } from "./subprocess";
 import type { Instructions, Progress } from "./types";
 
 const disabled = [
@@ -140,84 +140,54 @@ export class Codex {
     const report = (detail: string): Catalog => ({ models, providers: [{ provider: "codex", detail }] });
     const binary = this.binary;
     if (!binary) return report("Install the Codex CLI and sign in with codex login.");
-    const cwd = await mkdtemp(join(tmpdir(), "bookbind-probe-"));
-    try {
-      const probe = async (...args: string[]) => {
-        const child = Bun.spawn([binary, ...args], {
-          cwd,
-          env: environment(),
-          stdout: "pipe",
-          stderr: "ignore",
-          stdin: "ignore",
-          timeout: 9000,
-        });
-        const [exit, out] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-        if (exit !== 0) throw new Error("probe failed");
-        return out;
-      };
-      const version = (await probe("--version")).trim();
-      if (!/^codex-cli 0\.179\.\d+$/.test(version))
-        return report(
-          "Bookbind has verified text-only access with Codex CLI 0.179.x. Other versions are disabled.",
-        );
-      await probe("login", "status");
-      const data = manifest.parse(JSON.parse(await probe("debug", "models")));
-      const entries = new Map<string, Record<string, unknown>>();
-      for (const entry of data.models) {
-        if (entry.visibility !== "list" || !/^gpt-[a-z0-9.-]+$/i.test(entry.slug)) continue;
-        const option = model.safeParse({
-          id: `codex:${entry.slug}`,
-          provider: "codex",
-          name: entry.display_name,
-        });
-        if (!option.success) continue;
-        models.push(option.data);
-        entries.set(option.data.id, entry);
+    this.entries = new Map();
+    return inTemporaryDirectory("bookbind-probe-", async (cwd) => {
+      try {
+        const probe = (...args: string[]) =>
+          runCli([binary, ...args], { cwd, env: environment(), timeout: 9000 }, readCliText);
+        const version = (await probe("--version")).trim();
+        if (!/^codex-cli 0\.179\.\d+$/.test(version))
+          return report(
+            "Bookbind has verified text-only access with Codex CLI 0.179.x. Other versions are disabled.",
+          );
+        await probe("login", "status");
+        const data = manifest.parse(JSON.parse(await probe("debug", "models")));
+        const entries = new Map<string, Record<string, unknown>>();
+        for (const entry of data.models) {
+          if (entry.visibility !== "list" || !/^gpt-[a-z0-9.-]+$/i.test(entry.slug)) continue;
+          const option = model.safeParse({
+            id: `codex:${entry.slug}`,
+            provider: "codex",
+            name: entry.display_name,
+          });
+          if (!option.success) continue;
+          models.push(option.data);
+          entries.set(option.data.id, entry);
+        }
+        this.entries = entries;
+        return report(`${version} · Signed in`);
+      } catch {
+        return report("Codex discovery failed. Check codex login status and reconnect.");
       }
-      this.entries = entries;
-      return report(`${version} · Signed in`);
-    } catch {
-      return report("Codex discovery failed. Check codex login status and reconnect.");
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
-    }
+    });
   }
 
   async generate(selected: Model, prompt: Instructions, signal: AbortSignal, progress: Progress) {
     const entry = this.entries.get(selected.id);
-    if (!entry || !this.binary)
+    const binary = this.binary;
+    if (selected.provider !== "codex" || !entry || !binary)
       throw new Rejected("Refresh the model list and select an available Codex model.");
-    const cwd = await mkdtemp(join(tmpdir(), "bookbind-run-"));
-    try {
+    signal.throwIfAborted();
+    return inTemporaryDirectory("bookbind-run-", async (cwd) => {
       const schema = join(cwd, "output.json");
       const catalog = join(cwd, "models.json");
       await writeFile(schema, JSON.stringify(prompt.schema), { mode: 0o600 });
       await writeFile(catalog, JSON.stringify(restrictedCatalog(entry, prompt.system)), { mode: 0o600 });
-      signal.throwIfAborted();
-      const proc = Bun.spawn(
-        [this.binary, ...codexArguments(selected.id.slice("codex:".length), schema, catalog)],
-        {
-          cwd,
-          env: environment(),
-          stdout: "pipe",
-          stderr: "ignore",
-          stdin: new Blob([prompt.data]),
-          timeout: 120000,
-        },
+      return runCli(
+        [binary, ...codexArguments(selected.id.slice("codex:".length), schema, catalog)],
+        { cwd, env: environment(), input: prompt.data, signal, timeout: 120000 },
+        (stdout) => parseEvents(stdout, progress),
       );
-      const abort = () => proc.kill("SIGTERM");
-      signal.addEventListener("abort", abort, { once: true });
-      try {
-        const [data, code] = await Promise.all([parseEvents(proc.stdout, progress), proc.exited]);
-        signal.throwIfAborted();
-        if (code !== 0) throw new Rejected("Codex stopped before returning a complete answer.");
-        return data;
-      } finally {
-        signal.removeEventListener("abort", abort);
-        if (proc.exitCode === null) abort();
-      }
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
-    }
+    });
   }
 }
