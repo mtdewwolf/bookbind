@@ -89,17 +89,34 @@ export type Concept = z.infer<typeof concept>;
 export type Canon = z.infer<typeof canon>;
 export type Format = (typeof formats)[number];
 export type Fact = z.infer<typeof fact>;
-export type Diagnostic = {
-  entityId: string;
-  version: number;
-  key: "eyes" | "hair" | "age";
-  from: number;
-  to: number;
-  actual: string;
-  expected: string;
-  evidence: string;
-  message: string;
-  resolution: string;
-  severity: "warning" | "error";
-  confidence: number;
-};
+export const diagnostic = z.strictObject({
+  entityId: id,
+  version: z.int().positive(),
+  key: z.enum(["eyes", "hair", "age"]),
+  from: z.int().nonnegative(),
+  to: z.int().positive(),
+  actual: z.string().min(1).max(200),
+  expected: z.string().min(1).max(200),
+  evidence: z.string().max(200000),
+  message: z.string().max(1500),
+  resolution: z.string().max(1500),
+  severity: z.enum(["warning", "error"]),
+  confidence: z.number().min(0).max(1),
+});
+export type Diagnostic = z.infer<typeof diagnostic>;
+
+export function currentCanon(history: readonly Canon[]): Canon[] {
+  const versions = new Map<string, Canon>();
+  for (const item of history) {
+    if ((versions.get(item.id)?.version ?? 0) < item.version) versions.set(item.id, item);
+  }
+  return Array.from(versions.values());
+}
+
+export function established(entry: Canon) {
+  return entry.status === "approved" || entry.status === "locked";
+}
+
+export function wordCount(text: string) {
+  return text.match(/\S+/gu)?.length ?? 0;
+}

@@ -1,0 +1,210 @@
+import { z } from "zod";
+import { canon, concept, diagnostic, formats, id, manuscript, title } from "./index";
+
+const timestamp = z.int().min(0).max(8.64e15);
+const shortText = z.string().max(4000);
+const provider = z.enum(["codex", "gemini", "opencode", "local"]);
+const modelId = z
+  .string()
+  .min(1)
+  .max(180)
+  .regex(/^[a-z0-9._:/-]+$/i);
+export const model = z.strictObject({ id: modelId, provider, name: title });
+export const catalog = z.strictObject({
+  models: z.array(model).max(500),
+  providers: z.array(z.strictObject({ provider, detail: z.string().max(300) })).max(10),
+});
+export const project = z.strictObject({
+  id,
+  title,
+  format: z.enum(formats),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+});
+export const thread = z.strictObject({
+  id,
+  title,
+  createdAt: timestamp,
+  modelId: modelId.nullable(),
+  parentId: id.nullable(),
+});
+export const message = z.strictObject({
+  id,
+  threadId: id,
+  role: z.enum(["author", "agent"]),
+  text: z.string().min(1).max(32000),
+  createdAt: timestamp,
+  runId: id,
+});
+export const run = z.strictObject({
+  id,
+  threadId: id,
+  modelId,
+  skill: z.enum(["discover", "continuity-check"]),
+  createdAt: timestamp,
+  status: z.enum(["running", "cancelled", "failed", "interrupted", "completed"]),
+  error: z.string().max(500).nullable(),
+  finishedAt: timestamp.nullable(),
+  inputId: id,
+});
+export const revision = z.strictObject({
+  id,
+  sceneId: id,
+  parentId: id.nullable(),
+  sourceId: id.nullable(),
+  createdAt: timestamp,
+  title,
+  reason: z.enum(["created", "edited", "correction", "restored", "forked", "snapshot"]),
+  changeId: id.nullable(),
+  words: z.int().nonnegative(),
+});
+export const scene = revision.extend({ doc: manuscript });
+export const change = z.strictObject({
+  id,
+  sceneId: id,
+  baseId: id,
+  runId: id,
+  createdAt: timestamp,
+  diagnostic,
+  replacement: z.string().min(1).max(200),
+  rationale: z.string().min(1).max(1200),
+  status: z.enum(["pending", "accepted", "rejected", "outdated"]),
+  decidedAt: timestamp.nullable(),
+});
+export const exception = z.strictObject({
+  id,
+  sceneId: id,
+  baseId: id,
+  from: z.int().nonnegative(),
+  entityId: id,
+  version: z.int().positive(),
+  reason: z.string().trim().min(1).max(400),
+  createdAt: timestamp,
+});
+export const voice = z.strictObject({ preferences: shortText, sample: shortText });
+export const book = z.strictObject({
+  project,
+  threads: z.array(thread),
+  messages: z.array(message),
+  runs: z.array(run),
+  canon: z.array(canon),
+  changes: z.array(change),
+  exceptions: z.array(exception),
+  voice,
+});
+export const snapshot = book.extend({
+  scenes: z.array(scene),
+  revisions: z.array(revision),
+  sequence: z.int().nonnegative(),
+});
+export const archive = z.strictObject({
+  schema: z.literal("bookbind/1"),
+  book,
+  revisions: z.array(scene),
+});
+const scope = { projectId: id };
+const entity = { ...scope, entityId: id, version: z.int().positive() };
+const current = { ...scope, sceneId: id, baseId: id };
+const finding = { ...current, entityId: id, version: z.int().positive(), from: z.int().nonnegative() };
+export const command = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("project.create"), title, format: z.enum(formats) }),
+  z.strictObject({ type: z.literal("project.import"), archive }),
+  z.strictObject({ type: z.literal("project.voice"), ...scope, voice }),
+  z.strictObject({ type: z.literal("thread.create"), ...scope, title, parentId: id.optional() }),
+  z.strictObject({ type: z.literal("thread.model"), ...scope, threadId: id, modelId }),
+  z.strictObject({
+    type: z.literal("idea.submit"),
+    ...scope,
+    threadId: id,
+    modelId,
+    text: z
+      .string()
+      .min(1)
+      .max(32000)
+      .refine((text) => text.trim().length > 0),
+  }),
+  z.strictObject({ type: z.literal("run.cancel"), ...scope, runId: id }),
+  z.strictObject({ type: z.literal("canon.create"), ...scope, concept }),
+  z.strictObject({ type: z.literal("canon.edit"), ...entity, concept }),
+  z.strictObject({
+    type: z.literal("canon.decide"),
+    ...entity,
+    status: z.enum(["approved", "locked", "disputed", "deprecated"]),
+  }),
+  z.strictObject({ type: z.literal("scene.create"), ...scope, title, doc: manuscript.optional() }),
+  z.strictObject({ type: z.literal("scene.save"), ...current, title, doc: manuscript }),
+  z.strictObject({ type: z.literal("scene.snapshot"), ...current }),
+  z.strictObject({ type: z.literal("scene.restore"), ...current, sourceId: id }),
+  z.strictObject({ type: z.literal("scene.fork"), ...scope, sourceId: id, title }),
+  z.strictObject({ type: z.literal("correction.request"), ...finding, threadId: id, modelId }),
+  z.strictObject({ type: z.literal("exception.add"), ...finding, reason: exception.shape.reason }),
+  z.strictObject({ type: z.literal("exception.remove"), ...scope, exceptionId: id }),
+  z.strictObject({
+    type: z.literal("change.decide"),
+    ...scope,
+    changeId: id,
+    decision: z.enum(["accept", "reject"]),
+  }),
+]);
+export type Command = z.infer<typeof command>;
+export type Model = z.infer<typeof model>;
+export type Catalog = z.infer<typeof catalog>;
+export type Book = z.infer<typeof book>;
+export type Snapshot = z.infer<typeof snapshot>;
+export type Archive = z.infer<typeof archive>;
+export type Scene = z.infer<typeof scene>;
+export type Revision = z.infer<typeof revision>;
+export type Run = z.infer<typeof run>;
+export type Thread = z.infer<typeof thread>;
+export type Message = z.infer<typeof message>;
+export type Project = z.infer<typeof project>;
+export type Change = z.infer<typeof change>;
+export type Voice = z.infer<typeof voice>;
+
+export const event = z.strictObject({
+  sequence: z.int().positive(),
+  projectId: id,
+  kind: z.string().max(48),
+  at: timestamp,
+});
+export const notice = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("committed"), event }),
+  z.strictObject({ type: z.literal("progress"), projectId: id, runId: id, stage: z.string().max(180) }),
+  z.strictObject({ type: z.literal("connection"), online: z.boolean() }),
+]);
+export type Notice = z.infer<typeof notice>;
+export type AppEvent = z.infer<typeof event>;
+export const receipt = z.strictObject({ id, sequence: z.int().positive() });
+export type Receipt = z.infer<typeof receipt>;
+export const query = z.discriminatedUnion("method", [
+  z.strictObject({ method: z.literal("library") }),
+  z.strictObject({ method: z.literal("catalog") }),
+  z.strictObject({ method: z.literal("snapshot"), ...scope }),
+  z.strictObject({ method: z.literal("revision"), ...scope, revisionId: id }),
+  z.strictObject({ method: z.literal("export"), ...scope }),
+  z.strictObject({ method: z.literal("events"), after: z.int().nonnegative() }),
+  z.strictObject({ method: z.literal("dispatch"), command }),
+]);
+export const results = {
+  library: z.array(project),
+  catalog,
+  snapshot,
+  revision: scene,
+  export: archive,
+  events: z.array(event),
+  dispatch: receipt,
+};
+export const request = z.strictObject({ requestId: id, query });
+export const response = z.discriminatedUnion("ok", [
+  z.strictObject({ requestId: id, ok: z.literal(true), result: z.unknown() }),
+  z.strictObject({ requestId: id, ok: z.literal(false), error: z.string().max(500) }),
+]);
+export type Request = z.infer<typeof request>;
+export type Response = z.infer<typeof response>;
+export type Query = z.infer<typeof query>;
+export type Result<Q extends Query> = z.infer<(typeof results)[Q["method"]]>;
+export interface Bridge {
+  request: (input: Request) => Promise<Response>;
+  listen: (handler: (event: Notice) => void) => () => void;
+}
+export const MAX_FRAME = 16 * 1024 * 1024;

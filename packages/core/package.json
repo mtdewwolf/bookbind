@@ -4,7 +4,9 @@
   "private": true,
   "exports": {
     ".": "./src/index.ts",
-    "./compiler": "./src/compiler.ts"
+    "./compiler": "./src/compiler.ts",
+    "./protocol": "./src/protocol.ts",
+    "./client": "./src/client.ts"
   },
   "dependencies": {
     "zod": "4.6.7"

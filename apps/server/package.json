@@ -3,6 +3,7 @@
   "type": "module",
   "private": true,
   "dependencies": {
-    "@bookbind/core": "workspace:*"
+    "@bookbind/core": "workspace:*",
+    "zod": "4.6.7"
   }
 }

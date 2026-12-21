@@ -3,6 +3,10 @@
   "type": "module",
   "private": true,
   "dependencies": {
-    "@bookbind/core": "workspace:*"
+    "@bookbind/core": "workspace:*",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2"
   }
 }
