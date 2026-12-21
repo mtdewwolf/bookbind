@@ -460,7 +460,7 @@ export const continuityCheckSkill: SkillDefinition<
   id: "continuity-check",
   name: "Continuity Check",
   description:
-    "Propose an exact single-word continuity replacement and brief literary rationale from a supplied excerpt and diagnostic.",
+    "Propose an exact verbatim continuity replacement and brief literary rationale from a supplied excerpt and diagnostic.",
   permissions: Object.freeze({
     read: Object.freeze(["scene:excerpt", "continuity:diagnostic"] as const),
     write: Object.freeze([] as const),

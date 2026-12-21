@@ -624,10 +624,10 @@ describe("continuity-check skill instructions", () => {
       },
     });
 
-    // Trusted system instructions enforce single-word exact expected replacement and untrusted data rule
+    // Trusted system instructions enforce exact verbatim expected replacement and untrusted data rule
     expect(prompt.system).not.toContain(excerpt);
     expect(prompt.system).toMatch(/untrusted|data/i);
-    expect(prompt.system).toMatch(/single word|exact/i);
+    expect(prompt.system).toMatch(/verbatim|exact/i);
     expect(prompt.system).toMatch(/diagnostic\.expected|expected/i);
     expect(prompt.system).toMatch(/rationale/i);
 

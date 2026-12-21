@@ -204,6 +204,16 @@ test("restore refuses a symbolic link and an oversized file", () => {
   const tooBig = run(["restore", oversized, "--home", home]);
   expect(tooBig.status).toBe(1);
   expect(tooBig.stderr).toContain("256 MiB");
+
+  if (process.platform !== "win32") {
+    const fifo = join(home, "pipe.json");
+    const made = spawnSync("mkfifo", [fifo]);
+    if (made.status === 0) {
+      const piped = run(["restore", fifo, "--home", home]);
+      expect(piped.status).toBe(1);
+      expect(piped.stderr).toContain("not a regular file");
+    }
+  }
 });
 
 test("a second live writer fails closed (lock contention)", () => {

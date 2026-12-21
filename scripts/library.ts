@@ -140,7 +140,7 @@ function writeExclusive(target: string, data: string) {
 // Opens the backup with O_NOFOLLOW and reads from the same file descriptor
 // after fstat, preventing symlink swap TOCTOU and bounding bytes read.
 function readBackupFile(backup: string): string {
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   let fd: number;
   try {
     fd = openSync(backup, flags);
