@@ -12,6 +12,7 @@ import {
   GitBranch,
   MessageSquare,
   MessagesSquare,
+  Network,
   PanelLeft,
   PanelRight,
   Plus,
@@ -25,6 +26,7 @@ import { Brand, IconButton, Modal, Theme } from "./common";
 import { Conversation } from "./conversation/Conversation";
 import { Drafts } from "./drafts";
 import { Books, Exports, NewBook, Preferences } from "./library";
+import { StoryMap } from "./map/StoryMap";
 import { Notes } from "./notes";
 import { Review, ReviewList, RevisionHistory } from "./Review";
 import { session } from "./session";
@@ -39,7 +41,7 @@ type Props = {
   progress: Record<string, string>;
   online: boolean;
 };
-type View = "scene" | "bible" | "changes";
+type View = "scene" | "bible" | "map" | "changes";
 type Popup =
   | "thread"
   | "scene"
@@ -261,6 +263,15 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                   <button
                     type="button"
                     className="nav-item"
+                    aria-current={view === "map"}
+                    onClick={() => navigate("map")}
+                  >
+                    <Network />
+                    <span>Story map</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-item"
                     aria-current={view === "changes"}
                     onClick={() => navigate("changes")}
                   >
@@ -350,6 +361,12 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                 onSelect={(id) => setEntry(id || undefined)}
                 onThread={selectThread}
                 dispatch={session.dispatch}
+              />
+            ) : view === "map" ? (
+              <StoryMap
+                book={book}
+                onOpenScene={(id) => navigate("scene", id)}
+                onOpenEntry={(id) => navigate("bible", id)}
               />
             ) : view === "changes" ? (
               <ReviewList book={book} onReview={review} />

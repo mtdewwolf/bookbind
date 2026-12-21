@@ -1,0 +1,220 @@
+import { buildStoryMap } from "@bookbind/core/graph";
+import type { Snapshot } from "@bookbind/core/protocol";
+import { ArrowRight, BookCheck, CircleAlert, Network } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Button } from "../ui/button";
+import "./StoryMap.css";
+
+type Props = {
+  book: Snapshot;
+  onOpenScene: (sceneId: string) => void;
+  onOpenEntry: (entityId: string) => void;
+};
+
+export function StoryMap({ book, onOpenScene, onOpenEntry }: Props) {
+  const map = useMemo(() => buildStoryMap(book), [book]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const nodesById = useMemo(() => new Map(map.nodes.map((node) => [node.id, node])), [map.nodes]);
+  const selected = (selectedId ? nodesById.get(selectedId) : undefined) ?? map.nodes[0];
+
+  return (
+    <section className="story-map" aria-label="Story map">
+      <header className="pane-heading">
+        <Network size={16} />
+        <h2>Story map</h2>
+      </header>
+      <div className="story-map-body">
+        <div className="story-map-summary">
+          <span>
+            <strong>{map.summary.establishedEntities}</strong> approved canon
+          </span>
+          <span>
+            <strong>{map.summary.totalScenes}</strong>{" "}
+            {map.summary.totalScenes === 1 ? "scene" : "scenes"}
+          </span>
+          <span>
+            <strong>{map.summary.totalWords}</strong> words
+          </span>
+          <span>
+            <strong>{map.summary.unresolvedIssues}</strong> continuity{" "}
+            {map.summary.unresolvedIssues === 1 ? "issue" : "issues"}
+          </span>
+        </div>
+
+        <div className="story-map-section">
+          <div className="story-map-section-head">
+            <h3>Entity connections</h3>
+            <span className="hint">Solid lines link canon facts; dashed lines show shared scenes.</span>
+          </div>
+          {map.nodes.length === 0 ? (
+            <div className="quiet-state">
+              <Network size={22} />
+              <p>
+                Add or approve characters, locations, or objects in the story bible to map their
+                connections across scenes.
+              </p>
+            </div>
+          ) : (
+            <div className="story-map-canvas-wrap">
+              <svg
+                className="story-map-svg"
+                viewBox="0 0 720 420"
+                role="img"
+                aria-label="Story entity relationship graph"
+              >
+                {map.edges.map((edge) => {
+                  const source = nodesById.get(edge.source);
+                  const target = nodesById.get(edge.target);
+                  if (!source || !target) return null;
+                  const midX = (source.x + target.x) / 2;
+                  const midY = (source.y + target.y) / 2 - 6;
+                  return (
+                    <g key={edge.id}>
+                      <line
+                        className="story-map-edge"
+                        data-kind={edge.kind}
+                        x1={source.x}
+                        y1={source.y}
+                        x2={target.x}
+                        y2={target.y}
+                      />
+                      <text className="story-map-edge-label" x={midX} y={midY}>
+                        {edge.label}
+                      </text>
+                    </g>
+                  );
+                })}
+                {map.nodes.map((node) => {
+                  const active = selected?.id === node.id;
+                  const radius = node.kind === "character" ? 26 : 22;
+                  return (
+                    <a
+                      key={node.id}
+                      href={`#entity-${node.id}`}
+                      className="story-map-node"
+                      data-kind={node.kind}
+                      data-selected={active}
+                      aria-label={`${node.name}, ${node.kind}, ${node.status}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setSelectedId(node.id);
+                      }}
+                    >
+                      <title>{`${node.name} (${node.kind}, ${node.status})`}</title>
+                      <circle cx={node.x} cy={node.y} r={radius} />
+                      <text className="story-map-node-label" x={node.x} y={node.y + radius + 16}>
+                        {node.name}
+                      </text>
+                      <text className="story-map-node-meta" x={node.x} y={node.y + 4}>
+                        {node.sceneCount > 0 ? `${node.sceneCount}s` : node.kind.slice(0, 3)}
+                      </text>
+                    </a>
+                  );
+                })}
+              </svg>
+              {map.nodes.length > 1 && (
+                <div className="story-map-node-bar">
+                  {map.nodes.map((node) => (
+                    <button
+                      key={node.id}
+                      type="button"
+                      className="story-map-chip"
+                      aria-pressed={selected?.id === node.id}
+                      onClick={() => setSelectedId(node.id)}
+                    >
+                      {node.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selected && (
+                <div className="story-map-inspector">
+                  <div className="story-map-inspector-info">
+                    <div className="story-map-inspector-title">
+                      <span>{selected.name}</span>
+                      <span className="story-map-chip">{selected.kind}</span>
+                      <span className="story-map-chip">{selected.status}</span>
+                      <span className="hint">
+                        {selected.sceneCount} {selected.sceneCount === 1 ? "scene" : "scenes"}
+                      </span>
+                    </div>
+                    {selected.facts.length > 0 && (
+                      <div className="story-map-facts">
+                        {selected.facts.map((item) => (
+                          <span className="story-map-chip" key={`${item.key}:${item.value}`}>
+                            {item.key}: {item.value}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => onOpenEntry(selected.id)}>
+                    Open in story bible
+                    <ArrowRight size={14} />
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="story-map-section">
+          <div className="story-map-section-head">
+            <h3>Scene timeline</h3>
+            <span className="hint">Narrative sequence, appearances, and continuity status.</span>
+          </div>
+          {map.timeline.length === 0 ? (
+            <p className="hint">Create or import a scene to build your manuscript timeline.</p>
+          ) : (
+            <ol className="story-map-timeline">
+              {map.timeline.map((item) => (
+                <li className="story-map-scene" key={item.sceneId}>
+                  <div className="story-map-scene-head">
+                    <div className="story-map-scene-title">
+                      <span className="eyebrow">Scene {String(item.order).padStart(2, "0")}</span>
+                      <strong>{item.title}</strong>
+                      <span className="hint">{item.words} words</span>
+                    </div>
+                    <div className="action-row">
+                      <span className="story-map-status" data-issues={item.issueCount > 0}>
+                        {item.issueCount > 0 ? <CircleAlert size={14} /> : <BookCheck size={14} />}
+                        {item.issueCount > 0
+                          ? `${item.issueCount} ${item.issueCount === 1 ? "issue" : "issues"}`
+                          : item.exceptionCount > 0
+                            ? `${item.exceptionCount} intentional`
+                            : "Clear"}
+                      </span>
+                      <Button size="sm" variant="ghost" onClick={() => onOpenScene(item.sceneId)}>
+                        Open scene
+                        <ArrowRight size={14} />
+                      </Button>
+                    </div>
+                  </div>
+                  {item.excerpt && <p className="story-map-excerpt">{item.excerpt}</p>}
+                  {item.entityIds.length > 0 && (
+                    <div className="story-map-facts">
+                      {item.entityIds.map((entityId) => {
+                        const entity = nodesById.get(entityId);
+                        if (!entity) return null;
+                        return (
+                          <button
+                            type="button"
+                            className="story-map-chip"
+                            key={entity.id}
+                            onClick={() => onOpenEntry(entity.id)}
+                          >
+                            {entity.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

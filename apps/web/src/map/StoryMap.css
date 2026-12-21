@@ -1,0 +1,254 @@
+.story-map {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  background: var(--background);
+}
+
+.story-map-body {
+  display: grid;
+  gap: 24px;
+  padding: 20px clamp(16px, 3vw, 32px) 40px;
+  max-width: 960px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.story-map-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 13px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.story-map-summary strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.story-map-section {
+  display: grid;
+  gap: 12px;
+}
+
+.story-map-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.story-map-section-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.story-map-canvas-wrap {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.story-map-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 420px;
+}
+
+.story-map-edge {
+  stroke: var(--border);
+  stroke-width: 1.75;
+}
+
+.story-map-edge[data-kind="fact"] {
+  stroke: var(--primary);
+  stroke-opacity: 0.65;
+  stroke-width: 2;
+}
+
+.story-map-edge[data-kind="co-occurrence"] {
+  stroke-dasharray: 4 4;
+}
+
+.story-map-edge-label {
+  fill: var(--muted-foreground);
+  font-size: 11px;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.story-map-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.story-map-node circle {
+  fill: var(--background);
+  stroke: var(--border);
+  stroke-width: 2;
+  transition:
+    stroke 120ms ease,
+    fill 120ms ease;
+}
+
+.story-map-node[data-kind="character"] circle {
+  stroke: var(--primary);
+}
+
+.story-map-node[data-selected="true"] circle,
+.story-map-node:focus-visible circle,
+.story-map-node:hover circle {
+  fill: var(--accent);
+  stroke: var(--primary);
+  stroke-width: 2.75;
+}
+
+.story-map-node-label {
+  fill: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.story-map-node-meta {
+  fill: var(--muted-foreground);
+  font-size: 10.5px;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.story-map-inspector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+}
+
+.story-map-node-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+button.story-map-chip[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--accent);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.story-map-inspector-info {
+  display: grid;
+  gap: 4px;
+}
+
+.story-map-inspector-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.story-map-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.story-map-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+button.story-map-chip {
+  cursor: pointer;
+}
+
+button.story-map-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.story-map-timeline {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.story-map-scene {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.story-map-scene-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.story-map-scene-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.story-map-scene-title strong {
+  font: 600 17px / 1.35 var(--font-serif);
+  color: var(--foreground);
+}
+
+.story-map-excerpt {
+  margin: 0;
+  font: 15px / 1.55 var(--font-serif);
+  color: var(--muted-foreground);
+}
+
+.story-map-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--good);
+}
+
+.story-map-status[data-issues="true"] {
+  color: var(--primary);
+}

@@ -23,6 +23,11 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
   - Intentional `Exception`: binds a diagnostic (`sceneId`, `baseId`, `from`, `entityId`, `version`, author `reason`, and `origin`) so deliberate choices (e.g., disguise, unreliable narration) follow their unambiguous sentence across unrelated edits and snapshots, and re-trigger validation if the statement changes or becomes ambiguous.
 - **Editorial Prose Analysis (`packages/core/src/prose.ts`):**
   - Deterministic `ProseReport` (`metrics` + bounded advisory `notes` across `rhythm`, `repetition`, `filtering`, and `clutter`) with exact UTF-16 offsets, dialogue-aware guards, and format-aware behavior (skipping prose cadence checks for Poetry). Zero AI-detector scores.
+  - Read-only `prose-refine` and `dialogue-review` Bstack skills (`apps/server/src/agents/skills.ts`) return structured `EditorialReview` suggestions posted into the creative thread without mutating manuscript prose.
+- **Story Map & Timeline (`packages/core/src/graph.ts`):**
+  - Deterministic `StoryMap` projecting non-deprecated canon entities into an accessible 720×420 SVG relationship/co-occurrence graph and an ordered per-scene timeline with word counts, entity appearances, and unresolved continuity issue counts.
+- **Hardened Manuscript Import (`packages/core/src/import.ts`):**
+  - Deterministic `importManuscript()` (2 MiB / 80 scene bounds) sanitizes untrusted HTML/scripts/links, preserves valid `bold`/`italic` marks, splits `#`/`##` chapters or `---` scene breaks into validated `Manuscript` scenes, and round-trips cleanly with `manuscriptFile()`.
 
 ## Portable archive (`bookbind/1`)
 

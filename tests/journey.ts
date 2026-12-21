@@ -162,7 +162,20 @@ export async function review(page: Page, name: string, reject: boolean) {
     .getByText(/sentences/i)
     .waitFor();
   await shoot(page, `${name}-prose`);
+  if (reject) {
+    await button(page, "Review prose").click();
+    await page
+      .locator(".conversation-agent")
+      .getByText(/Offline prose scan/i)
+      .waitFor();
+  }
   await button(page, "Prose craft").click();
+  await button(page, "Story map").click();
+  await page.getByRole("region", { name: "Story map" }).getByText("Scene timeline").waitFor();
+  await page.getByRole("region", { name: "Story map" }).getByText(sceneName).waitFor();
+  await shoot(page, `${name}-map`);
+  await button(page, "Open scene").click();
+  await editor(page).waitFor();
 }
 export async function confirmRestored(page: Page, id: string) {
   await editor(page)
