@@ -25,7 +25,16 @@ declare global {
   }
 }
 
-export const bridge = window.bookbind ?? new Connection(browserSocket);
+let activeSession: Session | null = null;
+let browserAuthNotice: string | null = null;
+export const bridge =
+  window.bookbind ??
+  new Connection(() =>
+    browserSocket((message) => {
+      browserAuthNotice = message;
+      activeSession?.report(new Error(message));
+    }),
+  );
 export function read<Q extends Query>(query: Q) {
   return call(bridge, query);
 }
@@ -81,7 +90,10 @@ export class Session {
   private onUpdate = (n: Notice) => {
     if (n.type === "connection") {
       this.set({ online: n.online });
-      if (n.online) this.load();
+      if (n.online) {
+        browserAuthNotice = null;
+        this.load();
+      }
     } else if (n.type === "progress") {
       if (n.projectId === this.selected)
         this.set({ progress: { ...this.state.progress, [n.runId]: n.stage } });
@@ -92,6 +104,7 @@ export class Session {
   };
   start() {
     bridge.listen(this.onUpdate);
+    if (browserAuthNotice) this.report(new Error(browserAuthNotice));
     if (window.bookbind) this.load();
   }
   load() {
@@ -189,3 +202,4 @@ export class Session {
   }
 }
 export const session = new Session();
+activeSession = session;

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
+  fstatSync,
   fsyncSync,
   linkSync,
   lstatSync,
   openSync,
-  readFileSync,
+  readSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -118,6 +120,14 @@ function writeExclusive(target: string, data: string) {
       if (isErrno(error, "EEXIST")) fail("Refusing to overwrite an existing file.");
       throw error;
     }
+    const dir = openSync(dirname(target), constants.O_RDONLY);
+    try {
+      fsyncSync(dir);
+    } catch {
+      // Some filesystems do not support fsync on directory descriptors.
+    } finally {
+      closeSync(dir);
+    }
   } finally {
     try {
       unlinkSync(temp);
@@ -127,17 +137,36 @@ function writeExclusive(target: string, data: string) {
   }
 }
 
-function assertBackupFile(backup: string) {
-  let stat: ReturnType<typeof lstatSync>;
+// Opens the backup with O_NOFOLLOW and reads from the same file descriptor
+// after fstat, preventing symlink swap TOCTOU and bounding bytes read.
+function readBackupFile(backup: string): string {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd: number;
   try {
-    stat = lstatSync(backup);
+    fd = openSync(backup, flags);
   } catch (error) {
     if (isErrno(error, "ENOENT")) fail("The backup file does not exist.");
+    if (isErrno(error, "ELOOP")) fail("Refusing to read a backup through a symbolic link.");
     throw error;
   }
-  if (stat.isSymbolicLink()) fail("Refusing to read a backup through a symbolic link.");
-  if (!stat.isFile()) fail("The backup is not a regular file.");
-  if (stat.size > MAX_BACKUP_BYTES) fail("The backup file exceeds the 256 MiB limit.");
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) fail("The backup is not a regular file.");
+    if (stat.size > MAX_BACKUP_BYTES) fail("The backup file exceeds the 256 MiB limit.");
+    const chunks: Buffer[] = [];
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let total = 0;
+    while (true) {
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_BACKUP_BYTES) fail("The backup file exceeds the 256 MiB limit.");
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function parseArgs(argv: string[]) {
@@ -226,8 +255,7 @@ async function run() {
       if (!backupArg) usage();
       const backup = resolve(backupArg);
       redacted.push(backup);
-      assertBackupFile(backup);
-      const raw = readFileSync(backup, "utf8");
+      const raw = readBackupFile(backup);
       let decoded: unknown;
       try {
         decoded = JSON.parse(raw);

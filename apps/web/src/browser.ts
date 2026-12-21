@@ -42,9 +42,18 @@ async function sessionKey() {
     db.close();
   }
 }
-export async function browserSocket() {
-  key ??= sessionKey();
-  const material = await key;
+export async function browserSocket(onAuthError?: (message: string) => void) {
+  let material: CryptoKey;
+  try {
+    key ??= sessionKey();
+    material = await key;
+  } catch (error) {
+    key = undefined;
+    const message =
+      error instanceof Error ? error.message : "Open the one-time link printed by your Bookbind server.";
+    onAuthError?.(message);
+    throw error;
+  }
   const res = await fetch("/challenge", {
     method: "POST",
     credentials: "omit",
@@ -53,6 +62,13 @@ export async function browserSocket() {
     signal: AbortSignal.timeout(5000),
   });
   const nonce = await res.text();
+  if (res.status === 403) {
+    key = undefined;
+    const message =
+      "This browser session expired or the Bookbind server restarted. Open the fresh one-time link printed by your Bookbind server.";
+    onAuthError?.(message);
+    throw Error(message);
+  }
   if (!res.ok || !/^[a-f0-9]{48}$/.test(nonce)) throw Error("Browser session unavailable.");
   const proof = await crypto.subtle.sign("HMAC", material, new TextEncoder().encode(nonce));
   return new WebSocket(
