@@ -1,0 +1,183 @@
+import { randomUUID } from "node:crypto";
+import { type Canon, established } from "@bookbind/core";
+import {
+  type Archive,
+  type Change,
+  type Message,
+  project,
+  type Run,
+  type Scene,
+  type Thread,
+} from "@bookbind/core/protocol";
+import { Rejected } from "./library";
+
+export const RESTORED_COPY_SUFFIX = " (restored copy)";
+export const ARCHIVED_RUN_INTERRUPTED =
+  "This run was still waiting when the book was archived. Your input is saved. Retry when ready.";
+
+/**
+ * Validates an archive that the schema already parsed, then returns an independent copy under a new
+ * project identity. Nothing is written, no archived content is executed and the input is never changed.
+ * Rejection messages name only the kind and position of a fault, never what the author wrote.
+ */
+export function restoreCopy(input: Archive): Archive {
+  verify(input);
+  const copy: Archive = structuredClone(input);
+  const now = Date.now();
+  for (const run of copy.book.runs) {
+    if (run.status !== "running") continue;
+    run.status = "interrupted";
+    run.finishedAt = now;
+    run.error = ARCHIVED_RUN_INTERRUPTED;
+  }
+  copy.book.project.id = randomUUID();
+  copy.book.project.title = restoredTitle(copy.book.project.title);
+  return copy;
+}
+
+function restoredTitle(title: string): string {
+  const name = `${title}${RESTORED_COPY_SUFFIX}`;
+  if (project.shape.title.safeParse(name).success) return name;
+  return `${title.slice(0, -RESTORED_COPY_SUFFIX.length).trimEnd()}${RESTORED_COPY_SUFFIX}`;
+}
+
+function verify(input: Archive): void {
+  const { book, revisions } = input;
+  // Threads, scenes, revisions, messages, runs and changes share one project-scoped namespace.
+  const ids = new Set<string>();
+  const unique = (kind: string, index: number, id: string) => {
+    if (ids.has(id)) throw new Rejected(`Archive ${kind} ${index} repeats an id.`);
+    ids.add(id);
+  };
+
+  const threads = new Map<string, Thread>();
+  book.threads.forEach((thread, index) => {
+    unique("thread", index, thread.id);
+    // A parent always precedes its children, so the array is the creation order and cannot cycle.
+    if (thread.parentId !== null && !threads.has(thread.parentId))
+      throw new Rejected(`Archive thread ${index} does not follow its parent.`);
+    threads.set(thread.id, thread);
+  });
+
+  const messages = new Map<string, Message>();
+  book.messages.forEach((message, index) => {
+    unique("message", index, message.id);
+    if (!threads.has(message.threadId))
+      throw new Rejected(`Archive message ${index} names an unknown thread.`);
+    messages.set(message.id, message);
+  });
+  const runs = new Map<string, Run>();
+  book.runs.forEach((run, index) => {
+    unique("run", index, run.id);
+    const author = messages.get(run.inputId);
+    if (!threads.has(run.threadId)) throw new Rejected(`Archive run ${index} names an unknown thread.`);
+    const authored =
+      author?.role === "author" && author.threadId === run.threadId && author.runId === run.id;
+    if (!authored) throw new Rejected(`Archive run ${index} has no author input.`);
+    runs.set(run.id, run);
+  });
+  book.messages.forEach((message, index) => {
+    const run = runs.get(message.runId);
+    const linked =
+      run?.threadId === message.threadId && (message.role !== "author" || run.inputId === message.id);
+    if (!linked) throw new Rejected(`Archive message ${index} is not linked to its run.`);
+  });
+
+  const canon = new Map<string, Canon>();
+  const versions = new Map<string, { top: number; count: number; index: number }>();
+  book.canon.forEach((entry, index) => {
+    if (canon.has(`${entry.id}/${entry.version}`))
+      throw new Rejected(`Archive canon ${index} has a broken version history.`);
+    // Agent canon cites the author's message it was discovered from; manual canon cites nothing.
+    if (
+      (entry.origin === "author") !== (entry.sourceId === null) ||
+      (entry.sourceId !== null && messages.get(entry.sourceId)?.role !== "author")
+    )
+      throw new Rejected(`Archive canon ${index} is not sourced from an author message.`);
+    canon.set(`${entry.id}/${entry.version}`, entry);
+    const record = versions.get(entry.id) ?? { top: 0, count: 0, index };
+    versions.set(entry.id, {
+      top: Math.max(record.top, entry.version),
+      count: record.count + 1,
+      index: record.index,
+    });
+  });
+  for (const { top, count, index } of versions.values()) {
+    // Distinct versions in 1..top are exactly 1..top only when there are `top` of them.
+    if (top !== count) throw new Rejected(`Archive canon ${index} has a broken version history.`);
+  }
+
+  const history = new Map<string, Scene>();
+  const heads = new Map<string, string>();
+  revisions.forEach((revision, index) => {
+    unique("revision", index, revision.id);
+    const head = heads.get(revision.sceneId);
+    if (head === undefined) {
+      unique("scene", index, revision.sceneId);
+      if (revision.parentId !== null)
+        throw new Rejected(`Archive revision ${index} does not follow the scene head.`);
+    } else if (revision.parentId !== head) {
+      throw new Rejected(`Archive revision ${index} does not follow the scene head.`);
+    }
+    // A source must already exist, so restore and fork links can only point backwards.
+    if (revision.sourceId !== null && !history.has(revision.sourceId))
+      throw new Rejected(`Archive revision ${index} has an unknown source.`);
+    if ((revision.reason === "correction") !== (revision.changeId !== null))
+      throw new Rejected(`Archive revision ${index} has no accepted change.`);
+    heads.set(revision.sceneId, revision.id);
+    history.set(revision.id, revision);
+  });
+
+  const accepted = new Map<string, [number, Change]>();
+  book.changes.forEach((change, index) => {
+    unique("change", index, change.id);
+    const base = history.get(change.baseId);
+    if (base?.sceneId !== change.sceneId)
+      throw new Rejected(`Archive change ${index} has no base revision.`);
+    if (runs.get(change.runId)?.status !== "completed")
+      throw new Rejected(`Archive change ${index} has no completed run.`);
+    const { diagnostic } = change;
+    const entry = canon.get(`${diagnostic.entityId}/${diagnostic.version}`);
+    const approved =
+      entry !== undefined &&
+      established(entry) &&
+      entry.facts.some((fact) => fact.key === diagnostic.key && fact.value === diagnostic.expected);
+    if (!approved) throw new Rejected(`Archive change ${index} does not match approved canon.`);
+    const text = base.doc.text;
+    if (
+      diagnostic.from >= diagnostic.to ||
+      diagnostic.to > text.length ||
+      text.slice(diagnostic.from, diagnostic.to) !== diagnostic.actual
+    )
+      throw new Rejected(`Archive change ${index} does not match the base manuscript.`);
+    // A pending change was never decided; an accepted or rejected one was. Outdated is either.
+    if (
+      change.status === "pending"
+        ? change.decidedAt !== null
+        : change.status !== "outdated" && change.decidedAt === null
+    )
+      throw new Rejected(`Archive change ${index} disagrees with its decision.`);
+    if (change.status === "accepted") accepted.set(change.id, [index, change]);
+  });
+  revisions.forEach((revision, index) => {
+    if (revision.changeId === null) return;
+    const recorded = accepted.get(revision.changeId)?.[1];
+    if (recorded?.sceneId !== revision.sceneId || recorded.baseId !== revision.parentId)
+      throw new Rejected(`Archive revision ${index} has no accepted change.`);
+    accepted.delete(revision.changeId);
+  });
+  for (const [index] of accepted.values())
+    throw new Rejected(`Archive change ${index} is not recorded in the manuscript.`);
+
+  const exceptions = new Set<string>();
+  book.exceptions.forEach((exception, index) => {
+    if (exceptions.has(exception.id)) throw new Rejected(`Archive exception ${index} repeats an id.`);
+    const base = history.get(exception.baseId);
+    const bound =
+      base?.sceneId === exception.sceneId &&
+      canon.has(`${exception.entityId}/${exception.version}`) &&
+      exception.from <= base.doc.text.length;
+    if (!bound) throw new Rejected(`Archive exception ${index} is not bound to the manuscript.`);
+    exceptions.add(exception.id);
+  });
+}
