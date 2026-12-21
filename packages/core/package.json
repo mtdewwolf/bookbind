@@ -6,6 +6,7 @@
     ".": "./src/index.ts",
     "./compiler": "./src/compiler.ts",
     "./layout": "./src/layout.ts",
+    "./prose": "./src/prose.ts",
     "./protocol": "./src/protocol.ts",
     "./client": "./src/client.ts",
     "./publishing": "./src/publishing.ts"

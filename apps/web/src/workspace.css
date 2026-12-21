@@ -358,6 +358,31 @@
 .text-link:hover {
   text-decoration: underline;
 }
+.prose-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 6px 0 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.prose-metrics strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.prose-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+}
 .exception {
   padding: 9px 0;
   overflow-wrap: anywhere;

@@ -1,5 +1,6 @@
 import { currentCanon, type Diagnostic, established } from "@bookbind/core";
 import { diagnose, matchExceptions } from "@bookbind/core/compiler";
+import { analyzeProse, type ProseCategory, type ProseReport } from "@bookbind/core/prose";
 import type { Catalog, Scene, Snapshot, Thread } from "@bookbind/core/protocol";
 import {
   ArrowRight,
@@ -10,6 +11,7 @@ import {
   ChevronRight,
   ChevronUp,
   CircleAlert,
+  Feather,
   History,
   LoaderCircle,
   PenLine,
@@ -63,6 +65,8 @@ export function Write(props: WriterProps) {
   const { book, drafts, scene: head, onCopy, onHistory } = props;
   const scene = drafts.value(head);
   const [selection, setSelection] = useState<number | null>(null);
+  const [proseOpen, setProseOpen] = useState(false);
+  const [proseIndex, setProseIndex] = useState(0);
   const canon = useMemo(() => currentCanon(book.canon).filter(established), [book.canon]);
   const { findings, exceptions } = useMemo(() => {
     const all = diagnose(scene.doc.text, canon);
@@ -73,14 +77,21 @@ export function Write(props: WriterProps) {
       exceptions: Array.from(matched, ([issue, entry]) => ({ ...entry, issue })),
     };
   }, [scene.doc.text, canon, head.id, head.doc.text, book.exceptions]);
+  const prose: ProseReport | null = useMemo(
+    () => (proseOpen ? analyzeProse(scene.doc.text, { format: book.project.format }) : null),
+    [proseOpen, scene.doc.text, book.project.format],
+  );
   const count = findings.length;
   const index = Math.min(selection ?? 0, Math.max(0, count - 1));
   const item = findings[index];
+  const noteCount = prose?.notes.length ?? 0;
+  const activeProseIndex = Math.min(proseIndex, Math.max(0, noteCount - 1));
   const first = book.revisions.find((r) => r.sceneId === head.sceneId);
   const source = first?.sourceId && book.revisions.find((r) => r.id === first.sourceId);
   const number = book.scenes.findIndex((s) => s.sceneId === head.sceneId) + 1;
   const { run, busy } = useAction();
   const show = (n: number) => {
+    setProseOpen(false);
     setSelection(n);
     document.querySelector(`[data-diagnostic-index="${n}"]`)?.scrollIntoView({ block: "center" });
   };
@@ -91,14 +102,15 @@ export function Write(props: WriterProps) {
           value={scene.doc}
           onChange={(doc) => drafts.edit(head, { doc })}
           diagnostics={findings}
-          onDiagnostic={(d) =>
+          onDiagnostic={(d) => {
+            setProseOpen(false);
             setSelection(
               Math.max(
                 0,
                 findings.findIndex((f) => f.from === d.from && f.entityId === d.entityId),
               ),
-            )
-          }
+            );
+          }}
           heading={
             <div className="scene-heading">
               <div className="eyebrow">
@@ -148,7 +160,10 @@ export function Write(props: WriterProps) {
             data-active={count > 0}
             className="check-toggle"
             aria-expanded={selection !== null}
-            onClick={() => setSelection(selection === null ? 0 : null)}
+            onClick={() => {
+              setProseOpen(false);
+              setSelection(selection === null ? 0 : null);
+            }}
           >
             {count ? <CircleAlert size={15} /> : <BookCheck size={15} />}
             {count
@@ -157,6 +172,20 @@ export function Write(props: WriterProps) {
                 ? `${exceptions.length} intentional`
                 : "Continuity"}
             {selection !== null ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+          </button>
+          <button
+            type="button"
+            data-active={proseOpen}
+            className="check-toggle"
+            aria-expanded={proseOpen}
+            onClick={() => {
+              setSelection(null);
+              setProseOpen((open) => !open);
+            }}
+          >
+            <Feather size={14} />
+            Prose craft
+            {proseOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
           </button>
           {selection !== null && count > 1 && (
             <div className="paging">
@@ -170,6 +199,21 @@ export function Write(props: WriterProps) {
                 label="Next issue"
                 icon={ChevronRight}
                 onClick={() => show((index + 1) % count)}
+              />
+            </div>
+          )}
+          {proseOpen && noteCount > 1 && (
+            <div className="paging">
+              <IconButton
+                label="Previous craft note"
+                icon={ChevronLeft}
+                onClick={() => setProseIndex((activeProseIndex + noteCount - 1) % noteCount)}
+              />
+              {activeProseIndex + 1} of {noteCount}
+              <IconButton
+                label="Next craft note"
+                icon={ChevronRight}
+                onClick={() => setProseIndex((activeProseIndex + 1) % noteCount)}
               />
             </div>
           )}
@@ -189,8 +233,8 @@ export function Write(props: WriterProps) {
             ) : (
               <p className="hint">
                 {canon.length
-                  ? "No conflicts found in eye color, hair color or age. Select an underlined word or press Alt+Enter to inspect a match."
-                  : "Approve a character with an eye color, hair color or age to check the scene as you write."}
+                  ? "No conflicts found in eye color, hair color, age, location, possession, injury, or knowledge. Select an underlined word or press Alt+Enter to inspect a match."
+                  : "Approve a character with eye color, hair color, age, location, possession, injury, or knowledge to check the scene as you write."}
               </p>
             )}
             {exceptions.map((x) => (
@@ -218,6 +262,14 @@ export function Write(props: WriterProps) {
               </div>
             ))}
           </div>
+        )}
+        {proseOpen && prose && (
+          <ProseCraft
+            report={prose}
+            format={book.project.format}
+            index={activeProseIndex}
+            text={scene.doc.text}
+          />
         )}
       </div>
     </section>
@@ -356,5 +408,76 @@ function Issue({
         </>
       )}
     </div>
+  );
+}
+
+const PROSE_LABELS: Record<ProseCategory, string> = {
+  rhythm: "Rhythm",
+  repetition: "Repetition",
+  filtering: "Filtering",
+  clutter: "Clutter",
+};
+
+function ProseCraft({
+  report,
+  format,
+  index,
+  text,
+}: {
+  report: ProseReport;
+  format: string;
+  index: number;
+  text: string;
+}) {
+  const { metrics, notes } = report;
+  const note = notes[index];
+  const paragraph = note
+    ? text
+        .slice(0, note.to)
+        .split("\n")
+        .filter((line) => line.trim()).length
+    : 0;
+  return (
+    <section className="check-body" aria-label="Prose craft">
+      <div className="prose-metrics">
+        <span>
+          <strong>{metrics.sentences}</strong> {metrics.sentences === 1 ? "sentence" : "sentences"}
+        </span>
+        <span>
+          Avg <strong>{metrics.avgSentenceWords}</strong> words
+        </span>
+        {metrics.sentences > 0 && (
+          <span>
+            Range{" "}
+            <strong>
+              {metrics.shortestSentence}–{metrics.longestSentence}
+            </strong>{" "}
+            (spread {metrics.lengthSpread})
+          </span>
+        )}
+        <span>
+          Dialogue <strong>{Math.round(metrics.dialogueShare * 100)}%</strong>
+        </span>
+      </div>
+      {note ? (
+        <div className="issue">
+          <div className="row-between">
+            <span className="prose-badge">{PROSE_LABELS[note.category]}</span>
+            <span className="hint">Advisory · Paragraph {paragraph} · On-device</span>
+          </div>
+          <h3>{note.message}</h3>
+          <blockquote>{note.excerpt}</blockquote>
+          <p className="hint">{note.suggestion}</p>
+        </div>
+      ) : (
+        <p className="hint">
+          {metrics.words === 0
+            ? "Write a few sentences to see cadence metrics and optional editorial craft notes."
+            : format === "Poetry"
+              ? "No narration echoes or filter notes found. Prose sentence-cadence checks stay off for poetry."
+              : "No rhythm echoes, close repetitions, or filter-verb habits flagged in this scene."}
+        </p>
+      )}
+    </section>
   );
 }
