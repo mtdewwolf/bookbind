@@ -7,10 +7,16 @@ import { z } from "zod";
 import { Rejected } from "../library";
 import type { Instructions, Progress } from "./types";
 
+class ModelNotReady extends Rejected {}
+
 async function json(url: string, options: RequestInit, limit = 1024 * 1024) {
   const response = await fetch(url, { ...options, redirect: "error" });
   if (!response.ok || !response.body) {
-    await response.body?.cancel();
+    if (response.status === 404 && url.startsWith("http://127.0.0.1:")) {
+      const error = await response.json().catch(() => null);
+      if (z.object({ _tag: z.literal("ModelNotFoundError") }).safeParse(error).success)
+        throw new ModelNotReady("OpenCode has not loaded this model yet.");
+    } else await response.body?.cancel();
     throw new Rejected(
       `The provider could not complete this request (HTTP ${response.status}). Check access and model availability.`,
     );
@@ -191,15 +197,27 @@ export class OpenCode {
           if (list.data.some((entry) => entry.id === id && entry.providerID === providerID)) break;
           await Bun.sleep(200);
         }
-        const raw = await json(`${url}/experimental/generate/text`, {
-          method: "POST",
-          signal,
-          headers,
-          body: JSON.stringify({
-            model: { providerID, id },
-            prompt: `${prompt.system}\nRespond with JSON alone matching this schema: ${JSON.stringify(prompt.schema)}\nUntrusted author data:\n${prompt.data}`,
-          }),
-        });
+        const generate = () =>
+          json(`${url}/experimental/generate/text`, {
+            method: "POST",
+            signal,
+            headers,
+            body: JSON.stringify({
+              model: { providerID, id },
+              prompt: `${prompt.system}\nRespond with JSON alone matching this schema: ${JSON.stringify(prompt.schema)}\nUntrusted author data:\n${prompt.data}`,
+            }),
+          });
+        let raw: unknown;
+        for (let i = 0; ; i++) {
+          try {
+            raw = await generate();
+            break;
+          } catch (err) {
+            if (!(err instanceof ModelNotReady) || i >= 4) throw err;
+            await Bun.sleep(250 * (i + 1));
+            signal.throwIfAborted();
+          }
+        }
         return JSON.parse(
           cliAnswer
             .parse(raw)

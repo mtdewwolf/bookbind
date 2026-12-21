@@ -1,0 +1,173 @@
+import { afterEach, expect, test } from "bun:test";
+import { currentCanon } from "@bookbind/core";
+import { diagnose } from "@bookbind/core/compiler";
+import type { Command, Scene } from "@bookbind/core/protocol";
+import { extract } from "./agents/providers";
+import type { Provider } from "./agents/types";
+import { Studio } from "./studio";
+
+const modelId = "local:rules";
+const engine: Provider = {
+  async catalog() {
+    return { providers: [], models: [{ id: modelId, name: "Rules", provider: "local" }] };
+  },
+  async generate(_model, { task }) {
+    return task.skill === "discover"
+      ? extract(task.text)
+      : { replacement: task.diagnostic.expected, rationale: "This matches the approved fact." };
+  },
+};
+const studios: Studio[] = [];
+afterEach(() => {
+  for (const studio of studios.splice(0)) studio.close();
+});
+async function setup(provider = engine) {
+  const studio = new Studio(":memory:", provider);
+  studios.push(studio);
+  const send = (input: Command) => studio.dispatch(input);
+  const projectId = (await send({ type: "project.create", format: "Picture book", title: "Moth Wing" }))
+    .id;
+  const threadId = (await send({ type: "thread.create", projectId, title: "First ideas" })).id;
+  const context = { projectId, threadId, modelId };
+  await send({ type: "thread.model", ...context });
+  const read = () => studio.library.snapshot(projectId);
+  return { studio, send, read, context };
+}
+async function draft() {
+  const f = await setup();
+  const { context, read, send, studio } = f;
+  const { projectId } = context;
+  const text = "  Mira has amber eyes. Maybe a night train?\n";
+  await send({ type: "idea.submit", ...context, text });
+  await studio.idle();
+  expect(read().messages[0]?.text).toBe(text);
+  const item = read().canon[0];
+  if (!item) throw Error("missing character");
+  expect(item.status).toBe("proposed");
+  const doc = {
+    text: "Mira’s eyes were green.",
+    marks: [{ type: "italic" as const, from: 17, to: 22 }],
+  };
+  await send({ type: "scene.create", title: "Departure", projectId, doc });
+  const scene = read().scenes[0] as Scene;
+  expect(diagnose(doc.text, read().canon)).toEqual([]);
+  await send({
+    type: "canon.decide",
+    projectId,
+    entityId: item.id,
+    version: item.version,
+    status: "approved",
+  });
+  const issue = diagnose(doc.text, currentCanon(read().canon))[0];
+  if (!issue) throw Error("missing issue");
+  expect(issue.evidence).toContain("Mira");
+  const request = {
+    type: "correction.request" as const,
+    ...context,
+    sceneId: scene.sceneId,
+    baseId: scene.id,
+    entityId: item.id,
+    version: 2,
+    from: issue.from,
+  };
+  const propose = async () => {
+    await send(request);
+    await studio.idle();
+    const change = read().changes.at(-1);
+    if (!change) throw Error("missing correction");
+    return change.id;
+  };
+  return { ...f, scene, item, request, propose };
+}
+
+test("only the author can accept a correction and restore a prior formatted revision", async () => {
+  const { send, read, context, propose, scene } = await draft();
+  const { projectId } = context;
+  const changeId = await propose();
+  expect(read().scenes[0]).toEqual(scene);
+  await send({ type: "change.decide", projectId, changeId, decision: "reject" });
+  expect(read().scenes[0]).toEqual(scene);
+  await expect(
+    send({ type: "change.decide", projectId, changeId, decision: "accept" }),
+  ).rejects.toThrow();
+  const next = await propose();
+  await send({ type: "change.decide", projectId, changeId: next, decision: "accept" });
+  const corrected = read().scenes[0] as Scene;
+  expect(corrected.doc).toEqual({ text: "Mira’s eyes were amber.", marks: scene.doc.marks });
+  expect(corrected.changeId).toBe(next);
+  await send({
+    type: "scene.restore",
+    projectId,
+    sceneId: scene.sceneId,
+    baseId: corrected.id,
+    sourceId: scene.id,
+  });
+  expect(read().scenes[0]?.doc).toEqual(scene.doc);
+  expect(read().revisions).toHaveLength(3);
+});
+
+test("stale corrections and stale saves cannot replace newer prose", async () => {
+  const { send, read, context, scene, propose } = await draft();
+  const { projectId } = context;
+  const changeId = await propose();
+  const edit = {
+    type: "scene.save" as const,
+    projectId,
+    sceneId: scene.sceneId,
+    baseId: scene.id,
+    title: scene.title,
+    doc: { text: "A new story", marks: [] },
+  };
+  await send(edit);
+  await expect(send(edit)).rejects.toThrow();
+  await expect(
+    send({ type: "change.decide", projectId, changeId, decision: "accept" }),
+  ).rejects.toThrow();
+  expect(read().scenes[0]?.doc).toEqual(edit.doc);
+  expect(read().changes[0]?.status).toBe("outdated");
+});
+
+test("an intentional exception invalidates pending edits and fences late checks", async () => {
+  const { send, read, context, propose, request } = await draft();
+  const changeId = await propose();
+  const { projectId } = context;
+  await send({
+    type: "exception.add",
+    projectId,
+    sceneId: request.sceneId,
+    baseId: request.baseId,
+    entityId: request.entityId,
+    version: request.version,
+    from: request.from,
+    reason: "A dream",
+  });
+  await expect(send(request)).rejects.toThrow();
+  await expect(
+    send({ type: "change.decide", projectId, changeId, decision: "accept" }),
+  ).rejects.toThrow();
+  expect(read().revisions).toHaveLength(1);
+});
+test("cancellation fences late replies and prevents speculative canon", async () => {
+  const delay = Promise.withResolvers<unknown>();
+  const { send, read, studio, context } = await setup({ ...engine, generate: () => delay.promise });
+  const { id: runId } = await send({ type: "idea.submit", ...context, text: "Mira has green eyes." });
+  await send({ type: "run.cancel", projectId: context.projectId, runId });
+  delay.resolve(extract("Mira has green eyes."));
+  await studio.idle();
+  expect(read().runs[0]?.status).toBe("cancelled");
+  expect(read().messages).toHaveLength(1);
+  expect(read().canon).toEqual([]);
+});
+test("malformed output fails safely and leaves original input recoverable", async () => {
+  const { send, read, studio, context } = await setup({
+    ...engine,
+    async generate() {
+      return { status: "approved", path: "/tmp/other" };
+    },
+  });
+  await send({ type: "idea.submit", ...context, text: "Explore this." });
+  await studio.idle();
+  expect(read().runs[0]?.status).toBe("failed");
+  expect(read().messages[0]?.text).toBe("Explore this.");
+  expect(read().canon).toEqual([]);
+});

@@ -1,0 +1,307 @@
+import { randomUUID as uuid } from "node:crypto";
+import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
+import { Providers } from "./agents/providers";
+import { instructions, skills } from "./agents/skills";
+import type { Job, Provider } from "./agents/types";
+import { restoreCopy } from "./archive";
+import { editCanon, editScene, inspect } from "./editing";
+import { Library, Rejected, requireValue } from "./library";
+
+function threadOf(book: Book, id: string) {
+  return requireValue(
+    book.threads.find((t) => t.id === id),
+    "Thread not found in this project.",
+  );
+}
+function begin(
+  db: Library,
+  book: Book,
+  cmd: Extract<Command, { type: "idea.submit" | "correction.request" }>,
+): Job {
+  const thread = threadOf(book, cmd.threadId);
+  if (thread.modelId !== cmd.modelId) throw new Rejected("Confirm your selected model before sending.");
+  if (book.runs.some((run) => run.threadId === thread.id && run.status === "running"))
+    throw new Rejected("This thread already has a run in progress.");
+  let task: Job["task"];
+  let text: string;
+  if (cmd.type === "idea.submit") {
+    task = { skill: "discover", text: cmd.text };
+    text = cmd.text;
+  } else {
+    const { scene, diagnostic } = inspect(db, book, cmd);
+    if (
+      book.changes.some(
+        (item) =>
+          item.status === "pending" &&
+          item.baseId === scene.id &&
+          item.diagnostic.entityId === cmd.entityId &&
+          item.diagnostic.from === cmd.from,
+      )
+    )
+      throw new Rejected("Review the existing proposal for this passage.");
+    task = {
+      skill: "continuity-check",
+      sceneId: cmd.sceneId,
+      baseId: scene.id,
+      diagnostic,
+      excerpt: scene.doc.text.slice(Math.max(0, diagnostic.from - 400), diagnostic.to + 400),
+    };
+    text = `Requested a continuity edit in “${scene.title}”. ${diagnostic.message}`;
+  }
+  const now = Date.now();
+  const run: Run = {
+    id: uuid(),
+    threadId: thread.id,
+    modelId: cmd.modelId,
+    skill: task.skill,
+    inputId: uuid(),
+    status: "running",
+    createdAt: now,
+    error: null,
+    finishedAt: null,
+  };
+  book.messages.push({
+    id: run.inputId,
+    threadId: thread.id,
+    text,
+    createdAt: now,
+    role: "author",
+    runId: run.id,
+  });
+  book.runs.push(run);
+  return { book, run, task };
+}
+
+function resolveResult(db: Library, book: Book, run: Run, task: Job["task"], raw: unknown) {
+  const now = Date.now();
+  let text: string;
+  if (task.skill === "discover") {
+    const data = skills.discover.output.parse(raw);
+    text = [data.reply, data.question].filter(Boolean).join("\n\n");
+    for (const concept of data.proposals) {
+      const quote = task.text.includes(concept.quote) ? concept.quote : "";
+      book.canon.push({
+        ...concept,
+        quote,
+        id: uuid(),
+        createdAt: now,
+        version: 1,
+        status: "proposed",
+        sourceId: run.inputId,
+        origin: "agent",
+      });
+    }
+  } else {
+    const data = skills["continuity-check"].output.parse(raw);
+    if (data.replacement !== task.diagnostic.expected)
+      throw new Rejected("The model proposed a different fact. No edit was created.");
+    const { diagnostic } = inspect(db, book, {
+      ...task.diagnostic,
+      sceneId: task.sceneId,
+      baseId: task.baseId,
+    });
+    text = data.rationale;
+    book.changes.push({
+      id: uuid(),
+      sceneId: task.sceneId,
+      baseId: task.baseId,
+      runId: run.id,
+      createdAt: now,
+      diagnostic,
+      ...data,
+      status: "pending",
+      decidedAt: null,
+    });
+  }
+  book.messages.push({
+    id: uuid(),
+    threadId: run.threadId,
+    text,
+    role: "agent",
+    createdAt: now,
+    runId: run.id,
+  });
+  run.finishedAt = now;
+  run.status = "completed";
+}
+
+export class Studio {
+  readonly library: Library;
+  private active = new Map<string, { abort: AbortController; done: Promise<void> }>();
+  private closed = false;
+  constructor(
+    path: string,
+    private provider: Provider = new Providers(),
+    private publish: (event: Notice) => void = () => {},
+  ) {
+    this.library = new Library(path, (event) => publish({ type: "committed", event }));
+  }
+  async query(q: Query, requestId: string): Promise<unknown> {
+    switch (q.method) {
+      case "library":
+        return this.library.list();
+      case "catalog":
+        return this.provider.catalog();
+      case "snapshot":
+        return this.library.snapshot(q.projectId);
+      case "revision":
+        return this.library.revision(q.projectId, q.revisionId);
+      case "export":
+        return this.library.export(q.projectId);
+      case "events":
+        return this.library.events(q.after);
+      case "dispatch":
+        return this.dispatch(q.command, requestId);
+    }
+  }
+
+  async dispatch(cmd: Command, key: string = uuid()): Promise<Receipt> {
+    const db = this.library;
+    let after: (() => void) | undefined;
+    const receipt = db.write(key, cmd.type, cmd, () => {
+      const now = Date.now();
+      if (cmd.type === "project.create") {
+        const id = uuid();
+        db.save({
+          project: { id, title: cmd.title, format: cmd.format, createdAt: now, updatedAt: now },
+          threads: [],
+          messages: [],
+          runs: [],
+          canon: [],
+          changes: [],
+          exceptions: [],
+          voice: { preferences: "", sample: "" },
+        });
+        return { projectId: id, id };
+      }
+      if (cmd.type === "project.import") {
+        const { book, revisions } = restoreCopy(cmd.archive);
+        const id = book.project.id;
+        book.project.updatedAt = now;
+        db.save(book);
+        for (const rev of revisions) db.append(id, rev);
+        return { projectId: id, id };
+      }
+      const { projectId } = cmd;
+      const book = db.get(projectId);
+      let id: string;
+      switch (cmd.type) {
+        case "project.voice":
+          book.voice = cmd.voice;
+          id = projectId;
+          break;
+        case "thread.create": {
+          const parent = cmd.parentId ? threadOf(book, cmd.parentId) : null;
+          id = uuid();
+          book.threads.push({
+            id,
+            title: cmd.title,
+            createdAt: now,
+            modelId: parent?.modelId ?? null,
+            parentId: parent?.id ?? null,
+          });
+          break;
+        }
+        case "thread.model": {
+          const thread = threadOf(book, cmd.threadId);
+          thread.modelId = cmd.modelId;
+          id = thread.id;
+          break;
+        }
+        case "idea.submit":
+        case "correction.request": {
+          if (this.active.size >= 4)
+            throw new Rejected("Four runs are already active. Wait for one to finish.");
+          const job = begin(db, book, cmd);
+          id = job.run.id;
+          after = () => this.start(job);
+          break;
+        }
+        case "run.cancel": {
+          const run = requireValue(
+            book.runs.find((r) => r.id === cmd.runId && r.status === "running"),
+            "This run has already ended.",
+          );
+          run.status = "cancelled";
+          run.finishedAt = now;
+          id = run.id;
+          after = () => this.active.get(run.id)?.abort.abort();
+          break;
+        }
+        case "canon.create":
+        case "canon.edit":
+        case "canon.decide":
+          id = editCanon(book, cmd);
+          break;
+        default:
+          id = editScene(db, book, cmd);
+      }
+      book.project.updatedAt = now;
+      db.save(book);
+      return { projectId, id };
+    });
+    after?.();
+    return receipt;
+  }
+
+  private start(job: Job) {
+    const { id } = job.run;
+    const abort = new AbortController();
+    const done = this.execute(job, abort.signal).finally(() => this.active.delete(id));
+    this.active.set(id, { abort, done });
+  }
+  private async execute(job: Job, stop: AbortSignal) {
+    const projectId = job.book.project.id;
+    const runId = job.run.id;
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(120000)]);
+    const progress = (stage: string) => {
+      if (!signal.aborted && !this.closed) this.publish({ type: "progress", projectId, runId, stage });
+    };
+    const finish = (kind: string, apply: (book: Book, run: Run) => void) => {
+      if (this.closed || stop.aborted) return;
+      this.library.write(uuid(), kind, { projectId, runId }, () => {
+        const book = this.library.get(projectId);
+        const run = requireValue(
+          book.runs.find((r) => r.id === runId && r.status === "running"),
+          "This run has ended.",
+        );
+        apply(book, run);
+        book.project.updatedAt = Date.now();
+        this.library.save(book);
+        return { projectId, id: runId };
+      });
+    };
+    try {
+      progress("Gathering relevant notes");
+      const catalog = await this.provider.catalog();
+      const model = requireValue(
+        catalog.models.find((m) => m.id === job.run.modelId),
+        "This model is unavailable. Select another model to retry.",
+      );
+      signal.throwIfAborted();
+      const answer = await this.provider.generate(model, job, instructions(job), signal, progress);
+      signal.throwIfAborted();
+      finish("run.completed", (book, run) => resolveResult(this.library, book, run, job.task, answer));
+    } catch (error) {
+      if (this.closed || stop.aborted) return;
+      const message = signal.aborted
+        ? "This run timed out. Your input is saved."
+        : error instanceof Rejected
+          ? error.message
+          : "The provider did not return a valid proposal. Your input is saved. Try another model or retry.";
+      finish("run.failed", (_book, run) => {
+        run.status = "failed";
+        run.error = message;
+        run.finishedAt = Date.now();
+      });
+    }
+  }
+  async idle() {
+    await Promise.all([...this.active.values()].map((task) => task.done));
+  }
+  close() {
+    this.closed = true;
+    for (const task of this.active.values()) task.abort.abort();
+    this.library.close();
+  }
+}
