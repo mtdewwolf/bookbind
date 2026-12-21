@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { type Canon, established } from "@bookbind/core";
+import { type Canon, established, type Manuscript } from "@bookbind/core";
+import { applyReplacement } from "@bookbind/core/compiler";
 import {
   type Archive,
   type Change,
@@ -39,6 +40,17 @@ function restoredTitle(title: string): string {
   const name = `${title}${RESTORED_COPY_SUFFIX}`;
   if (project.shape.title.safeParse(name).success) return name;
   return `${title.slice(0, -RESTORED_COPY_SUFFIX.length).trimEnd()}${RESTORED_COPY_SUFFIX}`;
+}
+
+/** Structural equality for a manuscript, so a correction must reproduce the edit exactly, marks included. */
+function sameManuscript(a: Manuscript, b: Manuscript): boolean {
+  if (a.text !== b.text || a.marks.length !== b.marks.length) return false;
+  return a.marks.every((mark, index) => {
+    const other = b.marks[index];
+    return (
+      other !== undefined && mark.type === other.type && mark.from === other.from && mark.to === other.to
+    );
+  });
 }
 
 function verify(input: Archive): void {
@@ -143,6 +155,8 @@ function verify(input: Archive): void {
       established(entry) &&
       entry.facts.some((fact) => fact.key === diagnostic.key && fact.value === diagnostic.expected);
     if (!approved) throw new Rejected(`Archive change ${index} does not match approved canon.`);
+    if (change.replacement !== diagnostic.expected)
+      throw new Rejected(`Archive change ${index} does not match its expected replacement.`);
     const text = base.doc.text;
     if (
       diagnostic.from >= diagnostic.to ||
@@ -164,6 +178,13 @@ function verify(input: Archive): void {
     const recorded = accepted.get(revision.changeId)?.[1];
     if (recorded?.sceneId !== revision.sceneId || recorded.baseId !== revision.parentId)
       throw new Rejected(`Archive revision ${index} has no accepted change.`);
+    const base = history.get(recorded.baseId);
+    if (base === undefined) throw new Rejected(`Archive revision ${index} has no accepted change.`);
+    const corrected = applyReplacement(base.doc, recorded.diagnostic, recorded.replacement);
+    if (revision.title !== base.title)
+      throw new Rejected(`Archive revision ${index} does not match the corrected title.`);
+    if (!sameManuscript(revision.doc, corrected))
+      throw new Rejected(`Archive revision ${index} does not match the corrected manuscript.`);
     accepted.delete(revision.changeId);
   });
   for (const [index] of accepted.values())

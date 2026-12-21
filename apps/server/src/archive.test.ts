@@ -215,6 +215,58 @@ function at<T>(list: readonly T[], index: number): T {
   return value;
 }
 
+/**
+ * A fuller genuine export: an accepted correction followed by a canon edit, a rejected change on
+ * the newer canon version, and the same fork and restore as `backup`.
+ */
+function genuineExport(): Archive {
+  const input = backup();
+  // The author edits canon again after accepting the correction; the accepted change still cites
+  // the earlier, still-established version.
+  input.book.canon.push({
+    ...at(input.book.canon, 1),
+    version: 3,
+    description: "Ferry pilot whose eyes are green.",
+    createdAt: 34,
+  });
+  const rejected = uuid();
+  const m5 = uuid();
+  const r4 = uuid();
+  const thread = at(input.book.threads, 1).id;
+  input.book.messages.push({
+    id: m5,
+    threadId: thread,
+    role: "author",
+    text: "Keep the grey eyes after all.",
+    createdAt: 35,
+    runId: r4,
+  });
+  input.book.runs.push({
+    id: r4,
+    threadId: thread,
+    modelId: "codex:gpt-6",
+    skill: "continuity-check",
+    createdAt: 35,
+    status: "completed",
+    error: null,
+    finishedAt: 36,
+    inputId: m5,
+  });
+  input.book.changes.push({
+    id: rejected,
+    sceneId: at(input.revisions, 3).sceneId,
+    baseId: at(input.revisions, 3).id,
+    runId: r4,
+    createdAt: 36,
+    diagnostic: { ...at(input.book.changes, 0).diagnostic, version: 3 },
+    replacement: "green",
+    rationale: "Canon locks green eyes.",
+    status: "rejected",
+    decidedAt: 37,
+  });
+  return input;
+}
+
 function freeze<T>(value: T): T {
   if (typeof value === "object" && value !== null) {
     Object.freeze(value);
@@ -509,6 +561,20 @@ describe("restoreCopy", () => {
       (input) => {
         at(input.revisions, 4).changeId = at(input.book.runs, 0).id;
       },
+      (input) => {
+        // Two revisions cannot both claim the one accepted change.
+        input.revisions.push(
+          revision({
+            id: uuid(),
+            sceneId: at(input.revisions, 4).sceneId,
+            parentId: at(input.revisions, 4).id,
+            sourceId: null,
+            reason: "correction",
+            text: "Mira has green eyes.",
+            changeId: at(input.book.changes, 0).id,
+          }),
+        );
+      },
     ]);
     const undecided = backup();
     at(undecided.book.changes, 0).status = "outdated";
@@ -516,6 +582,59 @@ describe("restoreCopy", () => {
     at(undecided.revisions, 4).changeId = null;
     at(undecided.revisions, 4).reason = "snapshot";
     expect(restoreCopy(undecided).book.changes[0]?.status).toBe("outdated");
+  });
+
+  test("rejects a change whose replacement disagrees with its expected fact", () => {
+    rejected((input) => {
+      at(input.book.changes, 0).replacement = "blue";
+    });
+  });
+
+  test("rejects a correction revision that claims prose the change did not produce", () => {
+    rejected((input) => {
+      at(input.revisions, 4).doc.text = "The eel sang a different song.";
+    });
+  });
+
+  test("rejects a correction revision whose title does not match its base", () => {
+    rejected((input) => {
+      at(input.revisions, 4).title = "A different title";
+    });
+  });
+
+  test("accepts a correction whose formatting marks are remapped by the replacement", () => {
+    const input = backup();
+    at(input.revisions, 3).doc.marks = [{ type: "bold", from: 9, to: 13 }];
+    at(input.revisions, 4).doc.marks = [{ type: "bold", from: 9, to: 14 }];
+    expect(() => restoreCopy(input)).not.toThrow();
+  });
+
+  test("rejects a correction whose formatting marks do not match the replacement", () => {
+    const input = backup();
+    at(input.revisions, 3).doc.marks = [{ type: "bold", from: 9, to: 13 }];
+    at(input.revisions, 4).doc.marks = [{ type: "bold", from: 9, to: 15 }];
+    expect(archive.safeParse(input).success).toBe(true);
+    expect(() => restoreCopy(input)).toThrow(Rejected);
+  });
+
+  test("restores a genuine export with a rejected change, an accepted change followed by a canon edit, a fork and a restore", () => {
+    const input = freeze(genuineExport());
+    const copy = restoreCopy(input);
+    expect(copy.book.changes.map((change) => change.status)).toEqual(["accepted", "rejected"]);
+    expect(copy.book.canon.map((entry) => `${entry.name}#${entry.version}`)).toEqual([
+      "Mira#1",
+      "Mira#2",
+      "Eel#1",
+      "Mira#3",
+    ]);
+    expect(copy.revisions.map((revision) => revision.reason)).toEqual([
+      "created",
+      "edited",
+      "restored",
+      "forked",
+      "correction",
+    ]);
+    expect(input).toEqual(structuredClone(input));
   });
 
   test("rejects exceptions that are not bound to a revision and canon entry", () => {
