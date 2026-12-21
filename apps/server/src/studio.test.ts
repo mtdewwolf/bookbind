@@ -171,3 +171,43 @@ test("malformed output fails safely and leaves original input recoverable", asyn
   expect(read().messages[0]?.text).toBe("Explore this.");
   expect(read().canon).toEqual([]);
 });
+
+test("cancel during slow discovery releases run capacity immediately", async () => {
+  const { studio, send, context } = await setup({ ...engine, catalog: () => new Promise(() => {}) });
+  for (let i = 0; i < 5; i++) {
+    const { id } = await send({ type: "idea.submit", ...context, text: "Hold this thought." });
+    await send({ type: "run.cancel", projectId: context.projectId, runId: id });
+  }
+  await studio.idle();
+}, 1000);
+
+test("fork history is pinned at creation even with the same millisecond timestamp", async () => {
+  const data: string[] = [];
+  const { context, send, studio } = await setup({
+    ...engine,
+    generate: async (model, job, prompt, signal, progress) => {
+      data.push(prompt.data);
+      return engine.generate(model, job, prompt, signal, progress);
+    },
+  });
+  const now = Date.now;
+  try {
+    Date.now = () => 1700012345678;
+    await send({ type: "idea.submit", ...context, text: "First idea." });
+    await studio.idle();
+    const { id: child } = await send({
+      type: "thread.create",
+      projectId: context.projectId,
+      title: "An alternative",
+      parentId: context.threadId,
+    });
+    await send({ type: "idea.submit", ...context, text: "Private later turn." });
+    await studio.idle();
+    await send({ type: "idea.submit", ...context, threadId: child, text: "In my branch." });
+    await studio.idle();
+    expect(data.at(-1)).toContain("First idea.");
+    expect(data.at(-1)).not.toContain("Private later turn.");
+  } finally {
+    Date.now = now;
+  }
+});

@@ -26,6 +26,7 @@ export const thread = z.strictObject({
   title,
   createdAt: timestamp,
   modelId: modelId.nullable(),
+  forkAt: z.int().nonnegative().optional(),
   parentId: id.nullable(),
 });
 export const message = z.strictObject({

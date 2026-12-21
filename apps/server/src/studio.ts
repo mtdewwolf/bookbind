@@ -1,4 +1,5 @@
 import { randomUUID as uuid } from "node:crypto";
+import { addAbortListener } from "node:events";
 import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
 import { Providers } from "./agents/providers";
 import { instructions, skills } from "./agents/skills";
@@ -199,6 +200,7 @@ export class Studio {
             createdAt: now,
             modelId: parent?.modelId ?? null,
             parentId: parent?.id ?? null,
+            ...(parent ? { forkAt: book.messages.length } : {}),
           });
           break;
         }
@@ -225,7 +227,10 @@ export class Studio {
           run.status = "cancelled";
           run.finishedAt = now;
           id = run.id;
-          after = () => this.active.get(run.id)?.abort.abort();
+          after = () => {
+            this.active.get(run.id)?.abort.abort();
+            this.active.delete(run.id);
+          };
           break;
         }
         case "canon.create":
@@ -273,7 +278,12 @@ export class Studio {
     };
     try {
       progress("Gathering relevant notes");
-      const catalog = await this.provider.catalog();
+      signal.throwIfAborted();
+      const cancelled = Promise.withResolvers<never>();
+      const stopWaiting = addAbortListener(signal, () => cancelled.reject(signal.reason));
+      const catalog = await Promise.race([this.provider.catalog(), cancelled.promise]).finally(() =>
+        stopWaiting[Symbol.dispose](),
+      );
       const model = requireValue(
         catalog.models.find((m) => m.id === job.run.modelId),
         "This model is unavailable. Select another model to retry.",

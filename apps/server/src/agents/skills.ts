@@ -219,22 +219,25 @@ function mentionsName(haystack: string, name: string): boolean {
 function selectThreadLineage(
   threads: readonly Thread[],
   messages: readonly Message[],
+  permitted: ReadonlySet<string>,
   threadId: string,
   currentInputId: string,
   currentRunId: string,
 ): Message[] {
   const byId = new Map(threads.map((item) => [item.id, item]));
-  const chain: Array<{ id: string; cutoff: number | null }> = [];
+  const chain: Array<{ id: string; cutoff: number | null; limit: number }> = [];
+  let limit = messages.length;
   const visited = new Set<string>();
 
   let cursor: string | null = threadId;
   let cutoff: number | null = null;
   while (cursor && !visited.has(cursor)) {
     visited.add(cursor);
-    chain.push({ id: cursor, cutoff });
+    chain.push({ id: cursor, cutoff, limit });
     const current = byId.get(cursor);
     if (!current?.parentId) break;
-    cutoff = cutoff === null ? current.createdAt : Math.min(cutoff, current.createdAt);
+    if (current.forkAt !== undefined) limit = Math.min(limit, current.forkAt);
+    else cutoff = cutoff === null ? current.createdAt : Math.min(cutoff, current.createdAt);
     cursor = current.parentId;
   }
 
@@ -243,11 +246,13 @@ function selectThreadLineage(
   for (const segment of chain) {
     const segmentMessages = messages
       .filter(
-        (msg) =>
+        (msg, index) =>
+          index < segment.limit &&
+          permitted.has(msg.runId) &&
           msg.threadId === segment.id &&
           msg.id !== currentInputId &&
           msg.runId !== currentRunId &&
-          (segment.cutoff === null || msg.createdAt <= segment.cutoff),
+          (segment.cutoff === null || msg.createdAt < segment.cutoff),
       )
       .sort((a, b) => a.createdAt - b.createdAt);
     ordered.push(...segmentMessages);
@@ -421,7 +426,8 @@ export const discoverSkill: SkillDefinition<"discover", typeof discoverInput, ty
       );
       const lineage = selectThreadLineage(
         job.book.threads,
-        job.book.messages.filter((message) => permitted.has(message.runId)),
+        job.book.messages,
+        permitted,
         job.run.threadId,
         job.run.inputId,
         job.run.id,
