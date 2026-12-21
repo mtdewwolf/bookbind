@@ -1,0 +1,191 @@
+import { mkdirSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import { extname, join, resolve } from "node:path";
+import { id } from "@bookbind/core";
+import { archive, type Query, request, snapshot } from "@bookbind/core/protocol";
+import { manuscriptFile } from "@bookbind/core/publishing";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+  ipcMain,
+  Menu,
+  protocol,
+  session,
+} from "electron";
+import { Backend } from "./backend";
+import { assetFile, isStudio, studio } from "./policy";
+
+app.setName("Bookbind");
+app.enableSandbox();
+const home = resolve(process.env.BOOKBIND_HOME || app.getPath("userData"));
+mkdirSync(home, { recursive: true, mode: 0o700 });
+app.setPath("userData", home);
+protocol.registerSchemesAsPrivileged([
+  { scheme: "bookbind", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+const types: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+};
+const csp =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+
+async function serveApp(req: Request) {
+  const asset = assetFile(req.url);
+  if (!asset || req.method !== "GET") return new Response(null, { status: 403 });
+  try {
+    const body = await readFile(join(app.getAppPath(), "web", asset));
+    return new Response(new Uint8Array(body), {
+      headers: {
+        "Content-Type": types[extname(asset)] ?? "application/octet-stream",
+        "Content-Security-Policy": csp,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+      },
+    });
+  } catch {
+    return new Response(null, { status: 404 });
+  }
+}
+
+async function main() {
+  await app.whenReady();
+  Menu.setApplicationMenu(null);
+  protocol.handle("bookbind", serveApp);
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) =>
+    callback(false),
+  );
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  const win = new BrowserWindow({
+    title: "Bookbind",
+    width: 1440,
+    height: 920,
+    minWidth: 720,
+    minHeight: 540,
+    show: false,
+    backgroundColor: "#faf9f6",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(app.getAppPath(), "preload.cjs"),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      webviewTag: false,
+      allowRunningInsecureContent: false,
+      spellcheck: false,
+    },
+  });
+  const contents = win.webContents;
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (event) => event.preventDefault());
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+  contents.on("will-frame-navigate", (event) => event.preventDefault());
+  session.defaultSession.on("will-download", (event) => event.preventDefault());
+  const trusted = (event: IpcMainInvokeEvent | IpcMainEvent) =>
+    event.sender === contents &&
+    event.senderFrame === contents.mainFrame &&
+    isStudio(contents.mainFrame.url);
+  const root = app.isPackaged
+    ? join(process.resourcesPath, "sidecar")
+    : join(app.getAppPath(), "..", "sidecar");
+  const runtime = app.isPackaged
+    ? join(root, process.platform === "win32" ? "bun.exe" : "bun")
+    : process.env.BOOKBIND_BUN || "bun";
+  const server = new Backend({
+    root,
+    runtime,
+    home,
+    notify: (notice) => {
+      if (!contents.isDestroyed() && isStudio(contents.getURL())) contents.send("studio:notice", notice);
+    },
+    failed: (message) => dialog.showErrorBox("Bookbind", message),
+  });
+  ipcMain.handle("studio:request", async (event, input: unknown) => {
+    if (!trusted(event)) throw new Error("Unauthorized frame.");
+    const parsed = request.safeParse(input);
+    if (!parsed.success) throw new Error("Invalid request. Check the size and format of your input.");
+    return server.request(parsed.data);
+  });
+  ipcMain.handle("studio:save", async (event, projectId: unknown, format: unknown) => {
+    if (
+      !trusted(event) ||
+      !id.safeParse(projectId).success ||
+      (format !== "archive" && format !== "markdown")
+    )
+      throw new Error("Invalid export.");
+    const query: Query = {
+      method: format === "archive" ? "export" : "snapshot",
+      projectId: id.parse(projectId),
+    };
+    const result = await server.request({ requestId: crypto.randomUUID(), query });
+    if (!result.ok) throw new Error(result.error);
+    const content =
+      format === "archive"
+        ? JSON.stringify(archive.parse(result.result), null, 2)
+        : manuscriptFile(snapshot.parse(result.result));
+    const ext = format === "archive" ? "bookbind.json" : "md";
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      defaultPath: `Bookbind.${ext}`,
+      filters: [{ name: "Bookbind", extensions: [ext] }],
+    });
+    if (canceled || !filePath) return false;
+    await writeFile(filePath, content, { mode: 0o600 });
+    return true;
+  });
+  let flushing = false;
+  let allowClose = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  win.on("close", (event) => {
+    if (allowClose || !isStudio(contents.getURL()) || contents.isCrashed()) return;
+    event.preventDefault();
+    if (flushing) return;
+    flushing = true;
+    contents.send("studio:flush");
+    timer = setTimeout(() => {
+      flushing = false;
+      const choice = dialog.showMessageBoxSync(win, {
+        type: "warning",
+        message: "Bookbind could not confirm your edits were saved.",
+        buttons: ["Keep writing", "Close without saving"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (choice === 1) {
+        allowClose = true;
+        win.close();
+      }
+    }, 8000);
+  });
+  ipcMain.on("studio:flushed", (event, saved: unknown) => {
+    if (!trusted(event) || !flushing || typeof saved !== "boolean") return;
+    clearTimeout(timer);
+    flushing = false;
+    if (saved) {
+      allowClose = true;
+      win.close();
+    }
+  });
+  app.once("will-quit", () => server.stop());
+  win.once("ready-to-show", () => win.show());
+  server.start();
+  await win.loadURL(studio);
+}
+
+app.on("window-all-closed", () => app.quit());
+if (!app.requestSingleInstanceLock()) app.quit();
+else
+  main().catch((error) => {
+    dialog.showErrorBox(
+      "Bookbind could not start",
+      error instanceof Error ? error.message : "Check your Bookbind installation.",
+    );
+    app.exit(1);
+  });
