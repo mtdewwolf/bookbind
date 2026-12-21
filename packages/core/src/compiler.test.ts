@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { applyReplacement, diagnose } from "./compiler";
+import { applyReplacement, diagnose, matchExceptions } from "./compiler";
 import type { Canon, Diagnostic, Manuscript } from "./index";
 
 function canon(name: string, status: Canon["status"], facts: Canon["facts"]): Canon {
@@ -452,4 +452,340 @@ test("evidence covers the actual words inside long sentences and retains offset 
   expect(issue?.actual).toBe("dark   green");
   expect(issue?.evidence).toContain("Mira's eyes were");
   expect(text.slice(issue?.from, issue?.to)).toBe("dark   green");
+});
+
+// ---------------------------------------------------------------------------
+// Location
+// ---------------------------------------------------------------------------
+
+test("detects a conflicting present-state location", () => {
+  const text = "Mira was in Harbor Tavern.";
+  const ds = diagnose(text, [mira([{ key: "location", value: "North Tower" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.key).toBe("location");
+  expect(d.actual).toBe("Harbor Tavern");
+  expect(d.expected).toBe("North Tower");
+  expect(text.slice(d.from, d.to)).toBe("Harbor Tavern");
+});
+
+test("detects location placement with 'inside the'", () => {
+  const text = "Mira sat inside the Red Mill.";
+  const ds = diagnose(text, [mira([{ key: "location", value: "Oakhaven" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.actual).toBe("Red Mill");
+  expect(d.expected).toBe("Oakhaven");
+  expect(text.slice(d.from, d.to)).toBe("Red Mill");
+});
+
+test("detects location placement with 'at'", () => {
+  const text = "Mira waited at Portbridge.";
+  const ds = diagnose(text, [mira([{ key: "location", value: "North Tower" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("Portbridge");
+});
+
+test("replaces a conflicting location with canon", () => {
+  const text = "Mira was in Harbor Tavern.";
+  const d = diagnose(text, [mira([{ key: "location", value: "North Tower" }])])[0] as Diagnostic;
+  expect(applyReplacement(doc(text), d, "North Tower").text).toBe("Mira was in North Tower.");
+});
+
+test("does not flag the same location", () => {
+  expect(
+    diagnose("Mira was in North Tower.", [mira([{ key: "location", value: "North Tower" }])]),
+  ).toEqual([]);
+  expect(
+    diagnose("Mira was in the north tower.", [mira([{ key: "location", value: "North Tower" }])]),
+  ).toEqual([]);
+  expect(
+    diagnose("Mira was in North Tower.", [mira([{ key: "location", value: "the North Tower" }])]),
+  ).toEqual([]);
+});
+
+test("does not flag memories, travel goals or origins", () => {
+  expect(
+    diagnose("Mira dreamed of the Harbor Tavern.", [mira([{ key: "location", value: "North Tower" }])]),
+  ).toEqual([]);
+  expect(
+    diagnose("Mira was in Harbor Tavern, she remembered.", [
+      mira([{ key: "location", value: "North Tower" }]),
+    ]),
+  ).toEqual([]);
+  expect(
+    diagnose("Mira was in Harbor Tavern, heading toward Portbridge.", [
+      mira([{ key: "location", value: "North Tower" }]),
+    ]),
+  ).toEqual([]);
+  expect(
+    diagnose("Mira was in Harbor Tavern, fresh from Oakhaven.", [
+      mira([{ key: "location", value: "North Tower" }]),
+    ]),
+  ).toEqual([]);
+});
+
+test("does not flag negated, quoted or reported location", () => {
+  expect(
+    diagnose("Mira was not in Harbor Tavern.", [mira([{ key: "location", value: "North Tower" }])]),
+  ).toEqual([]);
+  expect(
+    diagnose('Ana said, "Mira was in Harbor Tavern."', [
+      mira([{ key: "location", value: "North Tower" }]),
+    ]),
+  ).toEqual([]);
+  expect(
+    diagnose("Ana said Mira was in Harbor Tavern.", [mira([{ key: "location", value: "North Tower" }])]),
+  ).toEqual([]);
+});
+
+test("ignores non-approved location canon and substring names", () => {
+  expect(
+    diagnose("Mira was in Harbor Tavern.", [
+      mira([{ key: "location", value: "North Tower" }], "proposed"),
+    ]),
+  ).toEqual([]);
+  expect(
+    diagnose("Miranda was in Harbor Tavern.", [mira([{ key: "location", value: "North Tower" }])]),
+  ).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Injury
+// ---------------------------------------------------------------------------
+
+test("flags an injury on the opposite side", () => {
+  const text = "Mira rubbed her broken left wrist.";
+  const ds = diagnose(text, [mira([{ key: "injury", value: "broken right wrist" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.key).toBe("injury");
+  expect(d.actual).toBe("left");
+  expect(d.expected).toBe("right");
+  expect(text.slice(d.from, d.to)).toBe("left");
+});
+
+test("flags a predicative sided injury", () => {
+  const text = "Mira's left wrist was broken.";
+  const ds = diagnose(text, [mira([{ key: "injury", value: "broken right wrist" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("left");
+  expect((ds[0] as Diagnostic).expected).toBe("right");
+});
+
+test("preserves casing when flipping the side", () => {
+  const text = "Mira's Left wrist was broken.";
+  const ds = diagnose(text, [mira([{ key: "injury", value: "broken right wrist" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("Left");
+  expect((ds[0] as Diagnostic).expected).toBe("Right");
+});
+
+test("replaces the wrong side", () => {
+  const text = "Mira rubbed her broken left wrist.";
+  const d = diagnose(text, [mira([{ key: "injury", value: "broken right wrist" }])])[0] as Diagnostic;
+  expect(applyReplacement(doc(text), d, "right").text).toBe("Mira rubbed her broken right wrist.");
+});
+
+test("does not flag the same side", () => {
+  expect(
+    diagnose("Mira rubbed her broken right wrist.", [
+      mira([{ key: "injury", value: "broken right wrist" }]),
+    ]),
+  ).toEqual([]);
+});
+
+test("flags a stated 'uninjured' against an established injury", () => {
+  const text = "Mira was uninjured.";
+  const ds = diagnose(text, [mira([{ key: "injury", value: "broken right wrist" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("uninjured");
+  expect((ds[0] as Diagnostic).expected).toBe("injured");
+  expect(text.slice((ds[0] as Diagnostic).from, (ds[0] as Diagnostic).to)).toBe("uninjured");
+});
+
+test("does not flag 'uninjured' when canon is none/uninjured", () => {
+  expect(diagnose("Mira was uninjured.", [mira([{ key: "injury", value: "none" }])])).toEqual([]);
+  expect(diagnose("Mira was uninjured.", [mira([{ key: "injury", value: "uninjured" }])])).toEqual([]);
+});
+
+test("does not flag a different body part or a negated injury", () => {
+  expect(
+    diagnose("Mira rubbed her broken left leg.", [
+      mira([{ key: "injury", value: "broken right wrist" }]),
+    ]),
+  ).toEqual([]);
+  expect(
+    diagnose("Mira was not uninjured.", [mira([{ key: "injury", value: "broken right wrist" }])]),
+  ).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Possession
+// ---------------------------------------------------------------------------
+
+test("flags a conflicting material on a possessed item", () => {
+  const text = "Mira pulled out her silver key.";
+  const ds = diagnose(text, [mira([{ key: "possession", value: "brass key" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.key).toBe("possession");
+  expect(d.actual).toBe("silver");
+  expect(d.expected).toBe("brass");
+  expect(text.slice(d.from, d.to)).toBe("silver");
+});
+
+test("flags a conflicting material with 'raised her'", () => {
+  const text = "Mira raised her iron lantern.";
+  const ds = diagnose(text, [mira([{ key: "possession", value: "brass lantern" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("iron");
+  expect((ds[0] as Diagnostic).expected).toBe("brass");
+});
+
+test("replaces the conflicting material", () => {
+  const text = "Mira pulled out her silver key.";
+  const d = diagnose(text, [mira([{ key: "possession", value: "brass key" }])])[0] as Diagnostic;
+  expect(applyReplacement(doc(text), d, "brass").text).toBe("Mira pulled out her brass key.");
+});
+
+test("does not flag the same material or a colour synonym", () => {
+  expect(
+    diagnose("Mira pulled out her brass key.", [mira([{ key: "possession", value: "brass key" }])]),
+  ).toEqual([]);
+  expect(
+    diagnose("Mira pulled out her golden ring.", [mira([{ key: "possession", value: "gold ring" }])]),
+  ).toEqual([]);
+});
+
+test("does not flag an unrecognised modifier", () => {
+  expect(
+    diagnose("Mira pulled out her old key.", [mira([{ key: "possession", value: "brass key" }])]),
+  ).toEqual([]);
+});
+
+test("flags 'armed' against an 'unarmed' canon", () => {
+  const text = "Mira was armed.";
+  const ds = diagnose(text, [mira([{ key: "possession", value: "unarmed" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("armed");
+  expect((ds[0] as Diagnostic).expected).toBe("unarmed");
+});
+
+test("does not flag negated 'armed'", () => {
+  expect(diagnose("Mira was not armed.", [mira([{ key: "possession", value: "unarmed" }])])).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Knowledge
+// ---------------------------------------------------------------------------
+
+test("flags 'knew' against an 'unaware of' canon", () => {
+  const text = "Mira knew the cipher.";
+  const ds = diagnose(text, [mira([{ key: "knowledge", value: "unaware of the cipher" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.key).toBe("knowledge");
+  expect(d.actual).toBe("knew");
+  expect(d.expected).toBe("did not know");
+  expect(text.slice(d.from, d.to)).toBe("knew");
+});
+
+test("flags 'knows about' against a 'does not know' canon", () => {
+  const text = "Mira knows about the cipher.";
+  const ds = diagnose(text, [mira([{ key: "knowledge", value: "does not know the cipher" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("knows");
+  expect((ds[0] as Diagnostic).expected).toBe("does not know");
+});
+
+test("flags 'did not know' against a 'knows' canon", () => {
+  const text = "Mira did not know the cipher.";
+  const ds = diagnose(text, [mira([{ key: "knowledge", value: "knows the cipher" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("did not know");
+  expect((ds[0] as Diagnostic).expected).toBe("knew");
+});
+
+test("flags a contracted 'didn't know'", () => {
+  const text = "Mira didn’t know the cipher.";
+  const ds = diagnose(text, [mira([{ key: "knowledge", value: "knows the cipher" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("didn’t know");
+  expect((ds[0] as Diagnostic).expected).toBe("knew");
+});
+
+test("replaces 'knew' with the canon unaware phrasing", () => {
+  const text = "Mira knew the cipher.";
+  const d = diagnose(text, [
+    mira([{ key: "knowledge", value: "unaware of the cipher" }]),
+  ])[0] as Diagnostic;
+  expect(applyReplacement(doc(text), d, "did not know").text).toBe("Mira did not know the cipher.");
+});
+
+test("does not flag consistent knowledge or negation", () => {
+  expect(
+    diagnose("Mira did not know the cipher.", [
+      mira([{ key: "knowledge", value: "unaware of the cipher" }]),
+    ]),
+  ).toEqual([]);
+  expect(
+    diagnose("Mira never knew the cipher.", [
+      mira([{ key: "knowledge", value: "unaware of the cipher" }]),
+    ]),
+  ).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// matchExceptions across unrelated edits
+// ---------------------------------------------------------------------------
+
+test("matchExceptions carries a location exception across an unrelated edit", () => {
+  const before = "Mira was in Harbor Tavern.";
+  const after = "Mira was in Harbor Tavern. The room stayed quiet.";
+  const entity = mira([{ key: "location", value: "North Tower" }]);
+  const entry = { entityId: entity.id, version: entity.version, from: before.indexOf("Harbor Tavern") };
+  const findings = diagnose(after, [entity]);
+  const matches = matchExceptions(before, after, [entry], findings);
+  expect(matches.size).toBe(1);
+  const matched = Array.from(matches.keys())[0] as Diagnostic;
+  expect(matched.actual).toBe("Harbor Tavern");
+  expect(after.slice(matched.from, matched.to)).toBe("Harbor Tavern");
+});
+
+// ---------------------------------------------------------------------------
+// Performance: an ordinary 50k-character scene exercising the new keys
+// ---------------------------------------------------------------------------
+
+test("profiles a 50k-character scene with new tracked keys", () => {
+  const seed =
+    "Mira was in Harbor Tavern. Mira rubbed her broken left wrist. " +
+    "Mira pulled out her silver key. Mira knew the cipher. ";
+  const filler =
+    "The room stayed quiet while dust drifted past the window. " +
+    "She counted the books on the shelf and waited for the morning. ";
+  const unit = seed + filler;
+  const target = 50_000;
+  const units = Math.floor(target / unit.length);
+  let text = "";
+  for (let i = 0; i < units; i++) text += unit;
+  text += " ".repeat(target - text.length);
+
+  const start = performance.now();
+  const ds = diagnose(text, [
+    mira([
+      { key: "location", value: "North Tower" },
+      { key: "injury", value: "broken right wrist" },
+      { key: "possession", value: "brass key" },
+      { key: "knowledge", value: "unaware of the cipher" },
+    ]),
+  ]);
+  const elapsed = performance.now() - start;
+
+  expect(ds).toHaveLength(units * 4);
+  for (const d of ds) {
+    expect(text.slice(d.from, d.to)).toBe(d.actual);
+  }
+  expect(elapsed).toBeLessThan(5_000);
+  console.log(`50k new-key scene: ${ds.length} diagnostics in ${elapsed.toFixed(1)}ms`);
 });

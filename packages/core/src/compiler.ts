@@ -277,6 +277,149 @@ function normalizeAge(value: string): string | null {
 }
 
 // ---------------------------------------------------------------------------
+// Location, injury, possession and knowledge vocabularies
+// ---------------------------------------------------------------------------
+
+// A recognised material or colour modifier for a possessed item.
+const MATERIALS = new Set<string>([
+  ...COLORS,
+  "brass",
+  "iron",
+  "wooden",
+  "oak",
+  "leather",
+  "glass",
+  "bone",
+]);
+
+// A named place is one or two capitalized words.
+const CAP_WORD = "[\\p{Lu}][\\p{L}\\p{M}'’\\-]*";
+
+const LOCATION_VERBS = new Set<string>([
+  "was",
+  "is",
+  "sat",
+  "sits",
+  "sitting",
+  "stood",
+  "stands",
+  "standing",
+  "waited",
+  "waits",
+  "waiting",
+  "stayed",
+  "stays",
+  "staying",
+  "remained",
+  "remains",
+  "rested",
+  "rests",
+  "resting",
+  "lived",
+  "lives",
+  "living",
+  "dwelt",
+  "dwells",
+  "dwelling",
+  "resided",
+  "resides",
+  "residing",
+  "lounged",
+  "lounges",
+  "lounging",
+]);
+
+const LOCATION_PREPS = new Set<string>(["in", "inside", "at", "within"]);
+
+// Memory, travel-goal and origin markers that override a present-state reading.
+const LOCATION_GUARD =
+  /\b(?:from|toward|towards|remember(?:ed|s|ing)?|dream(?:ed|s|t|ing)?|thought\s+of|left|escaped|fled|departed|leaving|leaves|heading|headed|going\s+to|on\s+(?:her|his|their)\s+way)\b/i;
+
+const BODY_PARTS = [
+  "wrist",
+  "hand",
+  "arm",
+  "leg",
+  "knee",
+  "ankle",
+  "shoulder",
+  "cheek",
+  "eye",
+  "foot",
+] as const;
+
+const INJ_BEFORE =
+  "(?:broken|scarred|scar|injured|hurt|sprained|sprain|bandaged|bruised|wounded|fractured|twisted|cut|gashed|burned|burnt|swollen)";
+
+const INJ_AFTER =
+  "(?:broken|scarred|scar|injured|hurt|sprained|sprain|bandaged|bruised|wounded|fractured|twisted|cut|gashed|burned|burnt|swollen|in\\s+a\\s+cast|in\\s+bandages|in\\s+a\\s+sling|wrapped\\s+in\\s+bandages)";
+
+const SIDE = "([Ll]eft|[Rr]ight)";
+
+// ---------------------------------------------------------------------------
+// Location, injury and possession helpers
+// ---------------------------------------------------------------------------
+
+function normalizePlace(value: string): string {
+  return value
+    .trim()
+    .replace(/^the\s+/i, "")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+function matchCasing(source: string, target: string): string {
+  if (!source) return target;
+  const first = source.charAt(0);
+  if (source === source.toUpperCase() && first !== first.toLowerCase()) {
+    return target.toUpperCase();
+  }
+  if (first === first.toUpperCase()) return target.charAt(0).toUpperCase() + target.slice(1);
+  return target;
+}
+
+function establishesInjury(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  return v !== "" && v !== "none" && v !== "uninjured";
+}
+
+function parseInjury(value: string): { side: "left" | "right" | null; part: string | null } {
+  const lower = value.toLowerCase();
+  const side = /\bleft\b/.test(lower) ? "left" : /\bright\b/.test(lower) ? "right" : null;
+  let part: string | null = null;
+  for (const p of BODY_PARTS) {
+    if (new RegExp(`\\b${p}\\b`).test(lower)) {
+      part = p;
+      break;
+    }
+  }
+  return { side, part };
+}
+
+function parsePossession(value: string): {
+  material: string | null;
+  word: string | null;
+  noun: string | null;
+} {
+  const words = value.trim().split(/\s+/);
+  const first = words[0];
+  if (first === undefined || !MATERIALS.has(first.toLowerCase())) {
+    return { material: null, word: null, noun: null };
+  }
+  const noun = words.slice(1).join(" ");
+  if (!noun) return { material: null, word: null, noun: null };
+  return { material: first.toLowerCase(), word: first, noun };
+}
+
+function nameAffixes(name: string): { N: string; B: string; POSS: string } {
+  return {
+    N: `(?<!${nameChar})${nameBody(name)}`,
+    B: `(?!${nameChar})`,
+    POSS: "[’']s",
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Name matching
 // ---------------------------------------------------------------------------
 
@@ -410,10 +553,14 @@ function isGuarded(text: string, nameStart: number, valueFrom: number, matchEnd:
 // Diagnostics
 // ---------------------------------------------------------------------------
 
-const KEY_LABEL: Record<"eyes" | "hair" | "age", string> = {
+const KEY_LABEL: Record<Diagnostic["key"], string> = {
   eyes: "eye color",
   hair: "hair color",
   age: "age",
+  location: "location",
+  injury: "injury",
+  possession: "possession",
+  knowledge: "knowledge",
 };
 
 function round(value: number): number {
@@ -431,6 +578,22 @@ export function diagnose(text: string, entities: readonly Canon[]): Diagnostic[]
     const patterns = buildPatterns(entity.name);
 
     for (const fact of entity.facts) {
+      if (fact.key === "location") {
+        diagnostics.push(...locationDiagnostics(text, quoted, entity, fact.value.trim(), severity));
+        continue;
+      }
+      if (fact.key === "injury") {
+        diagnostics.push(...injuryDiagnostics(text, quoted, entity, fact.value.trim(), severity));
+        continue;
+      }
+      if (fact.key === "possession") {
+        diagnostics.push(...possessionDiagnostics(text, quoted, entity, fact.value.trim(), severity));
+        continue;
+      }
+      if (fact.key === "knowledge") {
+        diagnostics.push(...knowledgeDiagnostics(text, quoted, entity, fact.value.trim(), severity));
+        continue;
+      }
       if (fact.key !== "eyes" && fact.key !== "hair" && fact.key !== "age") continue;
       const expected = fact.value.trim();
       if (!expected || (fact.key !== "age" && !isColorPhrase(expected))) continue;
@@ -494,6 +657,251 @@ function evidenceFor(text: string, from: number): string {
   const right = Math.min(end, from + 92);
   const excerpt = text.slice(left, right).replace(/\s+/g, " ").trim();
   return (left > start ? "…" : "") + excerpt + (right < end ? "…" : "");
+}
+
+// ---------------------------------------------------------------------------
+// New tracked keys: location, injury, possession, knowledge
+// ---------------------------------------------------------------------------
+
+function makeDiagnostic(
+  entity: Canon,
+  key: Diagnostic["key"],
+  from: number,
+  to: number,
+  actual: string,
+  expected: string,
+  severity: "warning" | "error",
+  confidence: number,
+  text: string,
+): Diagnostic {
+  return {
+    entityId: entity.id,
+    version: entity.version,
+    key,
+    from,
+    to,
+    actual,
+    expected,
+    evidence: evidenceFor(text, from),
+    message: `${entity.name} — canon ${KEY_LABEL[key]} is “${expected}”, but the text says “${actual}”.`,
+    resolution: `Replace “${actual}” with “${expected}”.`,
+    severity,
+    confidence: round(confidence),
+  };
+}
+
+function locationDiagnostics(
+  text: string,
+  quoted: Uint8Array,
+  entity: Canon,
+  expected: string,
+  severity: "warning" | "error",
+): Diagnostic[] {
+  const result: Diagnostic[] = [];
+  const expectedNorm = normalizePlace(expected);
+  if (!expectedNorm) return result;
+  const { N, B } = nameAffixes(entity.name);
+  const verbs = Array.from(LOCATION_VERBS).join("|");
+  const preps = Array.from(LOCATION_PREPS).join("|");
+  const place = `(${CAP_WORD}(?:\\s+${CAP_WORD})?)`;
+  const re = new RegExp(`${N}${B}\\s+(?:${verbs})\\s+(?:${preps})\\s+(?:the\\s+)?${place}${B}`, "gu");
+  for (const match of text.matchAll(re)) {
+    const captured = match[1];
+    if (captured === undefined) continue;
+    if (quoted[match.index]) continue;
+    const from = match.index + match[0].lastIndexOf(captured);
+    const to = from + captured.length;
+    if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
+    if (normalizePlace(captured) === expectedNorm) continue;
+    const [sStart, sEnd] = sentenceBounds(text, from);
+    if (LOCATION_GUARD.test(text.slice(sStart, sEnd))) continue;
+    result.push(makeDiagnostic(entity, "location", from, to, captured, expected, severity, 0.9, text));
+  }
+  return result;
+}
+
+function injuryDiagnostics(
+  text: string,
+  quoted: Uint8Array,
+  entity: Canon,
+  value: string,
+  severity: "warning" | "error",
+): Diagnostic[] {
+  const result: Diagnostic[] = [];
+  const { N, B, POSS } = nameAffixes(entity.name);
+  const { side: canonSide, part: canonPart } = parseInjury(value);
+
+  if (canonSide !== null && canonPart !== null) {
+    const part = canonPart;
+    const patterns = [
+      new RegExp(`${N}${POSS}${B}\\s+${INJ_BEFORE}\\s+${SIDE}\\s+${part}${B}`, "gu"),
+      new RegExp(
+        `${N}${POSS}${B}\\s+${SIDE}\\s+${part}\\s+(?:was|is|were|are|had|got|has|gets)\\s+${INJ_AFTER}`,
+        "gu",
+      ),
+      new RegExp(
+        `${N}${B}\\s+[\\p{L}'’\\-]+\\s+(?:her|his)\\s+${INJ_BEFORE}\\s+${SIDE}\\s+${part}${B}`,
+        "gu",
+      ),
+    ];
+    for (const re of patterns) {
+      for (const match of text.matchAll(re)) {
+        const sideText = match[1];
+        if (sideText === undefined) continue;
+        const side = sideText.toLowerCase();
+        if (side !== "left" && side !== "right") continue;
+        if (side === canonSide) continue;
+        if (quoted[match.index]) continue;
+        const from = match.index + match[0].lastIndexOf(sideText);
+        const to = from + sideText.length;
+        if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
+        const expected = matchCasing(sideText, canonSide);
+        result.push(
+          makeDiagnostic(entity, "injury", from, to, sideText, expected, severity, 0.95, text),
+        );
+      }
+    }
+  }
+
+  if (establishesInjury(value)) {
+    const re = new RegExp(
+      `${N}${B}\\s+(?:was|is|were|are|remained|seemed|looked|appeared)\\s+\\b(uninjured)\\b`,
+      "gu",
+    );
+    for (const match of text.matchAll(re)) {
+      const captured = match[1];
+      if (captured === undefined) continue;
+      if (quoted[match.index]) continue;
+      const from = match.index + match[0].lastIndexOf(captured);
+      const to = from + captured.length;
+      if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
+      result.push(makeDiagnostic(entity, "injury", from, to, captured, "injured", severity, 0.9, text));
+    }
+  }
+
+  return result;
+}
+
+function possessionDiagnostics(
+  text: string,
+  quoted: Uint8Array,
+  entity: Canon,
+  value: string,
+  severity: "warning" | "error",
+): Diagnostic[] {
+  const result: Diagnostic[] = [];
+  const { N, B, POSS } = nameAffixes(entity.name);
+  const { material: canonMat, word: canonWord, noun } = parsePossession(value);
+
+  if (canonMat !== null && canonWord !== null && noun !== null) {
+    const word = "[\\p{L}][\\p{L}\\p{M}'’\\-]*";
+    const nounRe = escapeRegex(noun);
+    const patterns = [
+      new RegExp(`${N}${POSS}${B}\\s+(${word})\\s+${nounRe}${B}`, "gu"),
+      new RegExp(
+        `${N}${B}\\s+(?:[\\p{L}'’\\-]+\\s+){1,2}(?:her|his)\\s+(${word})\\s+${nounRe}${B}`,
+        "gu",
+      ),
+    ];
+    for (const re of patterns) {
+      for (const match of text.matchAll(re)) {
+        const captured = match[1];
+        if (captured === undefined) continue;
+        const material = captured.toLowerCase();
+        if (!MATERIALS.has(material)) continue;
+        if (hueOf(material) === hueOf(canonMat)) continue;
+        if (quoted[match.index]) continue;
+        const from = match.index + match[0].lastIndexOf(captured);
+        const to = from + captured.length;
+        if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
+        result.push(
+          makeDiagnostic(entity, "possession", from, to, captured, canonWord, severity, 0.9, text),
+        );
+      }
+    }
+  }
+
+  if (value.trim().toLowerCase() === "unarmed") {
+    const re = new RegExp(
+      `${N}${B}\\s+(?:was|is|were|are|stood|remained|seemed|looked|appeared)\\s+\\b(armed)\\b`,
+      "gu",
+    );
+    for (const match of text.matchAll(re)) {
+      const captured = match[1];
+      if (captured === undefined) continue;
+      if (quoted[match.index]) continue;
+      const from = match.index + match[0].lastIndexOf(captured);
+      const to = from + captured.length;
+      if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
+      result.push(
+        makeDiagnostic(entity, "possession", from, to, captured, "unarmed", severity, 0.9, text),
+      );
+    }
+  }
+
+  return result;
+}
+
+function knowledgeDiagnostics(
+  text: string,
+  quoted: Uint8Array,
+  entity: Canon,
+  value: string,
+  severity: "warning" | "error",
+): Diagnostic[] {
+  const result: Diagnostic[] = [];
+  const trimmed = value.trim();
+  const lower = trimmed.toLowerCase();
+  const { N, B } = nameAffixes(entity.name);
+
+  let topic: string | null = null;
+  let direction: "unaware" | "aware" | null = null;
+  if (lower.startsWith("unaware of ")) {
+    direction = "unaware";
+    topic = trimmed.slice("unaware of ".length).trim();
+  } else if (lower.startsWith("does not know ")) {
+    direction = "unaware";
+    topic = trimmed.slice("does not know ".length).trim();
+  } else if (lower.startsWith("knows ")) {
+    direction = "aware";
+    topic = trimmed.slice("knows ".length).trim();
+  }
+  if (!topic || direction === null) return result;
+  const base = topic.replace(/^the\s+/i, "");
+  if (!base) return result;
+  const topicRe = escapeRegex(base);
+
+  if (direction === "unaware") {
+    const re = new RegExp(`${N}${B}\\s+(knew|knows)\\s+(?:about\\s+)?(?:the\\s+)?${topicRe}${B}`, "gu");
+    for (const match of text.matchAll(re)) {
+      const captured = match[1];
+      if (captured === undefined) continue;
+      if (quoted[match.index]) continue;
+      const from = match.index + match[0].lastIndexOf(captured);
+      const to = from + captured.length;
+      if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
+      const expected = captured === "knew" ? "did not know" : "does not know";
+      result.push(
+        makeDiagnostic(entity, "knowledge", from, to, captured, expected, severity, 0.95, text),
+      );
+    }
+  } else {
+    const re = new RegExp(
+      `${N}${B}\\s+(did\\s+not\\s+know|didn['’]t\\s+know)\\s+(?:about\\s+)?(?:the\\s+)?${topicRe}${B}`,
+      "gu",
+    );
+    for (const match of text.matchAll(re)) {
+      const captured = match[1];
+      if (captured === undefined) continue;
+      if (quoted[match.index]) continue;
+      const from = match.index + match[0].lastIndexOf(captured);
+      const to = from + captured.length;
+      if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
+      result.push(makeDiagnostic(entity, "knowledge", from, to, captured, "knew", severity, 0.95, text));
+    }
+  }
+
+  return result;
 }
 
 // ---------------------------------------------------------------------------
