@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { MAX_FRAME, type Response as Reply, request } from "@bookbind/core/protocol";
 import type { Provider } from "./agents/types";
@@ -21,7 +21,16 @@ function same(a: string, b: string) {
 export function serveStudio(options: ServerOptions) {
   if (!/^[A-Za-z0-9_-]{43,128}$/.test(options.token)) throw new Error("Invalid server credentials.");
   const ticket = randomBytes(32).toString("base64url");
-  const browserKey = randomBytes(32).toString("base64url");
+  const browserKey = randomBytes(32);
+  const challenges = new Map<string, number>();
+  function verifyBrowser(header: string | null) {
+    const [, nonce, proof] = /^bookbind\.([a-f0-9]{48})\.([a-f0-9]{64})$/.exec(header ?? "") ?? [];
+    if (!nonce || !proof) return false;
+    const expiry = challenges.get(nonce);
+    challenges.delete(nonce);
+    if (!expiry || expiry < Date.now()) return false;
+    return same(proof, createHmac("sha256", browserKey).update(nonce).digest("hex"));
+  }
   const joinPath = `/join/${ticket}`;
   let canJoin = options.browser === true;
   const clients = new Set<Bun.ServerWebSocket<{ pending: number }>>();
@@ -37,8 +46,21 @@ export function serveStudio(options: ServerOptions) {
     fetch(req, server) {
       const host = `127.0.0.1:${server.port}`;
       const { pathname, search } = new URL(req.url);
-      if (req.headers.get("host") !== host || req.method !== "GET" || search) return denied();
-      const cookie = `studio${server.port}=${browserKey}`;
+      if (req.headers.get("host") !== host || search) return denied();
+      if (
+        options.browser &&
+        pathname === "/challenge" &&
+        req.method === "POST" &&
+        req.headers.get("origin") === `http://${host}`
+      ) {
+        const now = Date.now();
+        for (const [key, expiry] of challenges) if (expiry < now) challenges.delete(key);
+        if (canJoin || challenges.size >= 64) return denied();
+        const nonce = randomBytes(24).toString("hex");
+        challenges.set(nonce, now + 15000);
+        return new Response(nonce, { headers: { "Cache-Control": "no-store" } });
+      }
+      if (req.method !== "GET") return denied();
       if (pathname === "/rpc") {
         const origin = req.headers.get("origin");
         const auth = req.headers.get("authorization") ?? "";
@@ -46,7 +68,7 @@ export function serveStudio(options: ServerOptions) {
         const session =
           options.browser &&
           origin === `http://${host}` &&
-          (req.headers.get("cookie") ?? "").split(";").some((c) => same(c.trim(), cookie));
+          verifyBrowser(req.headers.get("sec-websocket-protocol"));
         if (!(bearer || session) || clients.size >= 16) return denied();
         if (server.upgrade(req, { data: { pending: 0 } })) return;
         return denied();
@@ -57,9 +79,8 @@ export function serveStudio(options: ServerOptions) {
         return new Response(null, {
           status: 303,
           headers: {
-            "Set-Cookie": `${cookie}; Path=/rpc; HttpOnly; SameSite=Strict`,
             "Cache-Control": "no-store",
-            Location: "/",
+            Location: `/#${browserKey.toString("hex")}`,
             "Referrer-Policy": "no-referrer",
           },
         });
@@ -75,7 +96,7 @@ export function serveStudio(options: ServerOptions) {
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer",
           "Cache-Control": "no-store",
-          "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ws://${host}; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
+          "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ws://${host}/rpc http://${host}/challenge; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
         },
       });
     },

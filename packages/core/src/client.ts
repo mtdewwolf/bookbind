@@ -33,7 +33,7 @@ export class Connection implements Bridge {
   private retry?: ReturnType<typeof setTimeout>;
   private failures = 0;
 
-  constructor(private open: () => Socket) {
+  constructor(private open: () => Socket | Promise<Socket>) {
     this.connect();
   }
 
@@ -47,9 +47,25 @@ export class Connection implements Bridge {
   private notify(event: Notice) {
     for (const handler of this.handlers) handler(event);
   }
-  private connect() {
+  private retryLater() {
     if (this.stopped) return;
-    const socket = this.open();
+    this.notify({ type: "connection", online: false });
+    this.retry = setTimeout(() => this.connect(), retryDelayMs(this.failures++, Math.random()));
+  }
+  private async connect() {
+    if (this.stopped) return;
+    let socket: Socket;
+    try {
+      const opened = this.open();
+      socket = opened instanceof Promise ? await opened : opened;
+    } catch {
+      this.retryLater();
+      return;
+    }
+    if (this.stopped) {
+      socket.close();
+      return;
+    }
     this.socket = socket;
     const timeout = setTimeout(() => socket.close(), 8000);
     socket.addEventListener("open", () => {
@@ -83,8 +99,7 @@ export class Connection implements Bridge {
     socket.addEventListener("close", () => {
       clearTimeout(timeout);
       if (this.stopped || this.socket !== socket) return;
-      this.notify({ type: "connection", online: false });
-      this.retry = setTimeout(() => this.connect(), retryDelayMs(this.failures++, Math.random()));
+      this.retryLater();
     });
   }
   async request(input: Request) {

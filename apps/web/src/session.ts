@@ -11,6 +11,7 @@ import {
   type Snapshot,
 } from "@bookbind/core/protocol";
 import { manuscriptFile } from "@bookbind/core/publishing";
+import { browserSocket } from "./browser";
 
 interface DesktopBridge extends Bridge {
   onClose: (handle: () => Promise<boolean>) => () => void;
@@ -22,8 +23,7 @@ declare global {
   }
 }
 
-export const bridge =
-  window.bookbind ?? new Connection(() => new WebSocket(`ws://${location.host}/rpc`));
+export const bridge = window.bookbind ?? new Connection(browserSocket);
 export function read<Q extends Query>(query: Q) {
   return call(bridge, query);
 }
