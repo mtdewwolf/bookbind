@@ -93,7 +93,7 @@ export function preflightBook(book: Snapshot): PublicationPreflight {
   for (const change of book.changes) {
     if (change.status !== "pending") continue;
     checks.push({
-      id: "pending-changes",
+      id: `pending-change.${change.id}`,
       severity: "warning",
       title: "Pending changes",
       detail: "Review pending proposed changes before publishing.",
@@ -119,7 +119,14 @@ export function preflightBook(book: Snapshot): PublicationPreflight {
 // ---------------------------------------------------------------------------
 
 function escapeHtml(value: string): string {
-  return value
+  // Strip XML 1.0-invalid C0 control characters (keep \t and \n) before entity escaping.
+  let clean = "";
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a) continue;
+    clean += value[i];
+  }
+  return clean
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -584,75 +591,79 @@ function crc32(data: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function pushU16(out: number[], value: number): void {
-  out.push(value & 0xff, (value >>> 8) & 0xff);
-}
-
-function pushU32(out: number[], value: number): void {
-  out.push(value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff);
-}
-
 function buildZip(entries: ZipEntry[], dos: { time: number; date: number }): Uint8Array {
-  const out: number[] = [];
-  const central: Array<{ name: Uint8Array; crc: number; size: number; offset: number }> = [];
-
-  for (const entry of entries) {
+  const prepared = entries.map((entry) => {
     const name = new TextEncoder().encode(entry.name);
     const data = entry.data;
-    const crc = crc32(data);
-    const size = data.length;
-    const offset = out.length;
+    return { name, data, crc: crc32(data), size: data.length };
+  });
 
-    pushU32(out, 0x04034b50);
-    pushU16(out, 20);
-    pushU16(out, 0);
-    pushU16(out, 0);
-    pushU16(out, dos.time);
-    pushU16(out, dos.date);
-    pushU32(out, crc);
-    pushU32(out, size);
-    pushU32(out, size);
-    pushU16(out, name.length);
-    pushU16(out, 0);
-    for (const byte of name) out.push(byte);
-    for (const byte of data) out.push(byte);
+  let localTotal = 0;
+  let centralTotal = 0;
+  for (const item of prepared) {
+    localTotal += 30 + item.name.length + item.size;
+    centralTotal += 46 + item.name.length;
+  }
+  const buffer = new Uint8Array(localTotal + centralTotal + 22);
+  const view = new DataView(buffer.buffer);
+  let cursor = 0;
+  const offsets: number[] = [];
 
-    central.push({ name, crc, size, offset });
+  for (const item of prepared) {
+    offsets.push(cursor);
+    view.setUint32(cursor, 0x04034b50, true);
+    view.setUint16(cursor + 4, 20, true);
+    view.setUint16(cursor + 6, 0, true);
+    view.setUint16(cursor + 8, 0, true);
+    view.setUint16(cursor + 10, dos.time, true);
+    view.setUint16(cursor + 12, dos.date, true);
+    view.setUint32(cursor + 14, item.crc, true);
+    view.setUint32(cursor + 18, item.size, true);
+    view.setUint32(cursor + 22, item.size, true);
+    view.setUint16(cursor + 26, item.name.length, true);
+    view.setUint16(cursor + 28, 0, true);
+    cursor += 30;
+    buffer.set(item.name, cursor);
+    cursor += item.name.length;
+    buffer.set(item.data, cursor);
+    cursor += item.size;
   }
 
-  const centralOffset = out.length;
-  for (const item of central) {
-    pushU32(out, 0x02014b50);
-    pushU16(out, 20);
-    pushU16(out, 20);
-    pushU16(out, 0);
-    pushU16(out, 0);
-    pushU16(out, dos.time);
-    pushU16(out, dos.date);
-    pushU32(out, item.crc);
-    pushU32(out, item.size);
-    pushU32(out, item.size);
-    pushU16(out, item.name.length);
-    pushU16(out, 0);
-    pushU16(out, 0);
-    pushU16(out, 0);
-    pushU16(out, 0);
-    pushU32(out, 0);
-    pushU32(out, item.offset);
-    for (const byte of item.name) out.push(byte);
+  const centralOffset = cursor;
+  for (const [index, item] of prepared.entries()) {
+    view.setUint32(cursor, 0x02014b50, true);
+    view.setUint16(cursor + 4, 20, true);
+    view.setUint16(cursor + 6, 20, true);
+    view.setUint16(cursor + 8, 0, true);
+    view.setUint16(cursor + 10, 0, true);
+    view.setUint16(cursor + 12, dos.time, true);
+    view.setUint16(cursor + 14, dos.date, true);
+    view.setUint32(cursor + 16, item.crc, true);
+    view.setUint32(cursor + 20, item.size, true);
+    view.setUint32(cursor + 24, item.size, true);
+    view.setUint16(cursor + 28, item.name.length, true);
+    view.setUint16(cursor + 30, 0, true);
+    view.setUint16(cursor + 32, 0, true);
+    view.setUint16(cursor + 34, 0, true);
+    view.setUint16(cursor + 36, 0, true);
+    view.setUint32(cursor + 38, 0, true);
+    view.setUint32(cursor + 42, offsets[index] ?? 0, true);
+    cursor += 46;
+    buffer.set(item.name, cursor);
+    cursor += item.name.length;
   }
-  const centralSize = out.length - centralOffset;
+  const centralSize = cursor - centralOffset;
 
-  pushU32(out, 0x06054b50);
-  pushU16(out, 0);
-  pushU16(out, 0);
-  pushU16(out, central.length);
-  pushU16(out, central.length);
-  pushU32(out, centralSize);
-  pushU32(out, centralOffset);
-  pushU16(out, 0);
+  view.setUint32(cursor, 0x06054b50, true);
+  view.setUint16(cursor + 4, 0, true);
+  view.setUint16(cursor + 6, 0, true);
+  view.setUint16(cursor + 8, prepared.length, true);
+  view.setUint16(cursor + 10, prepared.length, true);
+  view.setUint32(cursor + 12, centralSize, true);
+  view.setUint32(cursor + 16, centralOffset, true);
+  view.setUint16(cursor + 20, 0, true);
 
-  return Uint8Array.from(out);
+  return buffer;
 }
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value);

@@ -188,7 +188,11 @@ export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void
         <div className="row-between">
           <strong className="preflight-head">
             {preflight.ready ? <BookCheck size={15} /> : <CircleAlert size={15} />}
-            {preflight.ready ? "Ready to publish" : "Preflight attention needed"}
+            {preflight.ready
+              ? preflight.warningCount > 0
+                ? `Ready with ${preflight.warningCount} ${preflight.warningCount === 1 ? "warning" : "warnings"}`
+                : "Ready to publish"
+              : `${preflight.errorCount} ${preflight.errorCount === 1 ? "error" : "errors"}${preflight.warningCount > 0 ? `, ${preflight.warningCount} ${preflight.warningCount === 1 ? "warning" : "warnings"}` : ""}`}
           </strong>
           <span className="hint">
             {preflight.sceneCount} {preflight.sceneCount === 1 ? "scene" : "scenes"} ·{" "}
@@ -196,13 +200,18 @@ export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void
           </span>
         </div>
         {preflight.checks.length > 0 && (
-          <ul className="preflight-list">
-            {preflight.checks.slice(0, 4).map((check) => (
-              <li key={check.id}>
-                <strong>{check.title}</strong> — {check.detail}
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul className="preflight-list">
+              {preflight.checks.slice(0, 4).map((check) => (
+                <li key={`${check.id}:${check.sceneId ?? ""}`}>
+                  <strong>{check.title}</strong> — {check.detail}
+                </li>
+              ))}
+            </ul>
+            {preflight.checks.length > 4 && (
+              <p className="hint">+{preflight.checks.length - 4} more preflight items</p>
+            )}
+          </>
         )}
       </div>
       <div className="export-choices">

@@ -490,3 +490,22 @@ test("bookEpub is deterministic byte-for-byte for the same snapshot", () => {
   expect(first).toEqual(second);
   expect(Buffer.from(first).equals(Buffer.from(second))).toBe(true);
 });
+
+test("bookHtml and bookEpub strip XML-invalid C0 control characters while preserving tabs and newlines", () => {
+  const s = scene({
+    title: "Control\x0BTest",
+    text: "Alpha\x0BBeta\x1FGamma\tDelta\nEpsilon",
+  });
+  const book = makeSnapshot({ scenes: [s] });
+  const html = bookHtml(book);
+  expect(html).not.toContain("\x0B");
+  expect(html).not.toContain("\x1F");
+  expect(html).toContain("AlphaBetaGamma\tDelta");
+
+  const epub = bookEpub(book);
+  const parsed = parseZip(epub);
+  const chapter = new TextDecoder().decode(parsed.get("OEBPS/scene-001.xhtml"));
+  expect(chapter).not.toContain("\x0B");
+  expect(chapter).not.toContain("\x1F");
+  assertWellFormed(chapter);
+});
