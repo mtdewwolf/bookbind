@@ -1,0 +1,791 @@
+import { expect, test } from "bun:test";
+import { diagnose } from "./compiler";
+import type { Canon, Fact } from "./index";
+import type { Scene, Snapshot } from "./protocol";
+import {
+  analyzeSeries,
+  crossBookIssue,
+  inheritableCanonEntry,
+  seriesCanonConflict,
+  seriesReport,
+  seriesSharedEntity,
+  seriesVolumeSummary,
+} from "./series";
+
+type Exception = Snapshot["exceptions"][number];
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+function uuid(): string {
+  return crypto.randomUUID();
+}
+
+function fixed(suffix: string): string {
+  return `00000000-0000-4000-8000-${"0".repeat(12 - suffix.length)}${suffix}`;
+}
+
+function at<T>(items: readonly T[], index: number): T {
+  const value = items[index];
+  if (value === undefined) throw new Error(`missing item at ${index}`);
+  return value;
+}
+
+function entry(options: {
+  id?: string;
+  name: string;
+  kind?: Canon["kind"];
+  status?: Canon["status"];
+  facts?: Fact[];
+  version?: number;
+}): Canon {
+  return {
+    id: options.id ?? uuid(),
+    version: options.version ?? 1,
+    status: options.status ?? "approved",
+    sourceId: null,
+    createdAt: 0,
+    origin: "author",
+    kind: options.kind ?? "character",
+    name: options.name,
+    description: `A ${options.kind ?? "character"} named ${options.name}.`,
+    facts: options.facts ?? [],
+    quote: options.name,
+  };
+}
+
+function scene(options: { id?: string; sceneId?: string; title?: string; text: string }): Scene {
+  return {
+    id: options.id ?? uuid(),
+    sceneId: options.sceneId ?? uuid(),
+    parentId: null,
+    sourceId: null,
+    createdAt: 0,
+    title: options.title ?? "Scene",
+    reason: "created",
+    changeId: null,
+    words: options.text.match(/\S+/gu)?.length ?? 0,
+    doc: { text: options.text, marks: [] },
+  };
+}
+
+function book(options: {
+  projectId?: string;
+  title?: string;
+  createdAt?: number;
+  canon?: Canon[];
+  scenes?: Scene[];
+  exceptions?: Exception[];
+}): Snapshot {
+  const createdAt = options.createdAt ?? 0;
+  return {
+    project: {
+      id: options.projectId ?? uuid(),
+      title: options.title ?? "Book",
+      format: "Novel",
+      createdAt,
+      updatedAt: createdAt,
+    },
+    threads: [],
+    messages: [],
+    runs: [],
+    canon: options.canon ?? [],
+    changes: [],
+    exceptions: options.exceptions ?? [],
+    voice: { preferences: "", sample: "" },
+    scenes: options.scenes ?? [],
+    revisions: [],
+    sequence: 0,
+  };
+}
+
+function hasUnpairedSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
+function collectStrings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, out);
+  } else if (value !== null && typeof value === "object") {
+    for (const item of Object.values(value)) collectStrings(item, out);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Volume ordering
+// ---------------------------------------------------------------------------
+
+test("sorts volumes by number ascending with nulls last and deterministic tie-breaks", () => {
+  const v1 = book({ projectId: fixed("1"), createdAt: 100 });
+  const v1Later = book({ projectId: fixed("4"), createdAt: 500 });
+  const v2 = book({ projectId: fixed("2"), createdAt: 100 });
+  const v3 = book({ projectId: fixed("3"), createdAt: 50 });
+  const nullA = book({ projectId: fixed("a"), createdAt: 10 });
+  const nullB = book({ projectId: fixed("b"), createdAt: 10 });
+  const nullC = book({ projectId: fixed("c"), createdAt: 10 });
+  const nullLate = book({ projectId: fixed("d"), createdAt: 90 });
+
+  const report = analyzeSeries(
+    "Ties",
+    [
+      { book: v3, volume: 3 },
+      { book: nullLate, volume: null },
+      { book: v1, volume: 1 },
+      { book: nullC, volume: 0 },
+      { book: v2, volume: 2 },
+      { book: nullA, volume: null },
+      { book: nullB, volume: 2.5 },
+      { book: v1Later, volume: 1 },
+    ],
+    uuid(),
+  );
+
+  // volume 1 tie broken by createdAt (100 before 500), then nulls by
+  // createdAt and project id; volume 0 and 2.5 count as null.
+  expect(report.volumes.map((volume) => volume.projectId)).toEqual([
+    fixed("1"),
+    fixed("4"),
+    fixed("2"),
+    fixed("3"),
+    fixed("a"),
+    fixed("b"),
+    fixed("c"),
+    fixed("d"),
+  ]);
+  expect(report.volumes.map((volume) => volume.volume)).toEqual([1, 1, 2, 3, null, null, null, null]);
+});
+
+test("summarizes each volume with scenes, words and established canon counts", () => {
+  const miraId = uuid();
+  const miraV1 = entry({ id: miraId, name: "Mira", status: "idea", version: 1 });
+  const miraV2 = entry({
+    id: miraId,
+    name: "Mira",
+    status: "locked",
+    version: 2,
+    facts: [{ key: "eyes", value: "green" }],
+  });
+  const rook = entry({ name: "Rook", status: "approved" });
+  const vane = entry({ name: "Vane", status: "deprecated" });
+
+  const report = analyzeSeries(
+    "Counts",
+    [
+      {
+        volume: 1,
+        book: book({
+          canon: [miraV1, miraV2, rook, vane],
+          scenes: [scene({ text: "Alpha beta gamma" }), scene({ text: "Delta" })],
+        }),
+      },
+    ],
+    uuid(),
+  );
+
+  expect(report.volumes).toHaveLength(1);
+  const volume = at(report.volumes, 0);
+  expect(volume.sceneCount).toBe(2);
+  expect(volume.wordCount).toBe(4);
+  expect(volume.establishedCount).toBe(2); // current Mira v2 (locked) + Rook; Vane deprecated
+  expect(report.summary.volumeCount).toBe(1);
+  expect(report.summary.totalWords).toBe(4);
+});
+
+// ---------------------------------------------------------------------------
+// Shared entities
+// ---------------------------------------------------------------------------
+
+test("merges shared entities with locked precedence, deduplicated facts and volume ids", () => {
+  const amberApproved = entry({
+    name: "Amber",
+    status: "approved",
+    facts: [{ key: "eyes", value: "green" }],
+  });
+  const amberLocked = entry({
+    name: "AMBER",
+    status: "locked",
+    facts: [
+      { key: "eyes", value: "GREEN" },
+      { key: "hair", value: "black" },
+    ],
+  });
+
+  const report = analyzeSeries(
+    "Shared",
+    [
+      { volume: 1, book: book({ projectId: fixed("1"), canon: [amberApproved] }) },
+      { volume: 2, book: book({ projectId: fixed("2"), canon: [amberLocked] }) },
+    ],
+    uuid(),
+  );
+
+  expect(report.sharedEntities).toHaveLength(1);
+  const shared = at(report.sharedEntities, 0);
+  expect(shared.name).toBe("AMBER"); // locked entry in the later volume wins
+  expect(shared.kind).toBe("character");
+  expect(shared.locked).toBe(true);
+  expect(shared.volumeIds).toEqual([fixed("1"), fixed("2")]);
+  expect(shared.facts).toEqual([
+    { key: "eyes", value: "GREEN" }, // locked facts first
+    { key: "hair", value: "black" },
+    // approved "green" is a case-insensitive duplicate and is dropped
+  ]);
+});
+
+test("caps merged shared facts at twelve", () => {
+  const facts: Fact[] = Array.from({ length: 12 }, (_, index) => ({
+    key: "detail",
+    value: `fact ${index + 1}`,
+  }));
+  const first = entry({ name: "Factsy", status: "locked", facts });
+  const second = entry({
+    name: "factsy",
+    status: "approved",
+    facts: [{ key: "detail", value: "fact 13" }],
+  });
+
+  const report = analyzeSeries(
+    "Capped",
+    [
+      { volume: 1, book: book({ canon: [first] }) },
+      { volume: 2, book: book({ canon: [second] }) },
+    ],
+    uuid(),
+  );
+
+  const shared = at(report.sharedEntities, 0);
+  expect(shared.facts).toHaveLength(12);
+  expect(shared.facts.every((fact) => fact.value.startsWith("fact "))).toBe(true);
+  expect(shared.facts.some((fact) => fact.value === "fact 13")).toBe(false);
+});
+
+test("sorts shared entities locked first, then by volume count, then name", () => {
+  const ada = entry({ name: "Ada", status: "locked", facts: [{ key: "eyes", value: "green" }] });
+  const bree1 = entry({ name: "Bree", facts: [{ key: "eyes", value: "green" }] });
+  const bree2 = entry({ name: "bree", facts: [{ key: "eyes", value: "green" }] });
+  const bree3 = entry({ name: "BREE", facts: [{ key: "eyes", value: "green" }] });
+  const cleo1 = entry({ name: "Cleo", facts: [{ key: "hair", value: "black" }] });
+  const cleo2 = entry({ name: "cleo", facts: [{ key: "hair", value: "black" }] });
+
+  const report = analyzeSeries(
+    "Order",
+    [
+      { volume: 1, book: book({ canon: [bree1, cleo1] }) },
+      { volume: 2, book: book({ canon: [bree2, cleo2, ada] }) },
+      { volume: 3, book: book({ canon: [bree3] }) },
+    ],
+    uuid(),
+  );
+
+  expect(report.sharedEntities.map((entity) => entity.name)).toEqual(["Ada", "Bree", "Cleo"]);
+  expect(at(report.sharedEntities, 1).volumeIds).toHaveLength(3);
+  expect(report.conflicts).toHaveLength(0); // identical normalized values everywhere
+});
+
+test("keeps same-name entities of different kinds in separate groups", () => {
+  const character = entry({ name: "Haven", kind: "character", facts: [{ key: "age", value: "30" }] });
+  const place = entry({
+    name: "haven",
+    kind: "location",
+    facts: [{ key: "detail", value: "a port city" }],
+  });
+
+  const report = analyzeSeries(
+    "Kinds",
+    [
+      { volume: 1, book: book({ canon: [character] }) },
+      { volume: 2, book: book({ canon: [place] }) },
+    ],
+    uuid(),
+  );
+
+  expect(report.sharedEntities).toHaveLength(2);
+  expect(report.sharedEntities.some((entity) => entity.kind === "location")).toBe(true);
+  expect(report.conflicts).toHaveLength(0);
+});
+
+// ---------------------------------------------------------------------------
+// Cross-book canon conflicts
+// ---------------------------------------------------------------------------
+
+test("flags locked-versus-approved fact conflicts as errors", () => {
+  const one = entry({
+    name: "Mira",
+    status: "locked",
+    facts: [{ key: "eyes", value: "green" }],
+  });
+  const two = entry({
+    name: "mira",
+    status: "approved",
+    facts: [{ key: "eyes", value: "blue" }],
+  });
+  const first = book({ projectId: fixed("1"), title: "Book One", canon: [one] });
+  const second = book({ projectId: fixed("2"), title: "Book Two", canon: [two] });
+
+  const report = analyzeSeries(
+    "Conflict",
+    [
+      { volume: 1, book: first },
+      { volume: 2, book: second },
+    ],
+    uuid(),
+  );
+
+  expect(report.conflicts).toHaveLength(1);
+  const conflict = at(report.conflicts, 0);
+  expect(conflict.entityName).toBe("Mira");
+  expect(conflict.kind).toBe("character");
+  expect(conflict.factKey).toBe("eyes");
+  expect(conflict.severity).toBe("error");
+  expect(conflict.volumes).toEqual([
+    { projectId: fixed("1"), bookTitle: "Book One", entityId: one.id, status: "locked", value: "green" },
+    {
+      projectId: fixed("2"),
+      bookTitle: "Book Two",
+      entityId: two.id,
+      status: "approved",
+      value: "blue",
+    },
+  ]);
+});
+
+test("flags approved-only fact conflicts as warnings, and locked on either side as errors", () => {
+  const warnA = entry({ name: "Nell", facts: [{ key: "hair", value: "brown" }] });
+  const warnB = entry({ name: "nell", facts: [{ key: "hair", value: "hazel" }] });
+  const errA = entry({ name: "Rill", facts: [{ key: "age", value: "16" }] });
+  const errB = entry({ name: "rill", status: "locked", facts: [{ key: "age", value: "19" }] });
+
+  const report = analyzeSeries(
+    "Mixed",
+    [
+      { volume: 1, book: book({ canon: [warnA, errA] }) },
+      { volume: 2, book: book({ canon: [warnB, errB] }) },
+    ],
+    uuid(),
+  );
+
+  expect(report.conflicts).toHaveLength(2);
+  // errors first, then entityName asc; the display name comes from the
+  // highest-authority entry, which is the locked "rill" in volume 2
+  expect(at(report.conflicts, 0).entityName).toBe("rill");
+  expect(at(report.conflicts, 0).severity).toBe("error");
+  expect(at(report.conflicts, 1).entityName).toBe("Nell");
+  expect(at(report.conflicts, 1).severity).toBe("warning");
+});
+
+test("does not conflict on case or whitespace differences in values", () => {
+  const one = entry({ name: "Mira", facts: [{ key: "eyes", value: "Amber" }] });
+  const two = entry({ name: "MIRA", facts: [{ key: "eyes", value: "  amber  " }] });
+
+  const report = analyzeSeries(
+    "Same",
+    [
+      { volume: 1, book: book({ canon: [one] }) },
+      { volume: 2, book: book({ canon: [two] }) },
+    ],
+    uuid(),
+  );
+
+  expect(report.conflicts).toHaveLength(0); // conflict comparison trims and lowercases
+  const shared = at(report.sharedEntities, 0);
+  expect(shared.name).toBe("Mira"); // earliest volume wins at equal authority
+  // fact merging is case-insensitive but character-exact, so the whitespace
+  // variant survives as its own (trimmed) fact
+  expect(shared.facts).toEqual([
+    { key: "eyes", value: "Amber" },
+    { key: "eyes", value: "amber" },
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// Inheritable canon
+// ---------------------------------------------------------------------------
+
+test("suggests locked canon over approved and excludes entities the target already has", () => {
+  const miraApproved = entry({
+    name: "Mira",
+    status: "approved",
+    facts: [{ key: "eyes", value: "green" }],
+  });
+  const miraLocked = entry({
+    name: "Mira",
+    status: "locked",
+    facts: [{ key: "eyes", value: "green" }],
+  });
+  const rook = entry({ name: "Rook", status: "approved" });
+  const sable = entry({ name: "Sable", status: "approved" });
+  const rookDeprecated = entry({ name: "Rook", status: "deprecated" });
+  const thornProposed = entry({ name: "Thorn", status: "proposed" });
+
+  const target = book({
+    projectId: fixed("9"),
+    title: "Book Three",
+    canon: [sable, rookDeprecated, thornProposed],
+  });
+
+  const report = analyzeSeries(
+    "Inherit",
+    [
+      // volume 1 (earliest) has only the approved Mira; the locked Mira lives
+      // in volume 2 and must still win the source selection.
+      { volume: 1, book: book({ projectId: fixed("1"), canon: [miraApproved, rook] }) },
+      { volume: 2, book: book({ projectId: fixed("2"), title: "Book Two", canon: [miraLocked] }) },
+      { volume: 3, book: target },
+    ],
+    fixed("9"),
+  );
+
+  expect(report.inheritable).toHaveLength(1);
+  const inheritable = at(report.inheritable, 0);
+  expect(inheritable.name).toBe("Mira");
+  expect(inheritable.status).toBe("locked");
+  expect(inheritable.entityId).toBe(miraLocked.id);
+  expect(inheritable.sourceProjectId).toBe(fixed("2"));
+  expect(inheritable.sourceBookTitle).toBe("Book Two");
+  expect(inheritable.sourceVolume).toBe(2);
+  expect(inheritable.facts).toEqual([{ key: "eyes", value: "green" }]);
+  // Rook is deprecated in the target, Sable and Thorn are already defined there
+  expect(report.inheritable.some((item) => item.name === "Rook")).toBe(false);
+  expect(report.inheritable.some((item) => item.name === "Sable")).toBe(false);
+  expect(report.inheritable.some((item) => item.name === "Thorn")).toBe(false);
+});
+
+test("treats every established group as inheritable when the target book is absent", () => {
+  const mira = entry({ name: "Mira", status: "locked" });
+  const rook = entry({ name: "Rook", status: "approved" });
+
+  const report = analyzeSeries(
+    "New Book",
+    [
+      { volume: 1, book: book({ projectId: fixed("1"), canon: [mira, rook] }) },
+      { volume: 2, book: book({ projectId: fixed("2"), canon: [] }) },
+    ],
+    fixed("f"), // not part of the series yet
+  );
+
+  expect(report.inheritable.map((item) => item.name)).toEqual(["Mira", "Rook"]);
+  expect(report.crossBookIssues).toHaveLength(0);
+});
+
+// ---------------------------------------------------------------------------
+// Cross-book continuity issues
+// ---------------------------------------------------------------------------
+
+const CONTINUITY_TEXT = "Mira's eyes were blue. Mira sat in Ironhaven. Mira's right wrist was sprained.";
+
+function continuityFixture() {
+  const mira = entry({
+    name: "Mira",
+    status: "locked",
+    facts: [
+      { key: "eyes", value: "green" },
+      { key: "location", value: "Ravenmoor" },
+      { key: "injury", value: "left wrist" },
+    ],
+  });
+  const sourceBook = book({
+    projectId: fixed("1"),
+    title: "Book One",
+    canon: [mira],
+  });
+  const targetScene = scene({
+    sceneId: fixed("5"),
+    id: fixed("6"),
+    title: "Arrival",
+    text: CONTINUITY_TEXT,
+  });
+  const targetBook = book({
+    projectId: fixed("2"),
+    title: "Book Two",
+    canon: [],
+    scenes: [targetScene],
+  });
+  return { mira, sourceBook, targetBook, targetScene };
+}
+
+test("detects Book 2 contradictions against Book 1's locked canon", () => {
+  const { mira, sourceBook, targetBook } = continuityFixture();
+
+  const report = analyzeSeries(
+    "Continuity",
+    [
+      { volume: 1, book: sourceBook },
+      { volume: 2, book: targetBook },
+    ],
+    fixed("2"),
+  );
+
+  expect(report.inheritable).toHaveLength(1);
+  expect(at(report.inheritable, 0).name).toBe("Mira");
+
+  expect(report.crossBookIssues).toHaveLength(3);
+  const keys = report.crossBookIssues.map((issue) => issue.diagnostic.key);
+  expect(keys).toEqual(["eyes", "location", "injury"]); // diagnose order is by offset
+  for (const issue of report.crossBookIssues) {
+    expect(issue.targetProjectId).toBe(fixed("2"));
+    expect(issue.targetBookTitle).toBe("Book Two");
+    expect(issue.sceneId).toBe(fixed("5"));
+    expect(issue.sceneTitle).toBe("Arrival");
+    expect(issue.sourceProjectId).toBe(fixed("1"));
+    expect(issue.sourceBookTitle).toBe("Book One");
+    expect(issue.entityName).toBe("Mira");
+    expect(issue.diagnostic.severity).toBe("error"); // locked canon
+    expect(issue.diagnostic.entityId).toBe(mira.id);
+  }
+  const eyes = at(report.crossBookIssues, 0);
+  expect(eyes.diagnostic.actual).toBe("blue");
+  expect(eyes.diagnostic.expected).toBe("green");
+  const location = at(report.crossBookIssues, 1);
+  expect(location.diagnostic.actual).toBe("Ironhaven");
+  expect(location.diagnostic.expected).toBe("Ravenmoor");
+  const injury = at(report.crossBookIssues, 2);
+  expect(injury.diagnostic.actual).toBe("right");
+  expect(injury.diagnostic.expected).toBe("left");
+
+  expect(report.summary.volumeCount).toBe(2);
+  expect(report.summary.sharedEntityCount).toBe(report.sharedEntities.length);
+  expect(report.summary.conflictCount).toBe(0); // Mira exists only in Book 1
+  expect(report.summary.inheritableCount).toBe(1);
+  expect(report.summary.crossBookIssueCount).toBe(3);
+});
+
+test("honors target-book exceptions when surfacing cross-book issues", () => {
+  const { mira, sourceBook, targetBook, targetScene } = continuityFixture();
+  const findings = diagnose(CONTINUITY_TEXT, [mira]);
+  const eyes = findings.find((finding) => finding.key === "eyes");
+  if (!eyes) throw new Error("expected an eyes finding");
+
+  const exception: Exception = {
+    id: uuid(),
+    sceneId: targetScene.sceneId,
+    baseId: targetScene.id,
+    from: eyes.from,
+    entityId: mira.id,
+    version: mira.version,
+    reason: "Flashback dream sequence",
+    createdAt: 0,
+  };
+  const withException = { ...targetBook, exceptions: [exception] };
+
+  const report = analyzeSeries(
+    "Excepted",
+    [
+      { volume: 1, book: sourceBook },
+      { volume: 2, book: withException },
+    ],
+    fixed("2"),
+  );
+
+  expect(report.crossBookIssues).toHaveLength(2);
+  expect(report.crossBookIssues.some((issue) => issue.diagnostic.key === "eyes")).toBe(false);
+  expect(report.crossBookIssues.map((issue) => issue.diagnostic.key)).toEqual(["location", "injury"]);
+});
+
+// ---------------------------------------------------------------------------
+// Empty and single-volume series
+// ---------------------------------------------------------------------------
+
+test("empty series yields an empty, schema-valid report", () => {
+  const report = analyzeSeries("Empty", [], uuid());
+  expect(report.volumes).toEqual([]);
+  expect(report.sharedEntities).toEqual([]);
+  expect(report.conflicts).toEqual([]);
+  expect(report.inheritable).toEqual([]);
+  expect(report.crossBookIssues).toEqual([]);
+  expect(report.summary).toEqual({
+    volumeCount: 0,
+    totalWords: 0,
+    sharedEntityCount: 0,
+    conflictCount: 0,
+    inheritableCount: 0,
+    crossBookIssueCount: 0,
+  });
+  expect(seriesReport.safeParse(report).success).toBe(true);
+});
+
+test("single-volume series shares within one volume and inherits nothing", () => {
+  const mira = entry({ name: "Mira", status: "locked", facts: [{ key: "eyes", value: "green" }] });
+  const rook = entry({ name: "Rook", status: "approved" });
+  const solo = book({ projectId: fixed("1"), canon: [mira, rook] });
+
+  const report = analyzeSeries("Solo", [{ volume: 1, book: solo }], fixed("1"));
+
+  expect(report.sharedEntities.map((entity) => entity.name)).toEqual(["Mira", "Rook"]);
+  expect(at(report.sharedEntities, 0).volumeIds).toEqual([fixed("1")]);
+  expect(report.conflicts).toEqual([]); // a conflict needs two or more volumes
+  expect(report.inheritable).toEqual([]); // no other volumes to inherit from
+  expect(report.crossBookIssues).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Determinism, immutability and UTF-16 safety
+// ---------------------------------------------------------------------------
+
+test("is deterministic regardless of input order and never mutates its inputs", () => {
+  const mira = entry({ name: "Mira", status: "locked", facts: [{ key: "eyes", value: "green" }] });
+  const nell = entry({ name: "Nell", status: "approved", facts: [{ key: "hair", value: "black" }] });
+  const one = book({ projectId: fixed("1"), createdAt: 10, canon: [mira] });
+  const two = book({
+    projectId: fixed("2"),
+    createdAt: 20,
+    canon: [nell],
+    scenes: [scene({ text: "Nell shook her red hair." })],
+  });
+  const inputs = [
+    { volume: 1, book: one },
+    { volume: 2, book: two },
+  ];
+  const before = structuredClone(inputs);
+
+  const first = analyzeSeries("Stable", inputs, fixed("3"));
+  const second = analyzeSeries("Stable", inputs, fixed("3"));
+  const reversed = analyzeSeries(
+    "Stable",
+    [
+      { volume: 2, book: two },
+      { volume: 1, book: one },
+    ],
+    fixed("3"),
+  );
+
+  expect(first).toEqual(second);
+  expect(first).toEqual(reversed);
+  expect(inputs).toEqual(before);
+});
+
+test("keeps astral-plane names and fact values intact (UTF-16 safe)", () => {
+  const name = "Amber 🐉";
+  const one = entry({
+    name,
+    status: "locked",
+    facts: [{ key: "detail", value: "wields the dawnblade ✨" }],
+  });
+  const two = entry({
+    name: "amber 🐉",
+    status: "approved",
+    facts: [{ key: "detail", value: "WIELDS THE DAWNBLADE ✨" }],
+  });
+
+  const report = analyzeSeries(
+    "Astral",
+    [
+      { volume: 1, book: book({ canon: [one] }) },
+      { volume: 2, book: book({ canon: [two] }) },
+    ],
+    uuid(),
+  );
+
+  const shared = at(report.sharedEntities, 0);
+  expect(shared.name).toBe(name);
+  expect(shared.facts).toEqual([{ key: "detail", value: "wields the dawnblade ✨" }]);
+  expect(report.conflicts).toHaveLength(0); // case-insensitive duplicate fact
+  for (const value of collectStrings(report)) {
+    expect(hasUnpairedSurrogate(value)).toBe(false);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Schema validation
+// ---------------------------------------------------------------------------
+
+test("schemas enforce strict shapes and bounds", () => {
+  const validSummary = {
+    projectId: uuid(),
+    title: "Book One",
+    volume: 1,
+    sceneCount: 2,
+    wordCount: 100,
+    establishedCount: 1,
+  };
+  expect(seriesVolumeSummary.safeParse(validSummary).success).toBe(true);
+  expect(seriesVolumeSummary.safeParse({ ...validSummary, volume: 0 }).success).toBe(false);
+  expect(seriesVolumeSummary.safeParse({ ...validSummary, volume: null }).success).toBe(true);
+  expect(seriesVolumeSummary.safeParse({ ...validSummary, sceneCount: -1 }).success).toBe(false);
+  expect(seriesVolumeSummary.safeParse({ ...validSummary, extra: true }).success).toBe(false);
+
+  const validConflict = {
+    entityName: "Mira",
+    kind: "character",
+    factKey: "eyes",
+    severity: "warning",
+    volumes: [
+      { projectId: uuid(), bookTitle: "One", entityId: uuid(), status: "approved", value: "green" },
+      { projectId: uuid(), bookTitle: "Two", entityId: uuid(), status: "locked", value: "blue" },
+    ],
+  };
+  expect(seriesCanonConflict.safeParse(validConflict).success).toBe(true);
+  expect(
+    seriesCanonConflict.safeParse({ ...validConflict, volumes: validConflict.volumes.slice(0, 1) })
+      .success,
+  ).toBe(false);
+  expect(seriesCanonConflict.safeParse({ ...validConflict, severity: "info" }).success).toBe(false);
+
+  const validShared = {
+    name: "Mira",
+    kind: "character",
+    locked: false,
+    volumeIds: [uuid()],
+    facts: [],
+  };
+  expect(seriesSharedEntity.safeParse(validShared).success).toBe(true);
+  expect(seriesSharedEntity.safeParse({ ...validShared, volumeIds: [] }).success).toBe(false);
+
+  const validInheritable = {
+    sourceProjectId: uuid(),
+    sourceBookTitle: "One",
+    sourceVolume: null,
+    entityId: uuid(),
+    version: 1,
+    name: "Mira",
+    kind: "character",
+    status: "approved",
+    description: "A character.",
+    facts: [],
+  };
+  expect(inheritableCanonEntry.safeParse(validInheritable).success).toBe(true);
+  expect(inheritableCanonEntry.safeParse({ ...validInheritable, version: 0 }).success).toBe(false);
+  expect(inheritableCanonEntry.safeParse({ ...validInheritable, status: "deprecated" }).success).toBe(
+    false,
+  );
+
+  const validIssue = {
+    targetProjectId: uuid(),
+    targetBookTitle: "Two",
+    sceneId: uuid(),
+    sceneTitle: "Arrival",
+    sourceProjectId: uuid(),
+    sourceBookTitle: "One",
+    entityName: "Mira",
+    diagnostic: {
+      entityId: uuid(),
+      version: 1,
+      key: "eyes",
+      from: 0,
+      to: 4,
+      actual: "blue",
+      expected: "green",
+      evidence: "Mira's eyes were blue.",
+      message: "Contradiction.",
+      resolution: "Replace blue with green.",
+      severity: "error",
+      confidence: 0.95,
+    },
+  };
+  expect(crossBookIssue.safeParse(validIssue).success).toBe(true);
+  expect(crossBookIssue.safeParse({ ...validIssue, extra: 1 }).success).toBe(false);
+
+  const emptyReport = analyzeSeries("Empty", [], uuid());
+  expect(seriesReport.safeParse(emptyReport).success).toBe(true);
+  expect(seriesReport.safeParse({ ...emptyReport, extra: true }).success).toBe(false);
+});
