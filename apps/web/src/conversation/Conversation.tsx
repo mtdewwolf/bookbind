@@ -1,0 +1,568 @@
+import type { Canon } from "@bookbind/core";
+import type { Catalog, Change, Command, Receipt, Snapshot, Thread } from "@bookbind/core/protocol";
+import {
+  ArrowRight,
+  BookOpen,
+  ChevronDown,
+  CircleAlert,
+  CircleSlash,
+  Feather,
+  FileDiff,
+  Globe,
+  Laptop,
+  Loader2,
+  Lock,
+  PenLine,
+  Plus,
+  RotateCcw,
+  Scale,
+  SlidersHorizontal,
+} from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import * as m from "./model.ts";
+import "./Conversation.css";
+
+export type ConversationProps = {
+  book: Snapshot;
+  thread: Thread | undefined;
+  catalog: Catalog;
+  progress: Record<string, string>;
+  dispatch: (command: Command) => Promise<Receipt>;
+  onNew: () => void;
+  onSelect: (id: string) => void;
+  onCanon: (id: string) => void;
+  onChangeReview: (id: string) => void;
+  onSettings: () => void;
+};
+
+export function Conversation({
+  book,
+  thread,
+  catalog,
+  progress,
+  dispatch,
+  onNew,
+  onSelect,
+  onCanon,
+  onChangeReview,
+  onSettings,
+}: ConversationProps) {
+  const [threadSelectId, ideaInputId, modelSelectId] = [useId(), useId(), useId()];
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [pendingModels, setPendingModels] = useState<Record<string, string>>({});
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const busyRef = useRef<Set<string>>(new Set());
+  const nearBottomRef = useRef(true);
+  const lastThreadIdRef = useRef(thread?.id);
+
+  const threadId = thread?.id;
+  const projectId = book.project.id;
+  const draft = threadId ? (drafts[threadId] ?? "") : "";
+  const isSubmitting = threadId ? busyKeys.has(`submit:${threadId}`) : false;
+
+  const { activeModelId, selectedModel, isUnavailable } = useMemo(
+    () => m.resolveSelectedModel(thread, threadId ? pendingModels[threadId] : undefined, catalog),
+    [thread, threadId, pendingModels, catalog],
+  );
+  const notice = useMemo(
+    () => m.describeContextNotice(thread, activeModelId, selectedModel, catalog),
+    [thread, activeModelId, selectedModel, catalog],
+  );
+  const timeline = useMemo(() => m.buildThreadTimeline(book, threadId), [book, threadId]);
+  const timelineCount = timeline.length;
+
+  useEffect(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    const switched = lastThreadIdRef.current !== threadId;
+    lastThreadIdRef.current = threadId;
+    if ((switched || nearBottomRef.current) && (timelineCount > 0 || switched)) {
+      el.scrollTop = el.scrollHeight;
+      nearBottomRef.current = true;
+    }
+  }, [threadId, timelineCount]);
+
+  const runBusy = (key: string, work: () => Promise<unknown>) => {
+    if (busyRef.current.has(key)) return;
+    busyRef.current.add(key);
+    setBusyKeys((prev) => new Set(prev).add(key));
+    void work()
+      .catch(() => {})
+      .finally(() => {
+        busyRef.current.delete(key);
+        setBusyKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      });
+  };
+
+  const canSend = Boolean(thread && selectedModel && draft.trim() && !isSubmitting);
+
+  const submitIdea = () => {
+    if (!thread || !selectedModel || !draft.trim()) return;
+    const { id } = thread;
+    const text = draft;
+    nearBottomRef.current = true;
+    runBusy(`submit:${id}`, async () => {
+      await dispatch({ type: "idea.submit", projectId, threadId: id, modelId: selectedModel.id, text });
+      setDrafts((prev) => (prev[id] === text ? { ...prev, [id]: "" } : prev));
+    });
+  };
+
+  const onModelChange = (nextModelId: string) => {
+    if (!thread || !nextModelId) return;
+    const { id } = thread;
+    setPendingModels((prev) => ({ ...prev, [id]: nextModelId }));
+    void dispatch({ type: "thread.model", projectId, threadId: id, modelId: nextModelId })
+      .catch(() => {})
+      .finally(() =>
+        setPendingModels((prev) => {
+          if (prev[id] !== nextModelId) return prev;
+          const { [id]: _, ...rest } = prev;
+          return rest;
+        }),
+      );
+  };
+
+  const decideCanon = (item: Canon, status: "approved" | "deprecated") =>
+    runBusy(`canon:${item.id}`, () =>
+      dispatch({ type: "canon.decide", projectId, entityId: item.id, version: item.version, status }),
+    );
+
+  const renderAttachments = (proposals: Canon[], changes: Change[]) => (
+    <>
+      {proposals.length > 0 && (
+        <div className="conversation-section">
+          <span className="conversation-label">
+            {proposals.length === 1 ? "Proposed canon" : `Proposed canon · ${proposals.length}`}
+          </span>
+          <ul className="conversation-list">
+            {proposals.map((item) => {
+              const busy = busyKeys.has(`canon:${item.id}`);
+              const facts = m.keyedFacts(item.facts);
+              const quote = item.quote.trim();
+              const approve = item.status !== "approved" && item.status !== "locked";
+              const dismiss = item.status !== "deprecated" && item.status !== "locked";
+              return (
+                <li key={item.id}>
+                  <article
+                    className="conversation-card"
+                    data-status={item.status}
+                    aria-label={item.name}
+                  >
+                    <div className="conversation-card-head">
+                      <span className="conversation-card-title">{item.name}</span>
+                      <span className="conversation-card-kind">{m.formatEntityKind(item.kind)}</span>
+                      <span className="conversation-status" data-tone={item.status}>
+                        {item.status === "locked" && <Lock size={10} aria-hidden="true" />}
+                        {m.formatCanonStatus(item.status)}
+                      </span>
+                    </div>
+                    <p className="conversation-desc">{item.description}</p>
+                    {facts.length > 0 && (
+                      <ul className="conversation-facts">
+                        {facts.map((f) => (
+                          <li key={f.id} className="conversation-fact">
+                            {f.label && <span className="conversation-fact-key">{f.label}:</span>}
+                            {f.value}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {quote && <blockquote className="conversation-quote">“{quote}”</blockquote>}
+                    <div className="conversation-actions">
+                      {approve && (
+                        <button
+                          type="button"
+                          className="conversation-btn"
+                          data-variant="primary"
+                          disabled={busy}
+                          onClick={() => decideCanon(item, "approved")}
+                        >
+                          Approve
+                        </button>
+                      )}
+                      {dismiss && (
+                        <button
+                          type="button"
+                          className="conversation-btn"
+                          disabled={busy}
+                          onClick={() => decideCanon(item, "deprecated")}
+                        >
+                          Dismiss
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="ghost"
+                        onClick={() => onCanon(item.id)}
+                      >
+                        Review
+                      </button>
+                    </div>
+                  </article>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {changes.length > 0 && (
+        <div className="conversation-section">
+          <span className="conversation-label">
+            {changes.length === 1
+              ? "Proposed scene change"
+              : `Proposed scene changes · ${changes.length}`}
+          </span>
+          <ul className="conversation-list">
+            {changes.map((item) => {
+              const title = m.sceneTitleForChange(book, item);
+              return (
+                <li key={item.id}>
+                  <article className="conversation-card" aria-label={title}>
+                    <div className="conversation-card-head">
+                      <span className="conversation-card-title">{title}</span>
+                      <span className="conversation-status" data-tone={item.status}>
+                        {m.formatChangeStatus(item.status)}
+                      </span>
+                    </div>
+                    <div className="conversation-diff">
+                      <del>{item.diagnostic.actual}</del>
+                      <ArrowRight size={13} aria-hidden="true" />
+                      <strong>{item.replacement}</strong>
+                    </div>
+                    <p className="conversation-desc">{item.rationale}</p>
+                    <div className="conversation-actions">
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        onClick={() => onChangeReview(item.id)}
+                      >
+                        <FileDiff size={13} aria-hidden="true" />
+                        View diff
+                      </button>
+                    </div>
+                  </article>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+
+  const renderEntry = (entry: m.TimelineItem) => {
+    if (entry.kind === "author-message") {
+      return (
+        <section key={entry.id} className="conversation-entry conversation-author">
+          <div className="conversation-meta">
+            <span className="conversation-role">
+              <PenLine size={12} className="conversation-role-icon" aria-hidden="true" />
+              Author
+            </span>
+            <span className="conversation-time">{m.formatTime(entry.createdAt)}</span>
+          </div>
+          <p className="conversation-body">{entry.message.text}</p>
+        </section>
+      );
+    }
+
+    if (entry.kind === "agent-message" || entry.run.status === "completed") {
+      const isCheck = entry.run?.skill === "continuity-check";
+      const RoleIcon = isCheck ? Scale : BookOpen;
+      return (
+        <section key={entry.id} className="conversation-entry conversation-agent">
+          <div className="conversation-meta">
+            <span className="conversation-role">
+              <RoleIcon size={13} className="conversation-role-icon" aria-hidden="true" />
+              {isCheck ? "Continuity" : "Story partner"}
+            </span>
+            {entry.run && (
+              <span className="conversation-meta-model">
+                {m.formatModelBadge(entry.run.modelId, catalog)}
+              </span>
+            )}
+            <span className="conversation-time">{m.formatTime(entry.createdAt)}</span>
+          </div>
+          {entry.kind === "agent-message" && <p className="conversation-body">{entry.message.text}</p>}
+          {renderAttachments(entry.proposals, entry.changes)}
+        </section>
+      );
+    }
+
+    const { run, sourceMessage, proposals, changes } = entry;
+    const modelText = m.formatModelBadge(run.modelId, catalog);
+    if (run.status === "running") {
+      const cancelling = busyKeys.has(`cancel:${run.id}`);
+      return (
+        <section key={entry.id} className="conversation-run" data-status="running" aria-live="polite">
+          <div className="conversation-run-row">
+            <span className="conversation-run-stage">
+              <Loader2 size={14} className="conversation-spin" aria-hidden="true" />
+              <span>{m.resolveActivityStage(run, progress)}</span>
+            </span>
+            <button
+              type="button"
+              className="conversation-btn"
+              disabled={cancelling}
+              onClick={() =>
+                runBusy(`cancel:${run.id}`, () =>
+                  dispatch({ type: "run.cancel", projectId, runId: run.id }),
+                )
+              }
+            >
+              {cancelling ? "Cancelling…" : "Cancel"}
+            </button>
+          </div>
+          <div className="conversation-meta">
+            <span>{run.skill === "continuity-check" ? "Continuity check" : "Story partner"}</span>
+            <span className="conversation-meta-model">{modelText}</span>
+          </div>
+        </section>
+      );
+    }
+
+    const retrying = busyKeys.has(`retry:${run.id}`);
+    const StatusIcon = run.status === "cancelled" ? CircleSlash : CircleAlert;
+    return (
+      <section key={entry.id} className="conversation-run" data-status={run.status}>
+        <div className="conversation-meta">
+          <span className="conversation-role">
+            <StatusIcon size={13} className="conversation-run-icon" aria-hidden="true" />
+            {m.formatRunStatus(run.status)}
+          </span>
+          <span className="conversation-meta-model">{modelText}</span>
+          <span className="conversation-time">{m.formatTime(run.finishedAt ?? run.createdAt)}</span>
+        </div>
+        <p className="conversation-run-copy">{m.resolveRunFailureCopy(run)}</p>
+        <div className="conversation-actions">
+          {run.skill === "discover" && sourceMessage && (
+            <>
+              <button
+                type="button"
+                className="conversation-btn"
+                disabled={!selectedModel || retrying}
+                title={selectedModel ? undefined : "Select a model below to retry"}
+                onClick={() => {
+                  if (!thread || !selectedModel) return;
+                  nearBottomRef.current = true;
+                  runBusy(`retry:${run.id}`, () =>
+                    dispatch({
+                      type: "idea.submit",
+                      projectId,
+                      threadId: thread.id,
+                      modelId: selectedModel.id,
+                      text: sourceMessage.text,
+                    }),
+                  );
+                }}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                {retrying ? "Retrying…" : "Retry"}
+              </button>
+              <button
+                type="button"
+                className="conversation-btn"
+                data-variant="ghost"
+                onClick={() => {
+                  if (!thread) return;
+                  setDrafts((prev) => ({ ...prev, [thread.id]: sourceMessage.text }));
+                  textareaRef.current?.focus();
+                }}
+              >
+                Edit note
+              </button>
+            </>
+          )}
+          {run.status === "failed" && (
+            <button type="button" className="conversation-btn" data-variant="ghost" onClick={onSettings}>
+              Provider settings
+            </button>
+          )}
+        </div>
+        {renderAttachments(proposals, changes)}
+      </section>
+    );
+  };
+
+  return (
+    <aside className="conversation-pane" aria-label="Creative thread">
+      <header className="conversation-header">
+        <label className="conversation-sr-only" htmlFor={threadSelectId}>
+          Thread
+        </label>
+        <div className="conversation-select-box">
+          <select
+            id={threadSelectId}
+            className="conversation-select conversation-thread-select"
+            value={thread?.id ?? ""}
+            disabled={book.threads.length === 0}
+            onChange={(e) => e.target.value && onSelect(e.target.value)}
+          >
+            {book.threads.length === 0 ? (
+              <option value="">No threads yet</option>
+            ) : (
+              <>
+                {!thread && (
+                  <option value="" disabled>
+                    Select a thread…
+                  </option>
+                )}
+                {book.threads.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+          <ChevronDown size={14} className="conversation-chevron" aria-hidden="true" />
+        </div>
+        <button
+          type="button"
+          className="conversation-icon-btn"
+          aria-label="New thread"
+          title="New thread"
+          onClick={onNew}
+        >
+          <Plus size={15} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </header>
+
+      <div
+        ref={transcriptRef}
+        className="conversation-transcript"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        }}
+      >
+        {!thread || timelineCount === 0 ? (
+          <div className="conversation-empty">
+            <Feather
+              size={18}
+              strokeWidth={1.75}
+              className="conversation-empty-icon"
+              aria-hidden="true"
+            />
+            <h2>{thread ? "Unstructured ideas" : "Start a creative thread"}</h2>
+            <p>
+              {thread
+                ? "Write raw fragments, character traits, or plot turns below. Your notes stay intact and only surface proposals for your decision."
+                : "Keep rough notes, character sketches, and questions here. Nothing enters canon or your manuscript until you approve it."}
+            </p>
+            {!thread && (
+              <button type="button" className="conversation-btn" onClick={onNew}>
+                Create thread
+              </button>
+            )}
+          </div>
+        ) : (
+          timeline.map(renderEntry)
+        )}
+      </div>
+
+      <form
+        className="conversation-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submitIdea();
+        }}
+      >
+        <label className="conversation-sr-only" htmlFor={ideaInputId}>
+          Story idea
+        </label>
+        <textarea
+          ref={textareaRef}
+          id={ideaInputId}
+          className="conversation-textarea"
+          rows={3}
+          maxLength={32000}
+          placeholder={
+            thread
+              ? "Write an idea, character note, or scene fragment…"
+              : "Create or select a thread to write…"
+          }
+          value={draft}
+          disabled={!thread || isSubmitting}
+          onChange={(e) => threadId && setDrafts((prev) => ({ ...prev, [threadId]: e.target.value }))}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              e.preventDefault();
+              if (canSend) submitIdea();
+            }
+          }}
+        />
+        <div className="conversation-controls">
+          <label className="conversation-sr-only" htmlFor={modelSelectId}>
+            Model
+          </label>
+          <div className="conversation-select-box conversation-model-box">
+            <select
+              id={modelSelectId}
+              className="conversation-select conversation-model-select"
+              value={activeModelId}
+              disabled={!thread || isSubmitting}
+              onChange={(e) => onModelChange(e.target.value)}
+            >
+              <option value="" disabled>
+                {catalog.models.length === 0 ? "No models available" : "Select a model…"}
+              </option>
+              {isUnavailable && activeModelId && (
+                <option value={activeModelId} disabled>
+                  {activeModelId} (Unavailable)
+                </option>
+              )}
+              {catalog.models.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {m.formatModelOptionLabel(item)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} className="conversation-chevron" aria-hidden="true" />
+          </div>
+          <button
+            type="button"
+            className="conversation-icon-btn"
+            aria-label="Provider settings"
+            title="Provider settings"
+            onClick={onSettings}
+          >
+            <SlidersHorizontal size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="submit"
+            className="conversation-btn conversation-send"
+            data-variant="primary"
+            disabled={!canSend}
+          >
+            Send idea
+          </button>
+        </div>
+        <div className="conversation-disclosure">
+          {notice.tone === "external" && (
+            <Globe size={13} className="conversation-disclosure-icon" aria-hidden="true" />
+          )}
+          {notice.tone === "local" && (
+            <Laptop size={13} className="conversation-disclosure-icon" aria-hidden="true" />
+          )}
+          <span>
+            {notice.text}
+            {notice.showSettings && (
+              <button type="button" className="conversation-link" onClick={onSettings}>
+                Open settings
+              </button>
+            )}
+          </span>
+        </div>
+      </form>
+    </aside>
+  );
+}
