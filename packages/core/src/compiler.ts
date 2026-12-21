@@ -263,7 +263,8 @@ function colorPhrase(phrase: string): string | null {
     const lower = word.toLowerCase();
     if (!COLORS.has(lower) && !MODIFIERS.has(lower)) return null;
   }
-  return kept.join(" ");
+  const lastWord = Array.from(phrase.matchAll(/\S+/gu))[end - 1];
+  return lastWord ? phrase.slice(0, lastWord.index + lastWord[0].length) : null;
 }
 
 // Normalise an age value to a canonical decimal string, or null when it is
@@ -369,12 +370,12 @@ const TRAILING_ATTRIBUTION =
 function sentenceBounds(text: string, pos: number): [number, number] {
   let start = pos;
   let end = pos;
-  while (start > 0) {
+  while (start > 0 && pos - start < 400) {
     const ch = text[start - 1];
     if (ch === "." || ch === "!" || ch === "?" || ch === "\n") break;
     start--;
   }
-  while (end < text.length) {
+  while (end < text.length && end - pos < 400) {
     const ch = text[end];
     if (ch === "." || ch === "!" || ch === "?" || ch === "\n") break;
     end++;
@@ -382,24 +383,27 @@ function sentenceBounds(text: string, pos: number): [number, number] {
   return [start, end];
 }
 
-function insideQuotes(text: string, start: number, pos: number): boolean {
-  let open = false;
-  for (let i = start; i < pos; i++) {
-    const ch = text[i];
-    if (ch === '"' || ch === "\u201C" || ch === "\u201D") open = !open;
+// Quoted dialogue may span multiple sentences. Index it once per scene.
+function quotedRanges(text: string) {
+  const quoted = new Uint8Array(text.length);
+  let inside = false;
+  for (let index = 0; index < text.length; index++) {
+    const letter = text[index];
+    if (letter === '"') inside = !inside;
+    if (letter === "“") inside = true;
+    if (letter === "”" || letter === "\n") inside = false;
+    if (inside) quoted[index] = 1;
   }
-  return open;
+  return quoted;
 }
 
-// Returns true when the assertion should be ignored as not-a-fact: negated,
-// inside quoted dialogue, or attributed to another speaker's report.
 function isGuarded(text: string, nameStart: number, valueFrom: number, matchEnd: number): boolean {
   if (NEGATION.test(text.slice(nameStart, valueFrom))) return true;
   const [sStart, sEnd] = sentenceBounds(text, nameStart);
-  if (insideQuotes(text, sStart, valueFrom)) return true;
-  if (REPORTING.test(text.slice(sStart, nameStart))) return true;
-  if (TRAILING_ATTRIBUTION.test(text.slice(matchEnd, sEnd))) return true;
-  return false;
+  const prefix = text.slice(sStart, nameStart);
+  if (text[sEnd] === "?" || /\b(?:if|unless|suppose|perhaps|maybe|whether)\b/i.test(prefix)) return true;
+  if (REPORTING.test(prefix)) return true;
+  return TRAILING_ATTRIBUTION.test(text.slice(matchEnd, sEnd));
 }
 
 // ---------------------------------------------------------------------------
@@ -418,16 +422,18 @@ function round(value: number): number {
 
 export function diagnose(text: string, entities: readonly Canon[]): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
+  const quoted = quotedRanges(text);
 
   for (const entity of entities) {
     if (entity.status !== "approved" && entity.status !== "locked") continue;
     const severity = entity.status === "locked" ? "error" : "warning";
+    if (entity.kind !== "character") continue;
     const patterns = buildPatterns(entity.name);
 
     for (const fact of entity.facts) {
       if (fact.key !== "eyes" && fact.key !== "hair" && fact.key !== "age") continue;
       const expected = fact.value.trim();
-      if (expected.length === 0) continue;
+      if (!expected || (fact.key !== "age" && !isColorPhrase(expected))) continue;
 
       // Compute a comparable expected value up front; skip when it cannot be
       // understood (non-numeric age, unrecognised colour).
@@ -444,7 +450,8 @@ export function diagnose(text: string, entities: readonly Canon[]): Diagnostic[]
           // prose ("in the light", "as she entered") is not mistaken for part
           // of the colour. Age captures are already a bare integer.
           const actual = fact.key === "age" ? captured : colorPhrase(captured);
-          if (actual === null) continue;
+          if (actual === null || quoted[match.index]) continue;
+          if (actual !== captured && !match[0].endsWith(captured)) continue;
 
           const from = match.index + match[0].lastIndexOf(captured);
           const to = from + actual.length;
@@ -483,11 +490,10 @@ export function diagnose(text: string, entities: readonly Canon[]): Diagnostic[]
 
 function evidenceFor(text: string, from: number): string {
   const [start, end] = sentenceBounds(text, from);
-  let evidence = text.slice(start, end).replace(/\s+/g, " ").trim();
-  if (evidence.length > 200) {
-    evidence = `${evidence.slice(0, 197)}...`;
-  }
-  return evidence;
+  const left = Math.max(start, from - 105);
+  const right = Math.min(end, from + 92);
+  const excerpt = text.slice(left, right).replace(/\s+/g, " ").trim();
+  return (left > start ? "…" : "") + excerpt + (right < end ? "…" : "");
 }
 
 // ---------------------------------------------------------------------------

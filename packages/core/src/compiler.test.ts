@@ -427,3 +427,29 @@ test("profiles an ordinary 50k-character scene", () => {
   expect(elapsed).toBeLessThan(5_000);
   console.log(`50k scene: ${ds.length} diagnostics in ${elapsed.toFixed(1)}ms`);
 });
+
+test("dialogue, even with multiple sentences, is distinct from narration after its closing quote", () => {
+  for (const text of [
+    '"Wait. Mira had blue eyes." Mira had blue eyes.',
+    "“Wait. Mira had blue eyes.” Mira had blue eyes.",
+  ]) {
+    const issues = diagnose(text, [mira([{ key: "eyes", value: "green" }])]);
+    expect(issues.map((i) => i.from)).toEqual([text.lastIndexOf("blue")]);
+  }
+});
+test("a conditional or a question is not a declaration", () => {
+  for (const text of [
+    "If Mira had blue eyes, the disguise would work.",
+    "What if Mira had blue eyes?",
+    "Mira had blue eyes?",
+  ]) {
+    expect(diagnose(text, [mira([{ key: "eyes", value: "green" }])])).toEqual([]);
+  }
+});
+test("evidence covers the actual words inside long sentences and retains offset fidelity", () => {
+  const text = `${"Under the elm, ".repeat(90)}Mira's eyes were dark   green in the sun.`;
+  const issue = diagnose(text, [mira([{ key: "eyes", value: "blue" }])])[0];
+  expect(issue?.actual).toBe("dark   green");
+  expect(issue?.evidence).toContain("Mira's eyes were");
+  expect(text.slice(issue?.from, issue?.to)).toBe("dark   green");
+});
