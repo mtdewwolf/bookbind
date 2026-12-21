@@ -1,4 +1,5 @@
 import { Connection, call } from "@bookbind/core/client";
+import { bookDocx } from "@bookbind/core/docx";
 import { bookEpub, bookHtml } from "@bookbind/core/export";
 import {
   archive,
@@ -15,7 +16,7 @@ import {
 import { manuscriptFile } from "@bookbind/core/publishing";
 import { browserSocket } from "./browser";
 
-export type ExportFormat = "archive" | "markdown" | "html" | "epub";
+export type ExportFormat = "archive" | "markdown" | "html" | "epub" | "docx";
 
 interface DesktopBridge extends Bridge {
   remoteHost: string | null;
@@ -204,11 +205,16 @@ export class Session {
       content = bookHtml(this.state.book);
       type = "text/html; charset=utf-8";
       ext = "html";
-    } else {
+    } else if (format === "epub") {
       const epub = bookEpub(this.state.book);
       content = new Uint8Array(epub);
       type = "application/epub+zip";
       ext = "epub";
+    } else {
+      const docx = bookDocx(this.state.book);
+      content = new Uint8Array(docx);
+      type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      ext = "docx";
     }
     const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement("a");

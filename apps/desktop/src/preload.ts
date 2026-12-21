@@ -7,7 +7,10 @@ const hostFlag = "--bookbind-remote-host=";
 const api: Bridge & {
   remoteHost: string | null;
   onClose: (flush: () => Promise<boolean>) => () => void;
-  save: (projectId: string, format: "archive" | "markdown" | "html" | "epub") => Promise<boolean>;
+  save: (
+    projectId: string,
+    format: "archive" | "markdown" | "html" | "epub" | "docx",
+  ) => Promise<boolean>;
 } = {
   remoteHost: process.argv.find((arg) => arg.startsWith(hostFlag))?.slice(hostFlag.length) ?? null,
   request: (input: Request) => ipcRenderer.invoke("studio:request", input),

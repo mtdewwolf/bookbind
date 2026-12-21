@@ -171,10 +171,26 @@ export async function review(page: Page, name: string, reject: boolean) {
   }
   await button(page, "Prose craft").click();
   await button(page, "Story map").click();
-  await page.getByRole("region", { name: "Story map" }).getByText("Scene timeline").waitFor();
-  await page.getByRole("region", { name: "Story map" }).getByText(sceneName).waitFor();
+  const storyMap = page.getByRole("region", { name: "Story map" });
+  await storyMap.getByText("Scene timeline").waitFor();
+  await storyMap.getByText(sceneName).waitFor();
+  await storyMap.getByRole("button", { name: "Context brief", exact: true }).first().click();
+  await storyMap
+    .locator(".story-map-brief")
+    .getByText(/Context brief:/)
+    .waitFor();
+  await storyMap.locator(".story-map-brief").getByText(/Mira/).waitFor();
   await shoot(page, `${name}-map`);
-  await button(page, "Open scene").click();
+  await button(page, /^Storyboard/).click();
+  const storyboard = page.getByRole("region", { name: "Storyboard" });
+  await label(page, "Spread title").fill("Night courier opening");
+  await button(page, "Create spread").click();
+  await storyboard.getByText("Spread preflight passed").waitFor();
+  await label(page, "Text").fill("Every envelope holds a street we lost.");
+  await button(page, "Add lettering").click();
+  await storyboard.getByText("Linked scenes & lettering (1)").waitFor();
+  await shoot(page, `${name}-storyboard`);
+  await storyboard.getByRole("button", { name: "Open", exact: true }).click();
   await editor(page).waitFor();
 }
 export async function confirmRestored(page: Page, id: string) {
@@ -214,6 +230,12 @@ export async function confirmRestored(page: Page, id: string) {
   assert.match(await dialog(page).innerText(), /Accepted edit/);
   await page.keyboard.press("Escape");
   await dialog(page).waitFor({ state: "hidden" });
+  await button(page, /^Storyboard/).click();
+  const storyboard = page.getByRole("region", { name: "Storyboard" });
+  await storyboard.getByText("#1 Night courier opening").waitFor();
+  await storyboard.getByText("Linked scenes & lettering (1)").waitFor();
+  await storyboard.getByRole("button", { name: "Open", exact: true }).click();
+  await editor(page).waitFor();
 }
 export async function journey(page: Page, id: string, mode: string) {
   await label(page, "Working title").waitFor();

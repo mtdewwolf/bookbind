@@ -222,6 +222,13 @@ export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void
             <small>Standard ebook package with title page and table of contents · EPUB</small>
           </span>
         </button>
+        <button type="button" className="book-row" disabled={busy} onClick={() => save("docx")}>
+          <FileText />
+          <span>
+            <strong>Export Word document</strong>
+            <small>Manuscript formatted with styles, headings and emphasis · DOCX</small>
+          </span>
+        </button>
         <button type="button" className="book-row" disabled={busy} onClick={() => save("html")}>
           <FileCode2 />
           <span>

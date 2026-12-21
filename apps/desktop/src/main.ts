@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { id } from "@bookbind/core";
+import { bookDocx } from "@bookbind/core/docx";
 import { bookEpub, bookHtml } from "@bookbind/core/export";
 import { archive, portableJSON, type Query, request, snapshot } from "@bookbind/core/protocol";
 import { manuscriptFile } from "@bookbind/core/publishing";
@@ -123,7 +124,11 @@ async function main() {
     if (
       !trusted(event) ||
       !id.safeParse(projectId).success ||
-      (format !== "archive" && format !== "markdown" && format !== "html" && format !== "epub")
+      (format !== "archive" &&
+        format !== "markdown" &&
+        format !== "html" &&
+        format !== "epub" &&
+        format !== "docx")
     )
       throw new Error("Invalid export.");
     const query: Query = {
@@ -145,9 +150,12 @@ async function main() {
       } else if (format === "html") {
         content = bookHtml(snap);
         ext = "html";
-      } else {
+      } else if (format === "epub") {
         content = bookEpub(snap);
         ext = "epub";
+      } else {
+        content = bookDocx(snap);
+        ext = "docx";
       }
     }
     const { canceled, filePath } = await dialog.showSaveDialog(win, {

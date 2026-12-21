@@ -8,7 +8,8 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
 - **Thread (`thread`), Message (`message`), Run (`run`):**
   - Persistent creative conversation threads supporting parent/child branching (`parentId`, `forkAt` message index) and crash-recoverable unsent drafts (`note: { id, text }`).
   - Explicit `modelId` (`null` until chosen by the author).
-  - Runs track `skill` (`discover` | `continuity-check`), `modelId`, `status` (`running` | `cancelled` | `failed` | `interrupted` | `completed`), `inputId`, timestamps, and sanitized error messages.
+  - Runs track `skill` (`discover` | `continuity-check` | `prose-refine` | `dialogue-review` | `story-architect` | `worldbuild` | `character-forge` | `reader-simulation`), `modelId`, `status` (`running` | `cancelled` | `failed` | `interrupted` | `completed`), `inputId`, timestamps, and sanitized error messages.
+  - `packages/core/src/lineage.ts` builds deterministic cycle-safe branch trees (`buildThreadLineage`) and portable context compaction briefs (`summarizeThreadContext`) capturing ancestor titles, established canon, open questions, recent author decisions, and cross-scene continuity issue counts.
 - **Canon (`canon`):**
   - 17 entity kinds (`character`, `location`, `relationship`, `organization`, `object`, `species`, `technology`, `magic`, `language`, `event`, `knowledge`, `state`, `plot`, `rule`, `theme`, `decision`, `conflict`).
   - Versioned append-only records (`id`, contiguous `version >= 1`, `origin: "author" | "agent"`, `sourceId` provenance, `quote`, structured `facts`).
@@ -30,9 +31,9 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
   - Deterministic `importManuscript()` (2 MiB / 80 scene bounds) sanitizes untrusted HTML/scripts/links, preserves valid `bold`/`italic` marks, splits `#`/`##` chapters or `---` scene breaks into validated `Manuscript` scenes, and round-trips cleanly with `manuscriptFile()`.
 - **Cross-Scene Continuity (`packages/core/src/timeline.ts`):**
   - Deterministic `analyzeTimelineContinuity()` detects adjacent-scene `location-jump`, `injury-reset`, and dormant `dropped-character` arcs across ordered scenes with character appearance traces.
-- **Multi-Format Publishing & Preflight (`packages/core/src/export.ts`):**
+- **Multi-Format Publishing & Preflight (`packages/core/src/export.ts`, `docx.ts`, `publishing.ts`):**
   - `preflightBook()` evaluates publication readiness (missing scenes, empty scenes, unresolved locked/approved continuity diagnostics, pending unreviewed AI changes).
-  - `bookHtml()` generates self-contained printable HTML5 books with title pages, TOC, and XSS-escaped nested formatting; `bookEpub()` generates deterministic standards-compliant binary EPUB 3 packages (pure STORE ZIP with IEEE CRC-32, uncompressed `mimetype` first, `content.opf`, `nav.xhtml`, and XHTML5 scene chapters).
+  - `bookHtml()` generates self-contained printable HTML5 books with title pages, TOC, and XSS-escaped nested formatting; `bookEpub()` generates deterministic standards-compliant binary EPUB 3 packages (pure STORE ZIP with IEEE CRC-32, uncompressed `mimetype` first, `content.opf`, `nav.xhtml`, and XHTML5 scene chapters); `bookDocx()` generates deterministic standards-compliant OOXML `.docx` Word documents (`[Content_Types].xml`, `_rels/.rels`, `docProps/core.xml`, `word/styles.xml`, `word/document.xml` with bold/italic runs and C0 control-char stripping).
 
 ## Portable archive (`bookbind/1`)
 
@@ -40,7 +41,7 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
 
 ## Illustrated spread contract (`bookbind.spread/1`)
 
-`packages/core/src/layout.ts` establishes the foundational portable schema and deterministic preflight validator (`preflightSpread`) for illustrated picture books, comics (LTR/RTL), and reference sheets:
+`packages/core/src/layout.ts` establishes the portable schema and deterministic preflight validator (`preflightSpread`) for illustrated picture books, comics (LTR/RTL), and reference sheets, persisted alongside each book in SQLite (`spread.create`, `spread.save`, `spread.delete`) and `bookbind/1` archives (with full ID/reference re-keying on restore) and edited in the Storyboard workspace (`apps/web/src/storyboard/Storyboard.tsx`):
 
 - Physical print geometry (`trim`, `bleed`, `gutter`, `safeMargin`, single/double spreads).
 - Content-addressed raster assets (`sha256:...`, rejecting raw paths, SVG, and executable URIs) with provenance and rights tracking.

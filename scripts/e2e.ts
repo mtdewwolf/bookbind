@@ -60,6 +60,15 @@ const browserRun = async (home: string) => {
     assert(epubBytes.toString("latin1").includes("application/epub+zip"));
     await dialog(page).waitFor({ state: "hidden" });
     await button(page, "Export and backup").click();
+    const docxPending = page.waitForEvent("download");
+    await button(page, /Export Word document/).click();
+    const docxFile = await (await docxPending).path();
+    const docxBytes = await readFile(docxFile);
+    assert.equal(docxBytes[0], 0x50);
+    assert.equal(docxBytes[1], 0x4b);
+    assert(docxBytes.toString("latin1").includes("word/document.xml"));
+    await dialog(page).waitFor({ state: "hidden" });
+    await button(page, "Export and backup").click();
     const pending = page.waitForEvent("download");
     await button(page, /Back up this book/).click();
     const file = await (await pending).path();
