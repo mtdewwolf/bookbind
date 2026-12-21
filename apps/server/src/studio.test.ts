@@ -211,3 +211,48 @@ test("fork history is pinned at creation even with the same millisecond timestam
     Date.now = now;
   }
 });
+
+test("a deliberate contradiction survives an unrelated edit and snapshot, not a changed assertion", async () => {
+  const {
+    scene,
+    send,
+    read,
+    request,
+    context: { projectId },
+  } = await draft();
+  const { sceneId } = scene;
+  const { id: exceptionId } = await send({
+    type: "exception.add",
+    projectId,
+    sceneId,
+    baseId: scene.id,
+    entityId: request.entityId,
+    version: request.version,
+    from: request.from,
+    reason: "Disguise",
+  });
+  const edit = async (baseId: string, text: string) =>
+    (
+      await send({
+        type: "scene.save",
+        title: scene.title,
+        baseId,
+        sceneId,
+        projectId,
+        doc: { text, marks: [] },
+      })
+    ).id;
+  const changed = `The station was empty. ${scene.doc.text}`;
+  const edited = await edit(scene.id, changed);
+  const { id: head } = await send({ type: "scene.snapshot", projectId, sceneId, baseId: edited });
+  expect(read().exceptions[0]).toMatchObject({
+    id: exceptionId,
+    from: changed.indexOf("green"),
+    baseId: head,
+  });
+  await expect(send({ ...request, from: changed.indexOf("green"), baseId: head })).rejects.toThrow(
+    /intentional/,
+  );
+  const revised = await edit(head, changed.replace("green", "brown"));
+  expect(read().exceptions[0]?.baseId).not.toBe(revised);
+});

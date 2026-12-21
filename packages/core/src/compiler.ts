@@ -574,3 +574,41 @@ export function applyReplacement(
   const marks = mapMarks(doc.marks, from, to, replacement, delta);
   return { text, marks };
 }
+
+/** Carry an author's exception only while its exact, unambiguous assertion and canon version survive. */
+export function matchExceptions<T extends { entityId: string; version: number; from: number }>(
+  before: string,
+  after: string,
+  entries: readonly T[],
+  findings: readonly Diagnostic[],
+) {
+  const matches = new Map<Diagnostic, T>();
+  if (!entries.length || !findings.length) return matches;
+  const key = (entry: Pick<T, "entityId" | "version" | "from">) =>
+    `${entry.entityId}:${entry.version}:${entry.from}`;
+  const indexed = new Map(findings.map((item) => [key(item), item]));
+  for (const original of entries) {
+    let from = original.from;
+    if (before !== after) {
+      const [start, end] = sentenceBounds(before, from);
+      const sentence = before.slice(start, end).trim();
+      if (!sentence) continue;
+      const previous = before.indexOf(sentence);
+      const next = after.indexOf(sentence);
+      if (
+        next < 0 ||
+        previous < start ||
+        previous > from ||
+        previous !== before.lastIndexOf(sentence) ||
+        next !== after.lastIndexOf(sentence)
+      )
+        continue;
+      from += next - previous;
+      const [left, right] = sentenceBounds(after, from);
+      if (after.slice(left, right).trim() !== sentence) continue;
+    }
+    const current = indexed.get(key({ ...original, from }));
+    if (current) matches.set(current, original);
+  }
+  return matches;
+}

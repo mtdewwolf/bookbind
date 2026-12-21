@@ -1,5 +1,5 @@
 import { currentCanon, type Diagnostic, established } from "@bookbind/core";
-import { diagnose } from "@bookbind/core/compiler";
+import { diagnose, matchExceptions } from "@bookbind/core/compiler";
 import type { Catalog, Scene, Snapshot, Thread } from "@bookbind/core/protocol";
 import {
   ArrowRight,
@@ -64,26 +64,15 @@ export function Write(props: WriterProps) {
   const scene = drafts.value(head);
   const [selection, setSelection] = useState<number | null>(null);
   const canon = useMemo(() => currentCanon(book.canon).filter(established), [book.canon]);
-  const exceptions = useMemo(
-    () =>
-      book.exceptions.filter(
-        (item) =>
-          item.baseId === head.id &&
-          !drafts.dirty &&
-          canon.some((c) => c.id === item.entityId && c.version === item.version),
-      ),
-    [book.exceptions, head.id, canon, drafts.dirty],
-  );
-  const findings = useMemo(
-    () =>
-      diagnose(scene.doc.text, canon).filter(
-        (d) =>
-          !exceptions.some(
-            (x) => x.entityId === d.entityId && x.version === d.version && x.from === d.from,
-          ),
-      ),
-    [scene.doc.text, canon, exceptions],
-  );
+  const { findings, exceptions } = useMemo(() => {
+    const all = diagnose(scene.doc.text, canon);
+    const active = book.exceptions.filter((entry) => entry.baseId === head.id);
+    const matched = matchExceptions(head.doc.text, scene.doc.text, active, all);
+    return {
+      findings: all.filter((d) => !matched.has(d)),
+      exceptions: Array.from(matched, ([issue, entry]) => ({ ...entry, issue })),
+    };
+  }, [scene.doc.text, canon, head.id, head.doc.text, book.exceptions]);
   const count = findings.length;
   const index = Math.min(selection ?? 0, Math.max(0, count - 1));
   const item = findings[index];
@@ -206,7 +195,10 @@ export function Write(props: WriterProps) {
             )}
             {exceptions.map((x) => (
               <div className="row-between exception" key={x.id}>
-                <p>Intentional · {x.reason}</p>
+                <p>
+                  <strong>Intentional</strong> · “{x.issue.evidence}”<br />
+                  {x.reason}
+                </p>
                 <Button
                   size="sm"
                   variant="outline"
@@ -319,7 +311,9 @@ function Issue({
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
-          <p className="hint">This exception applies only to this scene revision and canon version.</p>
+          <p className="hint">
+            Unrelated edits keep this exception. Changing the sentence or canon brings the check back.
+          </p>
           <div className="action-row">
             <Button type="button" size="sm" variant="ghost" onClick={() => setReason(null)}>
               Cancel

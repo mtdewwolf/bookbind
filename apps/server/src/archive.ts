@@ -68,6 +68,8 @@ function verify(input: Archive): void {
     // A parent always precedes its children, so the array is the creation order and cannot cycle.
     if (thread.parentId !== null && !threads.has(thread.parentId))
       throw new Rejected(`Archive thread ${index} does not follow its parent.`);
+    if (thread.forkAt !== undefined && (!thread.parentId || thread.forkAt > book.messages.length))
+      throw new Rejected("Invalid thread branch boundary.");
     threads.set(thread.id, thread);
   });
 
@@ -194,7 +196,10 @@ function verify(input: Archive): void {
   book.exceptions.forEach((exception, index) => {
     if (exceptions.has(exception.id)) throw new Rejected(`Archive exception ${index} repeats an id.`);
     const base = history.get(exception.baseId);
+    const origin = exception.origin ? history.get(exception.origin.baseId) : undefined;
     const bound =
+      (!exception.origin ||
+        (origin?.sceneId === exception.sceneId && exception.origin.from < origin.doc.text.length)) &&
       base?.sceneId === exception.sceneId &&
       canon.has(`${exception.entityId}/${exception.version}`) &&
       exception.from <= base.doc.text.length;

@@ -80,6 +80,7 @@ export const exception = z.strictObject({
   entityId: id,
   version: z.int().positive(),
   reason: z.string().trim().min(1).max(400),
+  origin: z.strictObject({ baseId: id, from: z.int().nonnegative() }).optional(),
   createdAt: timestamp,
 });
 export const voice = z.strictObject({ preferences: shortText, sample: shortText });

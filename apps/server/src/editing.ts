@@ -1,6 +1,6 @@
 import { randomUUID as uuid } from "node:crypto";
 import { type Canon, currentCanon, established, type Manuscript, wordCount } from "@bookbind/core";
-import { applyReplacement, diagnose } from "@bookbind/core/compiler";
+import { applyReplacement, diagnose, matchExceptions } from "@bookbind/core/compiler";
 import type { Book, Change, Command, Scene } from "@bookbind/core/protocol";
 import { type Library, Rejected, requireValue } from "./library";
 
@@ -131,6 +131,17 @@ export function editScene(db: Library, book: Book, cmd: SceneAction) {
       doc: content.doc,
       words: wordCount(content.doc.text),
     };
+    if (parent) {
+      const active = book.exceptions.filter((entry) => entry.baseId === parent.id);
+      if (active.length) {
+        const findings = diagnose(item.doc.text, currentCanon(book.canon));
+        for (const [issue, entry] of matchExceptions(parent.doc.text, item.doc.text, active, findings)) {
+          entry.origin ??= { baseId: entry.baseId, from: entry.from };
+          entry.baseId = item.id;
+          entry.from = issue.from;
+        }
+      }
+    }
     db.append(projectId, item);
     invalidate(book, (change) => change.sceneId === item.sceneId);
     return parent ? item.id : item.sceneId;
