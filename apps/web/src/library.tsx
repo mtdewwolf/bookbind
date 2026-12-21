@@ -208,7 +208,14 @@ export function Preferences({
   catalog: Catalog;
   book: Snapshot;
 }) {
-  const [voice, setVoice] = useState(book.voice);
+  const [base] = useState(() => ({
+    title: book.project.title,
+    format: book.project.format,
+    voice: book.voice,
+  }));
+  const [voice, setVoice] = useState(base.voice);
+  const [title, setTitle] = useState(base.title);
+  const [format, setFormat] = useState<Format>(base.format);
   const { busy, run } = useAction();
   return (
     <Modal title="Book settings" onClose={onClose} wide>
@@ -237,11 +244,38 @@ export function Preferences({
         onSubmit={(e) => {
           e.preventDefault();
           run(async () => {
-            await session.dispatch({ type: "project.voice", projectId: book.project.id, voice });
+            await session.dispatch({
+              type: "project.settings",
+              projectId: book.project.id,
+              title,
+              format,
+              voice,
+              base,
+            });
             onClose();
           });
         }}
       >
+        <div className="metadata">
+          <label className="field">
+            Working title
+            <input value={title} required maxLength={140} onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          <label className="field">
+            Book format
+            <select
+              aria-label="Book format"
+              value={format}
+              onChange={(e) => setFormat(e.target.value as Format)}
+            >
+              {formats.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         <h3>Author DNA</h3>
         <p className="hint">
           Optional guidance and an approved sample are included in discovery requests for this book.
@@ -267,7 +301,7 @@ export function Preferences({
           />
         </label>
         <div className="action-row">
-          <Button type="submit" disabled={busy}>
+          <Button type="submit" disabled={busy || !title.trim()}>
             Save preferences
           </Button>
         </div>

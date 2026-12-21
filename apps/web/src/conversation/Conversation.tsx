@@ -18,12 +18,14 @@ import {
   Scale,
   SlidersHorizontal,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Notes } from "../notes";
 import * as m from "./model.ts";
 import "./Conversation.css";
 
 export type ConversationProps = {
   book: Snapshot;
+  notes?: Notes;
   remote?: boolean;
   catalogStatus?: "loading" | "ready" | "error";
   thread: Thread | undefined;
@@ -38,6 +40,7 @@ export type ConversationProps = {
 };
 
 export function Conversation({
+  notes: providedNotes,
   remote = false,
   catalogStatus = "ready",
   book,
@@ -52,7 +55,8 @@ export function Conversation({
   onSettings,
 }: ConversationProps) {
   const [threadSelectId, ideaInputId, modelSelectId] = [useId(), useId(), useId()];
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [notes] = useState(() => providedNotes ?? new Notes(book.project.id, dispatch));
+  useSyncExternalStore(notes.subscribe, notes.snapshot, notes.snapshot);
   const [pendingModels, setPendingModels] = useState<Record<string, string>>({});
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
 
@@ -64,7 +68,7 @@ export function Conversation({
 
   const threadId = thread?.id;
   const projectId = book.project.id;
-  const draft = threadId ? (drafts[threadId] ?? "") : "";
+  const draft = thread ? notes.text(thread) : "";
   const isSubmitting = threadId ? busyKeys.has(`submit:${threadId}`) : false;
 
   const { activeModelId, selectedModel, isUnavailable } = useMemo(
@@ -122,13 +126,13 @@ export function Conversation({
   );
 
   const submitIdea = () => {
-    if (!thread || !selectedModel || !draft.trim()) return;
+    if (!canSend || !thread || !selectedModel || !draft.trim()) return;
     const { id } = thread;
     const text = draft;
     nearBottomRef.current = true;
     runBusy(`submit:${id}`, async () => {
+      if (!(await notes.flush())) return;
       await dispatch({ type: "idea.submit", projectId, threadId: id, modelId: selectedModel.id, text });
-      setDrafts((prev) => (prev[id] === text ? { ...prev, [id]: "" } : prev));
     });
   };
 
@@ -393,7 +397,7 @@ export function Conversation({
                 data-variant="ghost"
                 onClick={() => {
                   if (!thread) return;
-                  setDrafts((prev) => ({ ...prev, [thread.id]: sourceMessage.text }));
+                  notes.edit(thread, sourceMessage.text);
                   textareaRef.current?.focus();
                 }}
               >
@@ -499,6 +503,27 @@ export function Conversation({
         <label className="conversation-sr-only" htmlFor={ideaInputId}>
           Story idea
         </label>
+        {thread && notes.failed === thread.id ? (
+          <div className="note-status">
+            Your draft is still here.
+            <button
+              type="button"
+              className="conversation-link"
+              onClick={() =>
+                runBusy("recover", async () => {
+                  const id = await notes.recover(thread);
+                  if (id) onSelect(id);
+                })
+              }
+            >
+              Save in a new thread
+            </button>
+          </div>
+        ) : thread && draft ? (
+          <span className="note-status">
+            {notes.pending(thread.id) ? "Saving draft…" : "Draft saved · unsent"}
+          </span>
+        ) : null}
         <textarea
           ref={textareaRef}
           id={ideaInputId}
@@ -512,7 +537,7 @@ export function Conversation({
           }
           value={draft}
           disabled={!thread || isSubmitting}
-          onChange={(e) => threadId && setDrafts((prev) => ({ ...prev, [threadId]: e.target.value }))}
+          onChange={(e) => thread && notes.edit(thread, e.target.value)}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();

@@ -256,3 +256,53 @@ test("a deliberate contradiction survives an unrelated edit and snapshot, not a 
   const revised = await edit(head, changed.replace("green", "brown"));
   expect(read().exceptions[0]?.baseId).not.toBe(revised);
 });
+
+test("unsent ideas are private, version checked, archived and consumed only on explicit submission", async () => {
+  const payloads: string[] = [];
+  const { context, send, read, studio } = await setup({
+    ...engine,
+    generate: async (model, job, prompt, signal, progress) => {
+      payloads.push(prompt.data);
+      return engine.generate(model, job, prompt, signal, progress);
+    },
+  });
+  const { modelId, projectId, threadId } = context;
+  const text = "  Some scattered words…\nThe sound of a drawer.\n";
+  const initial = { type: "thread.note" as const, projectId, threadId, baseId: null, text };
+  const { id } = await send(initial);
+  expect(read().threads[0]?.note).toEqual({ id, text });
+  expect(read().runs).toHaveLength(0);
+  await expect(send({ ...initial, text: "accidental overwrite" })).rejects.toThrow(/draft/);
+  const copy = await send({ type: "project.import", archive: studio.library.export(projectId) });
+  expect(studio.library.snapshot(copy.id).threads[0]?.note?.text).toBe(text);
+  const { id: other } = await send({
+    type: "thread.create",
+    projectId,
+    title: "Another thread",
+    parentId: threadId,
+  });
+  await send({ type: "idea.submit", projectId, threadId: other, modelId, text: "Mira has gray eyes." });
+  await studio.idle();
+  expect(payloads[0]).not.toContain("drawer");
+  await send({ type: "idea.submit", ...context, text });
+  await studio.idle();
+  expect(read().threads[0]?.note).toBeUndefined();
+  expect(read().messages.some((message) => message.text === text)).toBe(true);
+});
+
+test("one atomic settings command cannot silently overwrite newer book or voice decisions", async () => {
+  const { context, send, read } = await setup();
+  const before = read();
+  const settings = {
+    type: "project.settings" as const,
+    projectId: context.projectId,
+    base: { title: before.project.title, format: before.project.format, voice: before.voice },
+    title: "A Better Title",
+    format: "Short story" as const,
+    voice: { sample: "Wind in a bottle.", preferences: "Short phrases." },
+  };
+  await send(settings);
+  await expect(send({ ...settings, title: "Stale" })).rejects.toThrow(/settings/);
+  expect(read().project).toMatchObject({ title: settings.title, format: settings.format });
+  expect(read().voice).toEqual(settings.voice);
+});

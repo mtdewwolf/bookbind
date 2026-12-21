@@ -61,6 +61,21 @@ const browserRun = async (home: string) => {
       .getByText(/eyes were amber/)
       .waitFor();
     assert.match(await button(page, "Open library").innerText(), /restored/i);
+    assert.equal(await label(page, "Story idea").inputValue(), "A spare note that stays put.");
+    await button(page, "Book settings").click();
+    await label(page, "Working title").fill("Closing Time");
+    await page.getByRole("textbox", { name: "Voice preferences" }).fill("Dry humor, short lines.");
+    await button(page, "Save preferences").click();
+    await dialog(page).waitFor({ state: "hidden" });
+    await page.reload();
+    await editor(page).waitFor();
+    assert.equal(await button(page, "Open library").innerText(), "Closing Time");
+    await button(page, "Book settings").click();
+    assert.equal(
+      await page.getByRole("textbox", { name: "Voice preferences" }).inputValue(),
+      "Dry humor, short lines.",
+    );
+    await page.keyboard.press("Escape");
     assert.deepEqual(errors, []);
     console.log("Chromium passed including reload, responsive layout, backup download and import");
   } catch (error) {
@@ -144,6 +159,8 @@ async function desktopRun(home: string) {
     await journey(start.page, model, mode);
     await checkDesktop(start.app, start.page);
     assert.deepEqual(start.errors, []);
+    // Close in the debounce window. Only the IPC flush can make this draft durable.
+    await label(start.page, "Story idea").fill("The tower only appears at ebb tide.");
   } catch (error) {
     await failure(start.page, mode);
     throw error;
@@ -153,6 +170,10 @@ async function desktopRun(home: string) {
   const reopened = await launch(home);
   try {
     await confirmRestored(reopened.page, model);
+    assert.equal(
+      await label(reopened.page, "Story idea").inputValue(),
+      "The tower only appears at ebb tide.",
+    );
     await shoot(reopened.page, `${mode}-restored`);
     assert.deepEqual(reopened.errors, []);
     console.log("Packaged Electron restart, security preferences and persisted state passed");

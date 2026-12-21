@@ -620,3 +620,7 @@
   outline-offset: 1px;
   border-radius: 0.125rem;
 }
+.note-status {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}

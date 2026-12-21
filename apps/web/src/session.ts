@@ -56,7 +56,7 @@ export class Session {
   };
   private serial = 0;
   private timer?: ReturnType<typeof setTimeout>;
-  private refreshId = 0;
+  private queue: Promise<void> = Promise.resolve();
   private catalogPending = false;
   snapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -121,13 +121,20 @@ export class Session {
         this.catalogPending = false;
       });
   }
-  private async refresh() {
-    const stamp = ++this.refreshId;
+  private refresh() {
+    // A mutation finishes only after its own snapshot has reached subscribers.
+    // A concurrent event must never let an acknowledged save expose older text.
+    const updated = this.queue.then(() => this.pull());
+    this.queue = updated.catch(() => {});
+    return updated;
+  }
+  private async pull() {
+    const selected = this.selected;
     const projects = await read({ method: "library" });
-    if (stamp !== this.refreshId) return;
+    if (selected !== this.selected) return;
     if (!projects.some((p) => p.id === this.selected)) this.selected = projects[0]?.id ?? "";
     const book = this.selected ? await read({ method: "snapshot", projectId: this.selected }) : null;
-    if (stamp !== this.refreshId) return;
+    if (book && book.project.id !== this.selected) return;
     const progress = { ...this.state.progress };
     for (const run of book?.runs ?? []) if (run.status !== "running") delete progress[run.id];
     this.set({ projects, book, progress, loading: false });

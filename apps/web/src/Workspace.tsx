@@ -17,7 +17,7 @@ import {
   Plus,
   Settings2,
 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { StoryBible } from "./bible/StoryBible";
 import { NewScene, NewThread } from "./Create";
@@ -25,6 +25,7 @@ import { Brand, IconButton, Modal, Theme } from "./common";
 import { Conversation } from "./conversation/Conversation";
 import { Drafts } from "./drafts";
 import { Books, Exports, NewBook, Preferences } from "./library";
+import { Notes } from "./notes";
 import { Review, ReviewList, RevisionHistory } from "./Review";
 import { session } from "./session";
 import { Button } from "./ui/button";
@@ -83,6 +84,11 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const [entry, setEntry] = useState<string>();
   const [drafts] = useState(() => new Drafts(projectId, session.dispatch));
   useSyncExternalStore(drafts.subscribe, drafts.snapshot);
+  const [notes] = useState(() => new Notes(projectId, session.dispatch));
+  const flush = useCallback(
+    async () => (await drafts.flush()) && (await notes.flush()) && !drafts.dirty && !notes.dirty,
+    [drafts, notes],
+  );
   const narrow = useNarrow(1030);
   const single = useNarrow(755);
   const [showNav, setNav] = useState(true);
@@ -98,7 +104,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const entries = currentCanon(book.canon);
   const close = () => setPopup(null);
   const guarded = async (action: () => void) => {
-    if (await drafts.flush()) action();
+    if (await flush()) action();
   };
   const open = (dialog: Popup) => guarded(() => setPopup(dialog));
   const navigate = (next: View, id?: string) =>
@@ -144,11 +150,11 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const toggleChat = () => (single ? setMobile(chatOpen ? "work" : "chat") : setAgent(!showAgent));
 
   useEffect(() => {
-    const unsubscribe = window.bookbind?.onClose(drafts.flush);
+    const unsubscribe = window.bookbind?.onClose(flush);
     const confirm = (e: BeforeUnloadEvent) => {
-      if (drafts.dirty) {
+      if (drafts.dirty || notes.dirty) {
         e.preventDefault();
-        drafts.flush();
+        flush();
       }
     };
     window.addEventListener("beforeunload", confirm);
@@ -156,14 +162,14 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
       unsubscribe?.();
       window.removeEventListener("beforeunload", confirm);
     };
-  }, [drafts]);
+  }, [drafts, notes, flush]);
   useEffect(() => {
     const keyboard = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || popup || !(e.metaKey || e.ctrlKey)) return;
       switch (e.key.toLowerCase()) {
         case "s":
           e.preventDefault();
-          drafts.flush();
+          flush();
           break;
         case "n":
           e.preventDefault();
@@ -374,6 +380,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
             className="chat-panel"
           >
             <Conversation
+              notes={notes}
               remote={Boolean(window.bookbind?.remoteHost)}
               catalogStatus={catalogStatus}
               book={book}

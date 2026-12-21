@@ -27,6 +27,7 @@ export const thread = z.strictObject({
   createdAt: timestamp,
   modelId: modelId.nullable(),
   forkAt: z.int().nonnegative().optional(),
+  note: z.strictObject({ id, text: z.string().max(32000) }).optional(),
   parentId: id.nullable(),
 });
 export const message = z.strictObject({
@@ -108,11 +109,25 @@ const scope = { projectId: id };
 const entity = { ...scope, entityId: id, version: z.int().positive() };
 const current = { ...scope, sceneId: id, baseId: id };
 const finding = { ...current, entityId: id, version: z.int().positive(), from: z.int().nonnegative() };
+const settings = z.strictObject({ title, format: z.enum(formats), voice });
 export const command = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("project.create"), title, format: z.enum(formats) }),
   z.strictObject({ type: z.literal("project.import"), archive }),
-  z.strictObject({ type: z.literal("project.voice"), ...scope, voice }),
-  z.strictObject({ type: z.literal("thread.create"), ...scope, title, parentId: id.optional() }),
+  z.strictObject({ type: z.literal("project.settings"), ...scope, ...settings.shape, base: settings }),
+  z.strictObject({
+    type: z.literal("thread.create"),
+    ...scope,
+    title,
+    parentId: id.optional(),
+    draft: z.string().max(32000).optional(),
+  }),
+  z.strictObject({
+    type: z.literal("thread.note"),
+    ...scope,
+    threadId: id,
+    baseId: id.nullable(),
+    text: z.string().max(32000),
+  }),
   z.strictObject({ type: z.literal("thread.model"), ...scope, threadId: id, modelId }),
   z.strictObject({
     type: z.literal("idea.submit"),

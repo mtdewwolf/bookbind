@@ -28,6 +28,7 @@ function begin(
   if (cmd.type === "idea.submit") {
     task = { skill: "discover", text: cmd.text };
     text = cmd.text;
+    if (thread.note?.text === text) delete thread.note;
   } else {
     const { scene, diagnostic } = inspect(db, book, cmd);
     if (
@@ -187,7 +188,16 @@ export class Studio {
       const book = db.get(projectId);
       let id: string;
       switch (cmd.type) {
-        case "project.voice":
+        case "project.settings":
+          if (
+            book.project.title !== cmd.base.title ||
+            book.project.format !== cmd.base.format ||
+            book.voice.sample !== cmd.base.voice.sample ||
+            book.voice.preferences !== cmd.base.voice.preferences
+          )
+            throw new Rejected("Book settings have changed. Reopen settings to compare your edits.");
+          book.project.title = cmd.title;
+          book.project.format = cmd.format;
           book.voice = cmd.voice;
           id = projectId;
           break;
@@ -201,7 +211,16 @@ export class Studio {
             modelId: parent?.modelId ?? null,
             parentId: parent?.id ?? null,
             ...(parent ? { forkAt: book.messages.length } : {}),
+            ...(cmd.draft ? { note: { id: uuid(), text: cmd.draft } } : {}),
           });
+          break;
+        }
+        case "thread.note": {
+          const thread = threadOf(book, cmd.threadId);
+          if ((thread.note?.id ?? null) !== cmd.baseId)
+            throw new Rejected("This draft changed elsewhere. Keep your words in a separate thread.");
+          id = uuid();
+          thread.note = { id, text: cmd.text };
           break;
         }
         case "thread.model": {

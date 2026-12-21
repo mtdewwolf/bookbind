@@ -491,3 +491,13 @@ kbd {
   padding: 6px 12px;
   overflow-wrap: anywhere;
 }
+.metadata {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+@media (max-width: 560px) {
+  .metadata {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
