@@ -1,0 +1,275 @@
+import { type Format, formats } from "@bookbind/core";
+import type { Catalog, Project, Snapshot } from "@bookbind/core/protocol";
+import {
+  ArrowRight,
+  BookOpen,
+  ChevronDown,
+  FileArchive,
+  FileText,
+  FolderOpen,
+  HardDrive,
+  Plus,
+  RotateCcw,
+} from "lucide-react";
+import { useRef, useState } from "react";
+import artwork from "./art/first-light.png";
+import { Brand, dateLabel, Modal, Theme, useAction } from "./common";
+import { session } from "./session";
+import { Button } from "./ui/button";
+
+export function NewBook({ onDone }: { onDone?: () => void }) {
+  const [format, setFormat] = useState<Format>("Novel");
+  const [title, setTitle] = useState("");
+  const { run, busy } = useAction();
+  return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (title.trim())
+          run(async () => {
+            await session.dispatch({ type: "project.create", title, format });
+            onDone?.();
+          });
+      }}
+    >
+      <label className="field">
+        Working title
+        <input
+          required
+          type="text"
+          autoComplete="off"
+          maxLength={140}
+          placeholder="Untitled book"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+      </label>
+      <label className="field">
+        Book format
+        <span className="select-wrap">
+          <BookOpen size={17} />
+          <select value={format} onChange={(e) => setFormat(e.target.value as Format)}>
+            {formats.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={16} />
+        </span>
+      </label>
+      <Button className="main-action" type="submit" disabled={busy || !title.trim()}>
+        Create book <ArrowRight size={17} />
+      </Button>
+    </form>
+  );
+}
+
+export function RestoreButton({ onDone }: { onDone?: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const { busy, run } = useAction();
+  return (
+    <>
+      <input
+        hidden
+        type="file"
+        ref={input}
+        aria-label="Project archive"
+        accept=".json,application/json"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file)
+            run(async () => {
+              await session.restore(file);
+              onDone?.();
+            });
+        }}
+      />
+      <Button variant="ghost" className="restore" disabled={busy} onClick={() => input.current?.click()}>
+        <FolderOpen />
+        Restore from backup
+      </Button>
+    </>
+  );
+}
+export function Welcome() {
+  return (
+    <main className="welcome">
+      <header>
+        <Brand />
+        <Theme />
+      </header>
+      <div className="welcome-inner">
+        <img className="welcome-art" src={artwork} alt="" draggable="false" />
+        <div className="welcome-form">
+          <h1>Start a new book</h1>
+          <p>Bring a rough idea, a first draft, or just a title.</p>
+          <NewBook />
+          <div className="restore-line">
+            <RestoreButton />
+          </div>
+        </div>
+      </div>
+      <footer>
+        <HardDrive size={15} />
+        Your library is saved on the connected computer.
+      </footer>
+    </main>
+  );
+}
+export function Books({
+  projects,
+  current,
+  onClose,
+  onCreate,
+}: {
+  projects: Project[];
+  current: string;
+  onClose: () => void;
+  onCreate: () => void;
+}) {
+  return (
+    <Modal title="Your library" onClose={onClose}>
+      <div className="scroll-list">
+        {projects.map((item) => (
+          <button
+            type="button"
+            key={item.id}
+            className="book-row"
+            aria-current={item.id === current}
+            onClick={() => session.open(item.id).then(onClose).catch(session.report)}
+          >
+            <BookOpen size={19} />
+            <span>
+              <strong>{item.title}</strong>
+              <small>
+                {item.format} · {dateLabel(item.updatedAt)}
+              </small>
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="action-row">
+        <RestoreButton onDone={onClose} />
+        <Button onClick={onCreate}>
+          <Plus />
+          New book
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+export function Exports({ onClose }: { onClose: () => void }) {
+  const { run, busy } = useAction();
+  const save = (format: "archive" | "markdown") =>
+    run(async () => {
+      if (await session.save(format)) onClose();
+    });
+  return (
+    <Modal
+      title="Export & backup"
+      onClose={onClose}
+      description="A backup restores as a separate book. Your current book stays intact."
+    >
+      <div className="export-choices">
+        <button type="button" className="book-row" disabled={busy} onClick={() => save("archive")}>
+          <FileArchive />
+          <span>
+            <strong>Back up this book</strong>
+            <small>All scenes, versions, canon and conversations · JSON</small>
+          </span>
+        </button>
+        <button type="button" className="book-row" disabled={busy} onClick={() => save("markdown")}>
+          <FileText />
+          <span>
+            <strong>Export manuscript</strong>
+            <small>Current text of every scene, including alternatives · Markdown</small>
+          </span>
+        </button>
+      </div>
+      <RestoreButton onDone={onClose} />
+    </Modal>
+  );
+}
+export function Preferences({
+  onClose,
+  catalog,
+  book,
+}: {
+  onClose: () => void;
+  catalog: Catalog;
+  book: Snapshot;
+}) {
+  const [voice, setVoice] = useState(book.voice);
+  const { busy, run } = useAction();
+  return (
+    <Modal title="Book settings" onClose={onClose} wide>
+      <section className="stack tight">
+        <div className="row-between">
+          <h3>Creative providers</h3>
+          <Button variant="ghost" size="sm" onClick={() => session.models()}>
+            <RotateCcw />
+            Refresh
+          </Button>
+        </div>
+        {catalog.providers.map((info) => (
+          <div className="provider-line" key={info.provider}>
+            <strong>
+              {
+                { codex: "Codex", gemini: "Gemini", opencode: "OpenCode", local: "Offline" }[
+                  info.provider
+                ]
+              }
+            </strong>
+            <span>{info.detail}</span>
+          </div>
+        ))}
+        <p className="hint">
+          Models can propose changes only. External providers receive the context shown for each task.
+        </p>
+      </section>
+      <form
+        className="stack tight settings-voice"
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(async () => {
+            await session.dispatch({ type: "project.voice", projectId: book.project.id, voice });
+            onClose();
+          });
+        }}
+      >
+        <h3>Author DNA</h3>
+        <p className="hint">
+          Optional guidance and an approved sample are included in discovery requests for this book.
+        </p>
+        <label className="field">
+          Voice preferences
+          <textarea
+            rows={2}
+            maxLength={4000}
+            value={voice.preferences}
+            placeholder="What makes a sentence feel like yours?"
+            onChange={(e) => setVoice({ ...voice, preferences: e.target.value })}
+          />
+        </label>
+        <label className="field">
+          Approved writing sample
+          <textarea
+            rows={3}
+            maxLength={4000}
+            value={voice.sample}
+            placeholder="Paste a short passage you wrote."
+            onChange={(e) => setVoice({ ...voice, sample: e.target.value })}
+          />
+        </label>
+        <div className="action-row">
+          <Button type="submit" disabled={busy}>
+            Save preferences
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

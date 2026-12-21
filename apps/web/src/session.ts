@@ -1,0 +1,179 @@
+import { Connection, call } from "@bookbind/core/client";
+import {
+  archive,
+  type Bridge,
+  type Catalog,
+  type Command,
+  type Notice,
+  type Project,
+  type Query,
+  type Receipt,
+  type Snapshot,
+} from "@bookbind/core/protocol";
+import { manuscriptFile } from "@bookbind/core/publishing";
+
+interface DesktopBridge extends Bridge {
+  onClose: (handle: () => Promise<boolean>) => () => void;
+  save: (projectId: string, format: "archive" | "markdown") => Promise<boolean>;
+}
+declare global {
+  interface Window {
+    bookbind?: DesktopBridge;
+  }
+}
+
+export const bridge =
+  window.bookbind ?? new Connection(() => new WebSocket(`ws://${location.host}/rpc`));
+export function read<Q extends Query>(query: Q) {
+  return call(bridge, query);
+}
+
+export type Dispatch = (cmd: Command) => Promise<Receipt>;
+type State = {
+  loading: boolean;
+  online: boolean;
+  projects: Project[];
+  book: Snapshot | null;
+  catalog: Catalog;
+  progress: Record<string, string>;
+  error: string | null;
+};
+export class Session {
+  private selected = localStorage.getItem("bookbind.book") ?? "";
+  private listeners = new Set<() => void>();
+  private state: State = {
+    loading: true,
+    online: true,
+    projects: [],
+    book: null,
+    catalog: { models: [], providers: [] },
+    progress: {},
+    error: null,
+  };
+  private serial = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private refreshId = 0;
+  private catalogPending = false;
+  snapshot = () => this.state;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+  private set(patch: Partial<State>) {
+    this.state = { ...this.state, ...patch };
+    for (const handler of this.listeners) handler();
+  }
+  report = (error: unknown) =>
+    this.set({
+      error:
+        error === null
+          ? null
+          : error instanceof Error
+            ? error.message
+            : "Bookbind could not finish that operation.",
+    });
+  private onUpdate = (n: Notice) => {
+    if (n.type === "connection") {
+      this.set({ online: n.online });
+      if (n.online) this.load();
+    } else if (n.type === "progress") {
+      if (n.projectId === this.selected)
+        this.set({ progress: { ...this.state.progress, [n.runId]: n.stage } });
+    } else {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.refresh().catch(this.report), 50);
+    }
+  };
+  start() {
+    bridge.listen(this.onUpdate);
+    if (window.bookbind) this.load();
+  }
+  load() {
+    const current = ++this.serial;
+    this.refresh()
+      .then(() => {
+        if (current === this.serial) this.set({ online: true, loading: false, error: null });
+      })
+      .catch((error) => {
+        if (current !== this.serial) return;
+        this.set({ online: false, loading: false });
+        this.report(error);
+        setTimeout(() => {
+          if (current === this.serial && !this.state.online) this.load();
+        }, 1800);
+      });
+    this.models();
+  }
+  models() {
+    if (this.catalogPending) return;
+    this.catalogPending = true;
+    read({ method: "catalog" })
+      .then((catalog) => this.set({ catalog }))
+      .catch(() => {})
+      .finally(() => {
+        this.catalogPending = false;
+      });
+  }
+  private async refresh() {
+    const stamp = ++this.refreshId;
+    const projects = await read({ method: "library" });
+    if (stamp !== this.refreshId) return;
+    if (!projects.some((p) => p.id === this.selected)) this.selected = projects[0]?.id ?? "";
+    const book = this.selected ? await read({ method: "snapshot", projectId: this.selected }) : null;
+    if (stamp !== this.refreshId) return;
+    const progress = { ...this.state.progress };
+    for (const run of book?.runs ?? []) if (run.status !== "running") delete progress[run.id];
+    this.set({ projects, book, progress, loading: false });
+  }
+  open = async (id: string) => {
+    this.selected = id;
+    await this.refresh();
+    localStorage.setItem("bookbind.book", id);
+  };
+  dispatch: Dispatch = async (command) => {
+    this.report(null);
+    try {
+      const result = await read({ method: "dispatch", command });
+      clearTimeout(this.timer);
+      if (command.type === "project.create" || command.type === "project.import")
+        await this.open(result.id);
+      else await this.refresh();
+      return result;
+    } catch (error) {
+      this.report(error);
+      throw error;
+    }
+  };
+  async restore(file: File) {
+    if (file.size > 16 * 1024 * 1024) throw new Error("This archive exceeds 16 MB.");
+    let value: unknown;
+    try {
+      value = JSON.parse(await file.text());
+    } catch {
+      throw new Error("This file is not a Bookbind archive.");
+    }
+    const input = archive.safeParse(value);
+    if (!input.success) throw new Error("Invalid or unsupported Bookbind archive.");
+    return this.dispatch({ type: "project.import", archive: input.data });
+  }
+  async save(format: "archive" | "markdown") {
+    if (!this.state.book) return false;
+    if (window.bookbind) return window.bookbind.save(this.selected, format);
+    const content =
+      format === "archive"
+        ? JSON.stringify(await read({ method: "export", projectId: this.selected }), null, 2)
+        : manuscriptFile(this.state.book);
+    const url = URL.createObjectURL(
+      new Blob([content], { type: format === "archive" ? "application/json" : "text/markdown" }),
+    );
+    const link = document.createElement("a");
+    link.download = `${this.state.book.project.title.replace(/[^\p{L}\p{N}_-]/gu, "_")}.${format === "archive" ? "bookbind.json" : "md"}`;
+    link.href = url;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    return true;
+  }
+}
+export const session = new Session();
