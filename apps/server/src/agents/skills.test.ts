@@ -17,7 +17,15 @@ function makeBook(overrides: Partial<Book> = {}): Book {
     },
     threads: [],
     messages: [],
-    runs: [],
+    runs: (overrides.messages ?? []).map((message) =>
+      makeRun({
+        id: message.runId,
+        threadId: message.threadId,
+        inputId: message.id,
+        status: "completed",
+        finishedAt: message.createdAt,
+      }),
+    ),
     canon: [],
     changes: [],
     exceptions: [],
@@ -385,7 +393,7 @@ describe("discover skill instructions", () => {
       // Deprecated entity (v1 approved, v2 deprecated) -> must NOT appear in establishedCanon
       makeCanon({ id: deprecatedId, version: 1, status: "approved", name: "RETIRED_TOWER" }),
       makeCanon({ id: deprecatedId, version: 2, status: "deprecated", name: "RETIRED_TOWER" }),
-      // Disputed entity -> surfaces in openQuestions, not establishedCanon
+      // A disputed entity stays local
       makeCanon({
         status: "disputed",
         name: "July Freeze",
@@ -451,8 +459,8 @@ describe("discover skill instructions", () => {
     expect(prompt.data).not.toContain("UNAPPROVED_PROPOSAL");
     expect(prompt.data).not.toContain("RETIRED_TOWER");
 
-    // Open questions include disputed canon and recent thread questions, never unrelated threads
-    expect(parsed.openQuestions.some((q) => q.includes("July Freeze"))).toBe(true);
+    // Open questions come from the disclosed history only
+    expect(prompt.data).not.toContain("July Freeze");
     expect(parsed.openQuestions.some((q) => q.includes("What debt binds Bram to Mara?"))).toBe(true);
     expect(parsed.openQuestions.some((q) => q.includes("UNRELATED_THREAD_SECRET"))).toBe(false);
   });
@@ -729,4 +737,38 @@ describe("fail-closed validation", () => {
       }),
     ).toThrow();
   });
+});
+
+test("a provider only sees completed discovery turns with the same model", () => {
+  const run = makeRun();
+  const jobs = [
+    makeRun({ status: "completed" }),
+    makeRun({ status: "cancelled" }),
+    makeRun({ status: "interrupted" }),
+    makeRun({ status: "failed" }),
+    makeRun({ status: "completed", modelId: "local:rules" }),
+    makeRun({ status: "completed", modelId: "opencode:other/creative" }),
+    makeRun({ status: "completed", skill: "continuity-check" }),
+  ].map((item) => ({ ...item, threadId: run.threadId, finishedAt: 110 }));
+  const book = makeBook({
+    runs: [...jobs, run],
+    threads: [{ id: run.threadId, title: "Talk", parentId: null, createdAt: 1, modelId: run.modelId }],
+    messages: jobs.map((job, i) => ({
+      id: job.inputId,
+      runId: job.id,
+      threadId: run.threadId,
+      role: "author",
+      text: i === 0 ? "Which ferry?" : `Sensitive note ${i}?`,
+      createdAt: i + 2,
+    })),
+    canon: [makeCanon({ status: "disputed", description: "Sensitive canon?" })],
+  });
+  const prompt = instructions({
+    book,
+    run,
+    task: { skill: "discover", text: "Let's revisit the crossing" },
+  });
+  expect(prompt.data).not.toContain("Sensitive");
+  expect(JSON.parse(prompt.data).priorThread).toEqual([{ role: "author", text: "Which ferry?" }]);
+  expect(book.messages).toHaveLength(7);
 });

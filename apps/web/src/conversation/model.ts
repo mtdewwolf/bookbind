@@ -133,7 +133,7 @@ export function describeContextNotice(
   }
   return {
     tone: "external",
-    text: `External AI (${providerLabel(selectedModel.provider)}): shares this note, recent thread, voice, and approved canon.`,
+    text: `${providerLabel(selectedModel.provider)} receives your note, book title and format, recent turns with this model, voice sample and guidance, and approved canon.`,
     showSettings: false,
   };
 }

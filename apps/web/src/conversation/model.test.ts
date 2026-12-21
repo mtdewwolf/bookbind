@@ -619,6 +619,6 @@ describe("Conversation component markup", () => {
     expect(html).toContain("Provider timed out.");
     expect(html).toContain("Retry");
     expect(html).toContain("Edit note");
-    expect(html).toContain("External AI (Codex)");
+    expect(html).toContain("Codex receives your note");
   });
 });

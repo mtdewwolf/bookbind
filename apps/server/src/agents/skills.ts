@@ -285,10 +285,7 @@ function extractQuestions(text: string): string[] {
   return questions;
 }
 
-function selectOpenQuestions(
-  lineage: readonly Message[],
-  latestCanon: readonly Canon[],
-): DiscoverInput["openQuestions"] {
+function selectOpenQuestions(lineage: DiscoverInput["priorThread"]): DiscoverInput["openQuestions"] {
   const seen = new Set<string>();
   const questions: string[] = [];
 
@@ -301,11 +298,6 @@ function selectOpenQuestions(
     seen.add(key);
     questions.push(text);
   };
-
-  for (const entry of latestCanon) {
-    if (entry.status !== "disputed") continue;
-    pushUnique(`Disputed ${entry.kind} (${entry.name}): ${entry.description}`);
-  }
 
   for (let i = lineage.length - 1; i >= 0 && questions.length < MAX_OPEN_QUESTIONS; i--) {
     const msg = lineage[i];
@@ -418,9 +410,18 @@ export const discoverSkill: SkillDefinition<"discover", typeof discoverInput, ty
     system: DISCOVER_SYSTEM,
     buildData(job: JobFor<"discover">): DiscoverInput {
       const task = discoverTaskInput.parse(job.task);
+      // Selecting a new model never silently transfers earlier notes to it.
+      const permitted = new Set(
+        job.book.runs
+          .filter(
+            (run) =>
+              run.status === "completed" && run.skill === "discover" && run.modelId === job.run.modelId,
+          )
+          .map((run) => run.id),
+      );
       const lineage = selectThreadLineage(
         job.book.threads,
-        job.book.messages,
+        job.book.messages.filter((message) => permitted.has(message.runId)),
         job.run.threadId,
         job.run.inputId,
         job.run.id,
@@ -438,7 +439,7 @@ export const discoverSkill: SkillDefinition<"discover", typeof discoverInput, ty
           approvedSample: job.book.voice.sample,
         },
         priorThread,
-        openQuestions: selectOpenQuestions(lineage, latestCanon),
+        openQuestions: selectOpenQuestions(priorThread),
         establishedCanon: selectEstablishedCanon(latestCanon, task.text, priorThread),
         currentNote: task.text,
       });
