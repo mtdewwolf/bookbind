@@ -1,0 +1,35 @@
+# Bookbind Domain Model
+
+All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `packages/core/src/`. Unknown keys are rejected fail-closed at every IPC, WebSocket, archive, and provider boundary.
+
+## Core entities (`packages/core/src/index.ts`, `protocol.ts`)
+
+- **Project (`project`):** Immutable UUID, working title (1–140 chars), book `format` (15 supported formats), `createdAt`, `updatedAt`, plus `voice` (`preferences`, `sample`).
+- **Thread (`thread`), Message (`message`), Run (`run`):**
+  - Persistent creative conversation threads supporting parent/child branching (`parentId`, `forkAt` message index) and crash-recoverable unsent drafts (`note: { id, text }`).
+  - Explicit `modelId` (`null` until chosen by the author).
+  - Runs track `skill` (`discover` | `continuity-check`), `modelId`, `status` (`running` | `cancelled` | `failed` | `interrupted` | `completed`), `inputId`, timestamps, and sanitized error messages.
+- **Canon (`canon`):**
+  - 17 entity kinds (`character`, `location`, `relationship`, `organization`, `object`, `species`, `technology`, `magic`, `language`, `event`, `knowledge`, `state`, `plot`, `rule`, `theme`, `decision`, `conflict`).
+  - Versioned append-only records (`id`, contiguous `version >= 1`, `origin: "author" | "agent"`, `sourceId` provenance, `quote`, structured `facts`).
+  - Status lifecycle: `idea`, `proposed`, `approved`, `locked`, `disputed`, `deprecated`.
+  - Only `approved` and `locked` canon are considered established (`established(entry)`) for narrative validation and agent context. Locked entries cannot be edited until explicitly unlocked.
+- **Manuscript & Scene Revisions (`manuscript`, `scene`, `revision`):**
+  - Canonical `Manuscript`: plain UTF-16 `text` (no `\r` or `\0`, max 200k chars) paired with sorted, non-overlapping `bold` / `italic` ranges (`marks`).
+  - Immutable append-only `Scene` revisions with `parentId`, optional `sourceId` (for restores/forks), `reason` (`created`, `edited`, `correction`, `restored`, `forked`, `snapshot`), optional `changeId`, and `words`.
+- **Diagnostics, Changes, and Exceptions (`diagnostic`, `change`, `exception`):**
+  - Deterministic `Diagnostic` emitted by `packages/core/src/compiler.ts`: bound to `entityId`, canon `version`, fact `key` (`eyes` | `hair` | `age`), exact UTF-16 `[from, to)` span, `actual`, `expected`, `evidence`, `message`, `resolution`, `severity`, and `confidence`.
+  - `Change` proposal: bound to `sceneId`, exact `baseId` revision, completed `runId`, `diagnostic`, `replacement`, `rationale`, and lifecycle `pending` | `accepted` | `rejected` | `outdated`. Stale base revisions or newly added exceptions invalidate pending changes.
+  - Intentional `Exception`: binds a diagnostic (`sceneId`, `baseId`, `from`, `entityId`, `version`, author `reason`, and `origin`) so deliberate choices (e.g., disguise, unreliable narration) follow their unambiguous sentence across unrelated edits and snapshots, and re-trigger validation if the statement changes or becomes ambiguous.
+
+## Portable archive (`bookbind/1`)
+
+`archive` (`{ schema: "bookbind/1", book, revisions }`) exports a complete book and all scene revisions. `apps/server/src/archive.ts` verifies linear-time structural integrity (unique IDs, valid parent/fork order, contiguous canon versions, exact base-text and mark remapping for every accepted correction revision) and restores the archive as an independent copy with fresh IDs and `running` runs marked `interrupted`.
+
+## Illustrated spread contract (`bookbind.spread/1`)
+
+`packages/core/src/layout.ts` establishes the foundational portable schema and deterministic preflight validator (`preflightSpread`) for illustrated picture books, comics (LTR/RTL), and reference sheets:
+
+- Physical print geometry (`trim`, `bleed`, `gutter`, `safeMargin`, single/double spreads).
+- Content-addressed raster assets (`sha256:...`, rejecting raw paths, SVG, and executable URIs) with provenance and rights tracking.
+- Panels, ordered layers, lettering items with named `typography.styles`, explicit `readingOrder`, linked `sceneId`/`revisionId` and `canon` versions, and per-panel `characterStates` continuity.

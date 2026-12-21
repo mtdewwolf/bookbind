@@ -1,0 +1,25 @@
+# Bookbind Security Model
+
+## Trust boundaries
+
+1. **Renderer ↔ Electron Main (`apps/desktop/src/main.ts`, `policy.ts`, `preload.ts`)**
+   - `app.enableSandbox()`, `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`, `webviewTag: false`, `allowRunningInsecureContent: false`.
+   - Static frontend assets are served strictly from `bookbind://studio/` via a strict allowlist (`assetFile`) with `Content-Security-Policy` (`default-src 'none'`, `connect-src 'none'`, `object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+   - Navigation (`will-navigate`, `will-frame-navigate`, `will-attach-webview`), window open, browser downloads, and all Chromium permission prompts are denied.
+   - Preload exposes only five minimal methods on `window.bookbind` (`request`, `listen`, `save`, `onClose`, `remoteHost`). Main verifies `event.sender === contents`, `event.senderFrame === contents.mainFrame`, `isStudio(url)`, and Zod schemas on every IPC call.
+   - Window close uses a single-use nonce (`CloseRequest`) so the renderer flushes unsaved edits/notes before exit, with an 8-second timeout fallback dialog.
+
+2. **Desktop / Browser ↔ Bun Server (`apps/server/src/http.ts`, `apps/desktop/src/backend.ts`)**
+   - Local desktop sidecar binds only to `127.0.0.1` on an ephemeral port and receives a 256-bit per-launch bearer token over stdin (never CLI args or renderer state).
+   - Browser mode (`serveStudio({ browser: true })`) uses a single-use `/join/<ticket>` link redirecting via `303` with `Referrer-Policy: no-referrer` to a fragment-carried key, then authenticates WebSocket upgrades with origin-bound one-time HMAC-SHA256 challenges (`/challenge` + `Sec-WebSocket-Protocol`) rather than loopback cookies.
+   - Remote mode requires `BOOKBIND_REMOTE=wss://<host>/rpc` (rejects `ws://`, credentials in URL, queries, fragments, and non-`/rpc` paths) and `BOOKBIND_TOKEN_FILE` pointing to a regular file with private permissions (`mode & 0o077 === 0` on POSIX). WebSocket client disables redirects (`followRedirects: false`), enforces `MAX_FRAME` (16 MiB), and preserves standard TLS verification.
+
+3. **Server ↔ Provider Subprocesses & APIs (`apps/server/src/agents/`)**
+   - Credentials stay in server environment / provider CLI auth stores, never in Git, SQLite, archives, or renderer state.
+   - Subprocesses run in isolated temporary directories (`inTemporaryDirectory`), with bounded stdout limits, timeouts, and process-group teardown on cancellation (`subprocess.ts`) so late or stuck workers exit cleanly.
+   - Provider outputs are parsed strictly against skill output schemas (`discovery`, `correction`) before entering state.
+
+4. **Archives, Exports & Offline CLI (`apps/server/src/archive.ts`, `scripts/library.ts`, `packages/core/src/publishing.ts`)**
+   - Archive restore validates every ID, foreign reference, revision chain, canon version sequence, and accepted correction prose/mark transformation in linear time without executing archived content or echoing manuscript text in errors.
+   - Offline CLI writes backups atomically (`temp` + `fsync` + `link`, mode `0600`), refuses symlinks and existing destinations, caps restore input at 256 MiB, and redacts paths and content from error messages.
+   - Markdown export escapes headings, links, and formatting markers safely (`packages/core/src/publishing.ts`).
