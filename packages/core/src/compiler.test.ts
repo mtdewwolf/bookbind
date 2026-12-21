@@ -1,0 +1,328 @@
+import { expect, test } from "bun:test";
+import { applyReplacement, diagnose } from "./compiler";
+import type { Canon, Diagnostic, Manuscript } from "./index";
+
+function canon(name: string, status: Canon["status"], facts: Canon["facts"]): Canon {
+  return {
+    id: crypto.randomUUID(),
+    version: 1,
+    status,
+    sourceId: null,
+    createdAt: 0,
+    origin: "author",
+    kind: "character",
+    name,
+    description: "A character.",
+    facts,
+    quote: name,
+  };
+}
+
+const mira = (facts: Canon["facts"], status: Canon["status"] = "approved") =>
+  canon("Mira", status, facts);
+
+function diagnosticsFor(text: string, entities: Canon[]): Diagnostic[] {
+  return diagnose(text, entities);
+}
+
+// ---------------------------------------------------------------------------
+// Required example shapes
+// ---------------------------------------------------------------------------
+
+test("detects 'Mira's eyes were green.' against blue canon", () => {
+  const ds = diagnosticsFor("Mira’s eyes were green.", [mira([{ key: "eyes", value: "blue" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.key).toBe("eyes");
+  expect(d.actual).toBe("green");
+  expect(d.expected).toBe("blue");
+  expect("Mira’s eyes were green.".slice(d.from, d.to)).toBe("green");
+});
+
+test("detects 'Mira had blue eyes.' against green canon", () => {
+  const ds = diagnosticsFor("Mira had blue eyes.", [mira([{ key: "eyes", value: "green" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.actual).toBe("blue");
+  expect(d.expected).toBe("green");
+  expect("Mira had blue eyes.".slice(d.from, d.to)).toBe("blue");
+});
+
+test("detects 'Mira shook her red hair.' against brown canon", () => {
+  const ds = diagnosticsFor("Mira shook her red hair.", [mira([{ key: "hair", value: "brown" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.actual).toBe("red");
+  expect(d.expected).toBe("brown");
+  expect("Mira shook her red hair.".slice(d.from, d.to)).toBe("red");
+});
+
+test("detects 'Mira was 17 years old.' against 16 canon", () => {
+  const ds = diagnosticsFor("Mira was 17 years old.", [mira([{ key: "age", value: "16" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.actual).toBe("17");
+  expect(d.expected).toBe("16");
+  expect("Mira was 17 years old.".slice(d.from, d.to)).toBe("17");
+});
+
+// ---------------------------------------------------------------------------
+// Straight quotes
+// ---------------------------------------------------------------------------
+
+test("handles straight apostrophes identically to curly ones", () => {
+  const curly = diagnosticsFor("Mira’s eyes were green.", [mira([{ key: "eyes", value: "blue" }])]);
+  const straight = diagnosticsFor("Mira's eyes were green.", [mira([{ key: "eyes", value: "blue" }])]);
+  expect(straight).toHaveLength(1);
+  expect((straight[0] as Diagnostic).actual).toBe("green");
+  expect((straight[0] as Diagnostic).from).toBe((curly[0] as Diagnostic).from);
+  expect((straight[0] as Diagnostic).to).toBe((curly[0] as Diagnostic).to);
+});
+
+// ---------------------------------------------------------------------------
+// Intentionally correct cases produce no diagnostics
+// ---------------------------------------------------------------------------
+
+test("matching eyes produce no diagnostic", () => {
+  expect(diagnosticsFor("Mira had blue eyes.", [mira([{ key: "eyes", value: "blue" }])])).toEqual([]);
+  expect(diagnosticsFor("Mira’s eyes were green.", [mira([{ key: "eyes", value: "green" }])])).toEqual(
+    [],
+  );
+});
+
+test("matching hair produces no diagnostic", () => {
+  expect(diagnosticsFor("Mira shook her red hair.", [mira([{ key: "hair", value: "red" }])])).toEqual(
+    [],
+  );
+});
+
+test("matching age produces no diagnostic", () => {
+  expect(diagnosticsFor("Mira was 17 years old.", [mira([{ key: "age", value: "17" }])])).toEqual([]);
+});
+
+test("shades of the same hue are not contradictions", () => {
+  expect(diagnosticsFor("Mira had dark brown eyes.", [mira([{ key: "eyes", value: "brown" }])])).toEqual(
+    [],
+  );
+  expect(diagnosticsFor("Mira had emerald eyes.", [mira([{ key: "eyes", value: "green" }])])).toEqual(
+    [],
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Only APPROVED/LOCKED facts are considered
+// ---------------------------------------------------------------------------
+
+test("ignores non-approved and non-locked canon", () => {
+  for (const status of ["idea", "proposed", "disputed", "deprecated"] as const) {
+    expect(
+      diagnosticsFor("Mira had blue eyes.", [mira([{ key: "eyes", value: "green" }], status)]),
+    ).toEqual([]);
+  }
+});
+
+test("ignores fact keys other than eyes/hair/age", () => {
+  expect(diagnosticsFor("Mira had blue eyes.", [mira([{ key: "detail", value: "green" }])])).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Conservative behaviour
+// ---------------------------------------------------------------------------
+
+test("does not match a name that is a substring of a longer word", () => {
+  expect(diagnosticsFor("Miranda had blue eyes.", [mira([{ key: "eyes", value: "green" }])])).toEqual(
+    [],
+  );
+  expect(diagnosticsFor("Samira had blue eyes.", [mira([{ key: "eyes", value: "green" }])])).toEqual([]);
+  expect(diagnosticsFor("A mira had blue eyes.", [mira([{ key: "eyes", value: "green" }])])).toEqual([]);
+});
+
+test("requires the full multiword name", () => {
+  const smith = canon("John Smith", "approved", [{ key: "eyes", value: "green" }]);
+  expect(diagnosticsFor("John Smith had blue eyes.", [smith])).toHaveLength(1);
+  expect(diagnosticsFor("John had blue eyes.", [smith])).toEqual([]);
+  expect(diagnosticsFor("Smith had blue eyes.", [smith])).toEqual([]);
+});
+
+test("handles names containing regex metacharacters", () => {
+  const robot = canon("C-3PO", "approved", [{ key: "eyes", value: "green" }]);
+  expect(diagnosticsFor("C-3PO had blue eyes.", [robot])).toHaveLength(1);
+  const cpp = canon("C++", "approved", [{ key: "eyes", value: "green" }]);
+  expect(diagnosticsFor("C++ had blue eyes.", [cpp])).toHaveLength(1);
+});
+
+test("skips negated assertions", () => {
+  expect(
+    diagnosticsFor("Mira’s eyes were not green.", [mira([{ key: "eyes", value: "green" }])]),
+  ).toEqual([]);
+  expect(
+    diagnosticsFor("Mira didn’t shake her red hair.", [mira([{ key: "hair", value: "brown" }])]),
+  ).toEqual([]);
+});
+
+test("skips assertions inside quoted dialogue", () => {
+  expect(
+    diagnosticsFor('Ana said, "Mira has blue eyes."', [mira([{ key: "eyes", value: "green" }])]),
+  ).toEqual([]);
+});
+
+test("skips reported speech attributed to another speaker", () => {
+  expect(
+    diagnosticsFor("Ana said Mira had blue eyes.", [mira([{ key: "eyes", value: "green" }])]),
+  ).toEqual([]);
+  expect(
+    diagnosticsFor("Mira had blue eyes, Ana said.", [mira([{ key: "eyes", value: "green" }])]),
+  ).toEqual([]);
+});
+
+test("skips colour words that are not actually colours", () => {
+  expect(diagnosticsFor("Mira had sparkling eyes.", [mira([{ key: "eyes", value: "blue" }])])).toEqual(
+    [],
+  );
+  expect(
+    diagnosticsFor("Mira had beautiful blue eyes.", [mira([{ key: "eyes", value: "green" }])]),
+  ).toEqual([]);
+});
+
+test("skips non-numeric or unknown canon values rather than guessing", () => {
+  expect(diagnosticsFor("Mira was 17 years old.", [mira([{ key: "age", value: "seventeen" }])])).toEqual(
+    [],
+  );
+  expect(diagnosticsFor("Mira had blue eyes.", [mira([{ key: "eyes", value: "sea-green" }])])).toEqual(
+    [],
+  );
+});
+
+test("returns diagnostics in reading order", () => {
+  const text = "Mira had blue eyes. Later, Mira shook her red hair.";
+  const ds = diagnosticsFor(text, [
+    mira([
+      { key: "eyes", value: "green" },
+      { key: "hair", value: "brown" },
+    ]),
+  ]);
+  expect(ds).toHaveLength(2);
+  const first = ds[0] as Diagnostic;
+  const second = ds[1] as Diagnostic;
+  expect(first.from).toBeLessThan(second.from);
+  expect(ds.map((d) => d.key)).toEqual(["eyes", "hair"]);
+});
+
+test("severity and confidence are well-formed", () => {
+  const approved = diagnosticsFor("Mira had blue eyes.", [
+    mira([{ key: "eyes", value: "green" }]),
+  ])[0] as Diagnostic;
+  const locked = diagnosticsFor("Mira had blue eyes.", [
+    mira([{ key: "eyes", value: "green" }], "locked"),
+  ])[0] as Diagnostic;
+  expect(approved.severity).toBe("warning");
+  expect(locked.severity).toBe("error");
+  for (const d of [approved, locked]) {
+    expect(d.confidence).toBeGreaterThan(0);
+    expect(d.confidence).toBeLessThanOrEqual(1);
+    expect(Number.isFinite(d.confidence)).toBe(true);
+    expect(d.entityId.length).toBeGreaterThan(0);
+    expect(d.evidence.length).toBeGreaterThan(0);
+    expect(d.resolution.length).toBeGreaterThan(0);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// applyReplacement
+// ---------------------------------------------------------------------------
+
+function doc(text: string, marks: Manuscript["marks"] = []): Manuscript {
+  return { text, marks };
+}
+
+test("replaces the actual token with the replacement text", () => {
+  const text = "Mira had blue eyes.";
+  const d = diagnosticsFor(text, [mira([{ key: "eyes", value: "green" }])])[0] as Diagnostic;
+  expect(applyReplacement(doc(text), d, "green").text).toBe("Mira had green eyes.");
+});
+
+test("preserves formatting marks before, within and after the edit", () => {
+  const text = "Mira had blue eyes and red hair.";
+  // bold over "blue", italic before it, bold after it.
+  const marks: Manuscript["marks"] = [
+    { type: "italic", from: 0, to: 4 }, // "Mira"
+    { type: "bold", from: 9, to: 13 }, // "blue"
+    { type: "bold", from: 18, to: 23 }, // "red h"? keep simple
+  ];
+  const d = diagnosticsFor(text, [mira([{ key: "eyes", value: "green" }])])[0] as Diagnostic;
+  const result = applyReplacement(doc(text, marks), d, "green");
+  expect(result.text).toBe("Mira had green eyes and red hair.");
+  // "blue" -> "green" grows by 1; the bold mark over the token now spans "green".
+  expect(result.marks).toEqual([
+    { type: "italic", from: 0, to: 4 },
+    { type: "bold", from: 9, to: 14 },
+    { type: "bold", from: 19, to: 24 },
+  ]);
+});
+
+test("preserves unrelated content and offsets when shortening", () => {
+  const text = "Mira was 17 years old and lived alone.";
+  const d = diagnosticsFor(text, [mira([{ key: "age", value: "16" }])])[0] as Diagnostic;
+  const result = applyReplacement(doc(text), d, "16");
+  expect(result.text).toBe("Mira was 16 years old and lived alone.");
+});
+
+test("returns the document unchanged when the diagnostic is stale", () => {
+  const text = "Mira had blue eyes.";
+  const d = diagnosticsFor(text, [mira([{ key: "eyes", value: "green" }])])[0] as Diagnostic;
+  const staleDoc = doc("Mira had brown eyes."); // text changed since diagnosis
+  expect(applyReplacement(staleDoc, d, "green")).toBe(staleDoc);
+});
+
+test("returns the document unchanged for an out-of-range diagnostic", () => {
+  const text = "Mira had blue eyes.";
+  const bad = {
+    ...(diagnosticsFor(text, [mira([{ key: "eyes", value: "green" }])])[0] as Diagnostic),
+    to: 999,
+  };
+  expect(applyReplacement(doc(text), bad, "green")).toEqual(doc(text));
+});
+
+test("supports an empty replacement (deleting the token)", () => {
+  const text = "Mira had blue eyes.";
+  const d = diagnosticsFor(text, [mira([{ key: "eyes", value: "green" }])])[0] as Diagnostic;
+  expect(applyReplacement(doc(text), d, "").text).toBe("Mira had  eyes.");
+});
+
+test("offsets are UTF-16 absolute across surrogate pairs", () => {
+  const text = "🌟 Mira had blue eyes.";
+  const d = diagnosticsFor(text, [mira([{ key: "eyes", value: "green" }])])[0] as Diagnostic;
+  expect(text.slice(d.from, d.to)).toBe("blue");
+  expect(d.from).toBe("🌟 Mira had ".length);
+});
+
+// ---------------------------------------------------------------------------
+// Additional pattern shapes and Unicode names
+// ---------------------------------------------------------------------------
+
+test("detects 'Mira's hair was red.'", () => {
+  const ds = diagnosticsFor("Mira’s hair was red.", [mira([{ key: "hair", value: "brown" }])]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("red");
+});
+
+test("detects 'Mira's blue eyes' (attributive)", () => {
+  const ds = diagnosticsFor("Mira’s blue eyes searched the room.", [
+    mira([{ key: "eyes", value: "green" }]),
+  ]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("blue");
+});
+
+test("handles a multiword name with a possessive", () => {
+  const smith = canon("John Smith", "approved", [{ key: "eyes", value: "green" }]);
+  const ds = diagnosticsFor("John Smith's eyes were blue.", [smith]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("blue");
+});
+
+test("matches accented names without matching their extensions", () => {
+  const jose = canon("José", "approved", [{ key: "eyes", value: "green" }]);
+  expect(diagnosticsFor("José had blue eyes.", [jose])).toHaveLength(1);
+  expect(diagnosticsFor("Joséphine had blue eyes.", [jose])).toEqual([]);
+});
