@@ -15,8 +15,12 @@ import type { Snapshot } from "./protocol";
 // contract, so cross-book issues reuse the compiler's exact finding shape.
 // ---------------------------------------------------------------------------
 
+/** The engine reads only these parts of a book, so callers can pass a light
+ *  series snapshot instead of hydrating every thread, run and revision. */
+export type SeriesBook = Pick<Snapshot, "project" | "canon" | "exceptions" | "scenes">;
+
 export type SeriesVolumeInput = {
-  book: Snapshot;
+  book: SeriesBook;
   volume?: number | null;
 };
 
@@ -99,6 +103,8 @@ export const seriesReport = z.strictObject({
     conflictCount: z.int().nonnegative(),
     inheritableCount: z.int().nonnegative(),
     crossBookIssueCount: z.int().nonnegative(),
+    /** True when a display limit removed volumes or findings from this report. */
+    truncated: z.boolean(),
   }),
 });
 export type SeriesReport = z.infer<typeof seriesReport>;
@@ -155,7 +161,7 @@ interface Volume {
   projectId: string;
   bookTitle: string;
   volume: number | null;
-  book: Snapshot;
+  book: SeriesBook;
   establishedCanon: Canon[];
   sceneCount: number;
   words: number;
@@ -451,6 +457,15 @@ export function analyzeSeries(
   const reportInheritable = inheritable.map((candidate) => candidate.item);
   const reportIssues = crossBookIssues.slice(0, MAX_CROSS_BOOK_ISSUES);
 
+  // Say so whenever a limit hid something. The issue scan stops at its cap, so
+  // reaching it exactly means later scenes were never compared.
+  const truncated =
+    volumeSummaries.length > MAX_VOLUMES ||
+    sharedEntities.length > MAX_SHARED_ENTITIES ||
+    conflicts.length > MAX_CONFLICTS ||
+    inheritableSources.length > MAX_INHERITABLE ||
+    crossBookIssues.length >= MAX_CROSS_BOOK_ISSUES;
+
   const report: SeriesReport = {
     seriesName,
     volumes: reportVolumes,
@@ -465,6 +480,7 @@ export function analyzeSeries(
       conflictCount: reportConflicts.length,
       inheritableCount: reportInheritable.length,
       crossBookIssueCount: reportIssues.length,
+      truncated,
     },
   };
   return seriesReport.parse(report);

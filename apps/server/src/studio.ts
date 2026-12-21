@@ -3,12 +3,12 @@ import { addAbortListener } from "node:events";
 import { currentCanon, established } from "@bookbind/core";
 import { type Spread, spreadSchemaVersion } from "@bookbind/core/layout";
 import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
-import { analyzeSeries } from "@bookbind/core/series";
+import { analyzeSeries, type SeriesReport } from "@bookbind/core/series";
 import { Providers } from "./agents/providers";
 import { formatEditorialReview, instructions, skills } from "./agents/skills";
 import type { Job, Provider } from "./agents/types";
 import { restoreCopy, validateSpreadReferences } from "./archive";
-import { editCanon, editScene, inspect } from "./editing";
+import { canonName, checkEstablishedTraits, editCanon, editScene, inspect } from "./editing";
 import { Library, Rejected, requireValue } from "./library";
 
 function buildStarterSpread(
@@ -292,12 +292,19 @@ export class Studio {
   readonly library: Library;
   private active = new Map<string, { abort: AbortController; done: Promise<void> }>();
   private closed = false;
+  private seriesCache?: { projectId: string; report: SeriesReport | null };
   constructor(
     path: string,
     private provider: Provider = new Providers(),
     private publish: (event: Notice) => void = () => {},
   ) {
-    this.library = new Library(path, (event) => publish({ type: "committed", event }));
+    this.library = new Library(path, (event) => {
+      // Invalidate the last report on changes to membership, evidence or decisions.
+      // Typing in a thread does not require recompiling the series.
+      if (/^(project\.|canon\.|scene\.|exception\.|change\.|run\.completed)/.test(event.kind))
+        this.seriesCache = undefined;
+      publish({ type: "committed", event });
+    });
   }
   async query(q: Query, requestId: string): Promise<unknown> {
     switch (q.method) {
@@ -308,24 +315,37 @@ export class Studio {
       case "snapshot":
         return this.library.snapshot(q.projectId);
       case "series": {
-        const target = this.library.get(q.projectId);
-        const seriesName = target.project.series?.trim();
-        if (!seriesName) return null;
-        const normalized = seriesName.toLowerCase().replace(/\s+/g, " ");
-        const members = this.library
-          .list()
+        if (this.seriesCache?.projectId === q.projectId) return this.seriesCache.report;
+        const projects = this.library.list();
+        const target = requireValue(
+          projects.find((p) => p.id === q.projectId),
+          "This book no longer exists.",
+        );
+        if (!target.series || target.seriesPaused) return null;
+        const key = canonName(target.series);
+        const peers = projects
           .filter(
             (item) =>
-              item.series !== undefined &&
-              item.series !== null &&
-              item.series.trim().toLowerCase().replace(/\s+/g, " ") === normalized,
+              item.id !== target.id &&
+              !item.seriesPaused &&
+              item.series &&
+              canonName(item.series) === key,
           )
-          .slice(0, 50);
-        const inputs = members.map((item) => ({
-          book: this.library.snapshot(item.id),
+          .sort(
+            (a, b) =>
+              (a.volume ?? Infinity) - (b.volume ?? Infinity) ||
+              a.createdAt - b.createdAt ||
+              a.id.localeCompare(b.id),
+          );
+        // Keep the selected book in the analysis even if it is an older volume.
+        const inputs = [target, ...peers.slice(0, 49)].map((item) => ({
+          book: this.library.seriesSnapshot(item),
           volume: item.volume ?? null,
         }));
-        return analyzeSeries(seriesName, inputs, q.projectId);
+        const report = analyzeSeries(target.series, inputs, q.projectId);
+        if (peers.length >= 50) report.summary.truncated = true;
+        this.seriesCache = { projectId: q.projectId, report };
+        return report;
       }
       case "revision":
         return this.library.revision(q.projectId, q.revisionId);
@@ -385,6 +405,7 @@ export class Studio {
             book.project.format !== cmd.base.format ||
             (book.project.series ?? null) !== (cmd.base.series ?? null) ||
             (book.project.volume ?? null) !== (cmd.base.volume ?? null) ||
+            Boolean(book.project.seriesPaused) !== Boolean(cmd.base.seriesPaused) ||
             book.voice.sample !== cmd.base.voice.sample ||
             book.voice.preferences !== cmd.base.voice.preferences
           )
@@ -393,10 +414,13 @@ export class Studio {
           book.project.format = cmd.format;
           if (cmd.series) {
             book.project.series = cmd.series;
+            if (cmd.seriesPaused === true) book.project.seriesPaused = true;
+            else if (cmd.seriesPaused === false) delete book.project.seriesPaused;
             if (cmd.volume) book.project.volume = cmd.volume;
             else delete book.project.volume;
           } else {
             delete book.project.series;
+            delete book.project.seriesPaused;
             delete book.project.volume;
           }
           book.voice = cmd.voice;
@@ -462,12 +486,19 @@ export class Studio {
         case "canon.inherit": {
           if (cmd.sourceProjectId === projectId)
             throw new Rejected("Choose a canon entry from another volume in this series.");
-          const targetSeries = book.project.series?.trim().toLowerCase().replace(/\s+/g, " ");
-          if (!targetSeries) throw new Rejected("Assign this book to a series before inheriting canon.");
+          const series = book.project.series;
+          if (!series || book.project.seriesPaused)
+            throw new Rejected("Join a series in Book settings before inheriting canon.");
           const sourceBook = db.get(cmd.sourceProjectId);
-          const sourceSeries = sourceBook.project.series?.trim().toLowerCase().replace(/\s+/g, " ");
-          if (sourceSeries !== targetSeries)
-            throw new Rejected("Canon can only be inherited from another book in the same series.");
+          const sourceSeries = sourceBook.project.series;
+          if (
+            !sourceSeries ||
+            sourceBook.project.seriesPaused ||
+            canonName(sourceSeries) !== canonName(series)
+          )
+            throw new Rejected(
+              "Canon can only be inherited from another active book in the same series.",
+            );
           const sourceEntry = requireValue(
             currentCanon(sourceBook.canon).find(
               (entry) =>
@@ -477,25 +508,17 @@ export class Studio {
             ),
             "This series canon entry changed or is no longer established.",
           );
-          const normName = (name: string) =>
-            name.normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
           if (
             currentCanon(book.canon).some(
               (entry) =>
-                entry.kind === sourceEntry.kind &&
-                established(entry) &&
-                normName(entry.name) === normName(sourceEntry.name),
+                entry.kind === sourceEntry.kind && canonName(entry.name) === canonName(sourceEntry.name),
             )
-          ) {
+          )
             throw new Rejected(
-              "An approved entry already uses this name. Compare the versions in the story bible.",
+              "A local entry already uses this name. Compare it in the story bible before importing.",
             );
-          }
+          checkEstablishedTraits(sourceEntry);
           const inheritedId = uuid();
-          const quote = `Inherited from ${sourceBook.project.title} (v${sourceEntry.version})`.slice(
-            0,
-            600,
-          );
           book.canon.push({
             id: inheritedId,
             version: 1,
@@ -503,7 +526,16 @@ export class Studio {
             name: sourceEntry.name,
             description: sourceEntry.description,
             facts: sourceEntry.facts.map((item) => ({ ...item })),
-            quote,
+            quote: "",
+            inheritedFrom: {
+              projectId: sourceBook.project.id,
+              title: sourceBook.project.title,
+              volume: sourceBook.project.volume ?? null,
+              entityId: sourceEntry.id,
+              version: sourceEntry.version,
+              status: sourceEntry.status === "locked" ? "locked" : "approved",
+              origin: sourceEntry.origin,
+            },
             status: "approved",
             origin: "author",
             sourceId: null,

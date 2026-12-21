@@ -590,7 +590,7 @@ test("series query detects cross-book continuity issues and canon.inherit import
   const book2 = studio.library.snapshot(book2Id);
   const inherited = book2.canon.find((c) => c.id === inheritedId);
   expect(inherited?.status).toBe("approved");
-  expect(inherited?.quote).toContain("The Amber Bell");
+  expect(inherited?.inheritedFrom?.title).toBe("The Amber Bell");
 
   // Re-inheriting the same name fails closed.
   await expect(
@@ -608,4 +608,120 @@ test("series query detects cross-book continuity issues and canon.inherit import
     .nullable()
     .parse(await studio.query({ method: "series", projectId: book2Id }, crypto.randomUUID()));
   expect(after?.inheritable).toEqual([]);
+});
+
+async function volumes() {
+  const { studio, send } = await setup();
+  const create = async (volume: number) =>
+    (
+      await send({
+        type: "project.create",
+        title: `Book ${volume}`,
+        format: "Novel",
+        series: "Lantern Cycle",
+        volume,
+      })
+    ).id;
+  const source = await create(1),
+    target = await create(2);
+  const concept = {
+    kind: "character" as const,
+    name: "Mira Rose",
+    description: "Courier",
+    facts: [{ key: "eyes" as const, value: "amber" }],
+    quote: "",
+  };
+  const entityId = (await send({ type: "canon.create", projectId: source, concept })).id;
+  await send({ type: "canon.decide", projectId: source, entityId, version: 1, status: "approved" });
+  const inherit = {
+    type: "canon.inherit" as const,
+    projectId: target,
+    sourceEntityId: entityId,
+    sourceProjectId: source,
+    sourceVersion: 2,
+  };
+  const report = async (projectId = target) =>
+    seriesReport
+      .nullable()
+      .parse(await studio.query({ method: "series", projectId }, crypto.randomUUID()));
+  return { studio, send, source, target, create, concept, entityId, inherit, report };
+}
+
+test("a stale series request cannot revive a deprecated local entity or duplicate an idea", async () => {
+  const { send, target, concept, inherit, report } = await volumes();
+  expect((await report())?.inheritable).toHaveLength(1);
+  const { id: entityId } = await send({
+    type: "canon.create",
+    projectId: target,
+    concept: { ...concept, name: "Mira   Rose" },
+  });
+  await expect(send(inherit)).rejects.toThrow(/already uses this name/i);
+  await send({ type: "canon.decide", projectId: target, entityId, version: 1, status: "deprecated" });
+  await expect(send(inherit)).rejects.toThrow(/already uses this name/i);
+});
+test("restoring an older volume cannot change the live series or feed stale canon to a sequel", async () => {
+  const { studio, send, source, entityId, inherit, report } = await volumes();
+  const archive = studio.library.export(source);
+  await send({ type: "canon.decide", projectId: source, entityId, version: 2, status: "deprecated" });
+  const copy = (await send({ type: "project.import", archive })).id;
+  expect((await report())?.inheritable).toHaveLength(0);
+  expect(await report(copy)).toBeNull();
+  await expect(send({ ...inherit, sourceProjectId: copy })).rejects.toThrow(/series/i);
+  const { project, voice } = studio.library.snapshot(copy);
+  expect(project.series).toBe("Lantern Cycle");
+  expect(project.seriesPaused).toBe(true);
+  const base = {
+    title: project.title,
+    format: project.format,
+    series: project.series,
+    volume: project.volume,
+    seriesPaused: true,
+    voice,
+  };
+  await send({ type: "project.settings", projectId: copy, base, ...base, seriesPaused: false });
+  expect((await report())?.inheritable[0]?.sourceProjectId).toBe(copy);
+});
+test("a copy records immutable source identity and survives a backup and a source rename", async () => {
+  const { studio, send, source, target, entityId, inherit } = await volumes();
+  const { id } = await send(inherit);
+  const ref = {
+    projectId: source,
+    title: "Book 1",
+    volume: 1,
+    entityId,
+    version: 2,
+    status: "approved",
+    origin: "author",
+  } as const;
+  const { project, voice } = studio.library.snapshot(source);
+  const base = {
+    title: project.title,
+    format: project.format,
+    series: project.series,
+    volume: project.volume,
+    voice,
+  };
+  await send({ type: "project.settings", projectId: source, base, ...base, title: "Revised" });
+  await send({ type: "canon.decide", projectId: target, entityId: id, version: 1, status: "locked" });
+  const archive = studio.library.export(target);
+  const copy = await send({ type: "project.import", archive });
+  expect(studio.library.snapshot(copy.id).canon.map((entry) => entry.inheritedFrom)).toEqual([ref, ref]);
+  const ref2 = archive.book.canon[1]?.inheritedFrom;
+  if (!ref2) throw Error("missing provenance");
+  ref2.version++;
+  await expect(send({ type: "project.import", archive })).rejects.toThrow(/source/i);
+});
+test("malformed established traits in an archive cannot be used to bypass approval", async () => {
+  const { studio, send, source } = await volumes();
+  const archive = studio.library.export(source);
+  archive.book.canon[1]?.facts.push({ key: "eyes", value: "grey" });
+  await expect(send({ type: "project.import", archive })).rejects.toThrow(/one value/);
+});
+test("a series with over fifty volumes always analyzes the requested target and reports bounds", async () => {
+  const { target, create, report } = await volumes();
+  for (let n = 3; n <= 51; n++) await create(n);
+  const result = await report();
+  expect(result?.volumes.some((v) => v.projectId === target)).toBe(true);
+  expect(result?.summary.truncated).toBe(true);
+  expect(result?.volumes.length).toBe(50);
 });

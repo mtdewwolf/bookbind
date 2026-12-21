@@ -67,6 +67,18 @@ export const canon = concept.extend({
   sourceId: id.nullable(),
   createdAt: z.number(),
   origin: z.enum(["author", "agent"]),
+  // A portable citation, never a live link that can alter another book.
+  inheritedFrom: z
+    .strictObject({
+      projectId: id,
+      title,
+      volume: z.int().positive().max(999).nullable(),
+      entityId: id,
+      version: z.int().positive(),
+      status: z.enum(["approved", "locked"]),
+      origin: z.enum(["author", "agent"]),
+    })
+    .optional(),
 });
 export const manuscript = z
   .strictObject({

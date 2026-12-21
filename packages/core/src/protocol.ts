@@ -22,6 +22,7 @@ export const project = z.strictObject({
   format: z.enum(formats),
   series: title.nullable().optional(),
   volume: z.int().positive().max(999).nullable().optional(),
+  seriesPaused: z.boolean().optional(),
   createdAt: timestamp,
   updatedAt: timestamp,
 });
@@ -127,6 +128,7 @@ const settings = z.strictObject({
   format: z.enum(formats),
   series: title.nullable().optional(),
   volume: z.int().positive().max(999).nullable().optional(),
+  seriesPaused: z.boolean().optional(),
   voice,
 });
 export const command = z.discriminatedUnion("type", [

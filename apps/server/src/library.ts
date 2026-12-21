@@ -183,6 +183,30 @@ export class Library {
       .all(projectId);
     return new Map(rows.map((row) => [row.id, row.scene_id]));
   }
+  // Series checks read only scene heads and canon. Do not hydrate the entire
+  // revision history, private notes, agent activity or artwork for every peer.
+  seriesSnapshot(project: Project) {
+    const row = requireValue(
+      this.db
+        .query<{ canon: string; exceptions: string }, [string]>(
+          "SELECT json_extract(body,'$.canon') AS canon,json_extract(body,'$.exceptions') AS exceptions FROM books WHERE id=?",
+        )
+        .get(project.id),
+      "Volume no longer available.",
+    );
+    const scenes = this.db
+      .query<Row, [string]>(
+        "SELECT body FROM revisions WHERE n IN (SELECT MAX(n) FROM revisions WHERE project_id=? GROUP BY scene_id) ORDER BY n",
+      )
+      .all(project.id)
+      .map(({ body }) => scene.parse(JSON.parse(body)));
+    return {
+      project,
+      canon: book.shape.canon.parse(JSON.parse(row.canon)),
+      exceptions: book.shape.exceptions.parse(JSON.parse(row.exceptions)),
+      scenes,
+    };
+  }
   snapshot(id: string): Snapshot {
     const data = this.get(id);
     const revisions = this.db

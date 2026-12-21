@@ -266,3 +266,31 @@ button.story-map-chip:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.series-description,
+.series-evidence {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+.series-evidence {
+  padding-left: 12px;
+  border-left: 2px solid var(--primary);
+  font-family: var(--font-serif);
+  font-size: 16px;
+}
+.story-map-scene,
+.story-map-scene-title,
+.story-map-chip {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.series-toggle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 500;
+}
+.series-toggle input {
+  accent-color: var(--primary);
+}

@@ -33,7 +33,7 @@ export function NewBook({ onDone }: { onDone?: () => void }) {
       onSubmit={(e) => {
         e.preventDefault();
         const trimmedSeries = series.trim() || null;
-        const parsedVolume = trimmedSeries && volume.trim() ? Number.parseInt(volume, 10) : null;
+        const parsedVolume = trimmedSeries && volume.trim() ? Number(volume) : null;
         run(async () => {
           await session.dispatch({
             type: "project.create",
@@ -164,11 +164,15 @@ export function Welcome() {
 }
 export function Books({
   projects,
+  onOpenBook,
+  switching,
   current,
   onClose,
   onCreate,
 }: {
   projects: Project[];
+  onOpenBook: (id: string) => Promise<void>;
+  switching: boolean;
   current: string;
   onClose: () => void;
   onCreate: () => void;
@@ -182,13 +186,15 @@ export function Books({
             key={item.id}
             className="book-row"
             aria-current={item.id === current}
-            onClick={() => session.open(item.id).then(onClose).catch(session.report)}
+            disabled={switching}
+            onClick={() => onOpenBook(item.id)}
           >
             <BookOpen size={19} />
             <span>
               <strong>{item.title}</strong>
               <small>
                 {item.series ? `${item.series}${item.volume ? ` · Vol. ${item.volume}` : ""} · ` : ""}
+                {item.seriesPaused ? "Series paused · " : ""}
                 {item.format} · {dateLabel(item.updatedAt)}
               </small>
             </span>
@@ -303,12 +309,14 @@ export function Preferences({
     format: book.project.format,
     series: book.project.series ?? null,
     volume: book.project.volume ?? null,
+    seriesPaused: Boolean(book.project.seriesPaused),
     voice: book.voice,
   }));
   const [voice, setVoice] = useState(base.voice);
   const [title, setTitle] = useState(base.title);
   const [format, setFormat] = useState<Format>(base.format);
   const [series, setSeries] = useState(base.series ?? "");
+  const [seriesPaused, setSeriesPaused] = useState(base.seriesPaused);
   const [volume, setVolume] = useState(base.volume ? String(base.volume) : "");
   const { busy, run } = useAction();
   return (
@@ -338,7 +346,7 @@ export function Preferences({
         onSubmit={(e) => {
           e.preventDefault();
           const trimmedSeries = series.trim() || null;
-          const parsedVolume = trimmedSeries && volume.trim() ? Number.parseInt(volume, 10) : null;
+          const parsedVolume = trimmedSeries && volume.trim() ? Number(volume) : null;
           const nextVolume =
             parsedVolume && Number.isInteger(parsedVolume) && parsedVolume > 0 && parsedVolume <= 999
               ? parsedVolume
@@ -351,6 +359,7 @@ export function Preferences({
               format,
               series: trimmedSeries,
               volume: nextVolume,
+              seriesPaused: Boolean(trimmedSeries && seriesPaused),
               voice,
               base,
             });
@@ -401,6 +410,23 @@ export function Preferences({
             />
           </label>
         </div>
+        {series.trim() && (
+          <div className="stack tight">
+            <label className="series-toggle">
+              <input
+                type="checkbox"
+                checked={!seriesPaused}
+                onChange={(e) => setSeriesPaused(!e.target.checked)}
+              />
+              Include this book in series continuity checks
+            </label>
+            <p className="hint">
+              {seriesPaused
+                ? "This book stays separate. Turn this on to share approved and locked facts with other volumes."
+                : "Other volumes can compare these facts. Copying an entry always requires your approval."}
+            </p>
+          </div>
+        )}
         <h3>Author DNA</h3>
         <p className="hint">
           Optional guidance and an approved sample are included in discovery requests for this book.

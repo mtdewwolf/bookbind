@@ -82,6 +82,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const projectId = book.project.id;
   const [sceneId, pinScene] = usePinnedId(projectId, "scene");
   const [threadId, pinThread] = usePinnedId(projectId, "thread");
+  const [switching, setSwitching] = useState(false);
   const [view, setView] = useState<View>("scene");
   const [popup, setPopup] = useState<Popup>(null);
   const [changeId, setChangeId] = useState("");
@@ -109,6 +110,20 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const close = () => setPopup(null);
   const guarded = async (action: () => void) => {
     if (await flush()) action();
+  };
+  const openBook = async (id: string) => {
+    if (switching) return;
+    setSwitching(true);
+    try {
+      if (await flush()) {
+        await session.open(id);
+        close();
+      }
+    } catch (error) {
+      session.report(error);
+    } finally {
+      setSwitching(false);
+    }
   };
   const open = (dialog: Popup) => guarded(() => setPopup(dialog));
   const navigate = (next: View, id?: string) =>
@@ -202,7 +217,14 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   });
 
   return (
-    <main className="studio" data-nav={navOpen} data-chat={chatOpen} data-mobile={mobile}>
+    <main
+      className="studio"
+      inert={switching}
+      aria-busy={switching}
+      data-nav={navOpen}
+      data-chat={chatOpen}
+      data-mobile={mobile}
+    >
       <header className="topbar">
         <IconButton label="Toggle navigation" icon={PanelLeft} onClick={toggleNav} pressed={navOpen} />
         <Brand compact={narrow} />
@@ -377,6 +399,8 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
             ) : view === "map" ? (
               <StoryMap
                 book={book}
+                onOpenBook={openBook}
+                onSettings={() => open("preferences")}
                 onOpenScene={(id) => navigate("scene", id)}
                 onOpenEntry={(id) => navigate("bible", id)}
                 onOpenThread={selectThread}
@@ -455,6 +479,8 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
       {popup === "books" && (
         <Books
           projects={projects}
+          onOpenBook={openBook}
+          switching={switching}
           current={projectId}
           onClose={close}
           onCreate={() => setPopup("create")}

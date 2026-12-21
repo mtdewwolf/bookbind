@@ -11,6 +11,7 @@ import {
   type Scene,
   type Thread,
 } from "@bookbind/core/protocol";
+import { checkEstablishedTraits } from "./editing";
 import { Rejected } from "./library";
 
 export const RESTORED_COPY_SUFFIX = " (restored copy)";
@@ -33,6 +34,8 @@ export function restoreCopy(input: Archive): Archive {
     run.error = ARCHIVED_RUN_INTERRUPTED;
   }
   copy.book.project.id = randomUUID();
+  // A restored snapshot must never become a new authority for the live series.
+  if (copy.book.project.series) copy.book.project.seriesPaused = true;
   copy.book.project.title = restoredTitle(copy.book.project.title);
   if (copy.book.spreads) {
     for (const item of copy.book.spreads) item.projectId = copy.book.project.id;
@@ -184,6 +187,7 @@ function verify(input: Archive): void {
   });
 
   const canon = new Map<string, Canon>();
+  const sources = new Map<string, string>();
   const versions = new Map<string, { top: number; count: number; index: number }>();
   book.canon.forEach((entry, index) => {
     if (canon.has(`${entry.id}/${entry.version}`))
@@ -194,6 +198,14 @@ function verify(input: Archive): void {
       (entry.sourceId !== null && messages.get(entry.sourceId)?.role !== "author")
     )
       throw new Rejected(`Archive canon ${index} is not sourced from an author message.`);
+    if (established(entry)) checkEstablishedTraits(entry);
+    const citation = JSON.stringify(entry.inheritedFrom ?? null);
+    if (
+      (entry.inheritedFrom && entry.origin !== "author") ||
+      (sources.has(entry.id) && sources.get(entry.id) !== citation)
+    )
+      throw new Rejected(`Archive canon ${index} has inconsistent series source information.`);
+    sources.set(entry.id, citation);
     canon.set(`${entry.id}/${entry.version}`, entry);
     const record = versions.get(entry.id) ?? { top: 0, count: 0, index };
     versions.set(entry.id, {

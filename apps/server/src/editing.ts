@@ -11,6 +11,16 @@ type SceneAction = Extract<
 >;
 type Finding = { sceneId: string; baseId: string; entityId: string; version: number; from: number };
 
+export function canonName(name: string) {
+  return name.normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+export function checkEstablishedTraits(entry: Canon) {
+  const keys = entry.facts.filter((f) => f.key !== "detail").map((f) => f.key);
+  if (new Set(keys).size !== keys.length)
+    throw new Rejected("Choose one value for each character trait before approving.");
+}
+
 export function editCanon(book: Book, cmd: CanonAction) {
   const latest = currentCanon(book.canon);
   const createdAt = Date.now();
@@ -50,8 +60,7 @@ export function editCanon(book: Book, cmd: CanonAction) {
     }
   }
   if (established(next)) {
-    const sameName = (entry: Canon) =>
-      entry.name.normalize("NFC").toLowerCase() === next.name.normalize("NFC").toLowerCase();
+    const sameName = (entry: Canon) => canonName(entry.name) === canonName(next.name);
     if (
       latest.some(
         (item) => item.id !== next.id && item.kind === next.kind && established(item) && sameName(item),
@@ -61,9 +70,7 @@ export function editCanon(book: Book, cmd: CanonAction) {
         "An approved entry already uses this name. Compare the versions in the story bible.",
       );
     }
-    const keys = next.facts.filter((f) => f.key !== "detail").map((f) => f.key);
-    if (new Set(keys).size !== keys.length)
-      throw new Rejected("Choose one value for each character trait before approving.");
+    checkEstablishedTraits(next);
   }
   book.canon.push(next);
   invalidate(book, (change) => change.diagnostic.entityId === next.id);

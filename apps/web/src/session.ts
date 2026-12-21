@@ -157,9 +157,15 @@ export class Session {
     this.set({ projects, book, progress, loading: false });
   }
   open = async (id: string) => {
+    const previous = this.selected;
     this.selected = id;
-    await this.refresh();
-    localStorage.setItem("bookbind.book", id);
+    try {
+      await this.refresh();
+      if (this.selected === id) localStorage.setItem("bookbind.book", id);
+    } catch (error) {
+      if (this.selected === id) this.selected = previous;
+      throw error;
+    }
   };
   dispatch: Dispatch = async (command) => {
     this.report(null);

@@ -12,12 +12,21 @@ import "./StoryMap.css";
 
 type Props = {
   book: Snapshot;
+  onOpenBook: (projectId: string) => Promise<void>;
+  onSettings: () => void;
   onOpenScene: (sceneId: string) => void;
   onOpenEntry: (entityId: string) => void;
   onOpenThread?: (threadId: string) => void;
 };
 
-export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props) {
+export function StoryMap({
+  book,
+  onOpenBook,
+  onSettings,
+  onOpenScene,
+  onOpenEntry,
+  onOpenThread,
+}: Props) {
   const map = useMemo(() => buildStoryMap(book), [book]);
   const continuity = useMemo(() => analyzeTimelineContinuity(book), [book]);
   const lineage = useMemo(() => buildThreadLineage(book), [book]);
@@ -25,10 +34,12 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
   const [briefThreadId, setBriefThreadId] = useState<string | null>(null);
   const [series, setSeries] = useState<SeriesReport | null>(null);
   const { run, busy } = useAction();
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     void book.sequence;
-    if (!book.project.series) {
+    setFailed(false);
+    if (!book.project.series || book.project.seriesPaused) {
       setSeries(null);
       return;
     }
@@ -38,12 +49,15 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
         if (active) setSeries(report);
       })
       .catch(() => {
-        if (active) setSeries(null);
+        if (active) {
+          setSeries(null);
+          setFailed(true);
+        }
       });
     return () => {
       active = false;
     };
-  }, [book.project.id, book.project.series, book.sequence]);
+  }, [book.project.id, book.project.series, book.project.seriesPaused, book.sequence]);
   const brief = useMemo(() => {
     if (!briefThreadId || !book.threads.some((t) => t.id === briefThreadId)) return null;
     return summarizeThreadContext(book, briefThreadId);
@@ -87,8 +101,28 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
           )}
         </div>
 
+        {book.project.seriesPaused && book.project.series && (
+          <div className="story-map-section">
+            <h3>{book.project.series} · Series paused</h3>
+            <p className="hint">
+              This volume stays separate from the other books. You can include it again in Book settings.
+            </p>
+            <div>
+              <Button variant="outline" size="sm" onClick={onSettings}>
+                Manage series
+              </Button>
+            </div>
+          </div>
+        )}
+        {failed && <p role="alert">Series checks could not run. Reopen Story map to retry.</p>}
         {series && (
           <div className="story-map-section">
+            {series.summary.truncated && (
+              <p role="status" className="hint">
+                Partial report. Some volumes or findings exceed the display limits. The current book is
+                included.
+              </p>
+            )}
             <div className="story-map-section-head">
               <h3>
                 <Layers size={15} style={{ verticalAlign: "-2px", marginRight: 6 }} />
@@ -117,7 +151,7 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
                         size="sm"
                         variant="outline"
                         disabled={busy}
-                        onClick={() => run(() => session.open(vol.projectId))}
+                        onClick={() => run(() => onOpenBook(vol.projectId))}
                       >
                         Open book
                         <ArrowRight size={14} />
@@ -172,7 +206,7 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
                   {series.crossBookIssues.map((issue) => (
                     <li
                       className="story-map-scene"
-                      key={`${issue.sceneId}:${issue.diagnostic.entityId}:${issue.diagnostic.from}`}
+                      key={`${issue.sourceProjectId}:${issue.sceneId}:${issue.diagnostic.entityId}:${issue.diagnostic.from}`}
                     >
                       <div className="story-map-scene-head">
                         <div className="story-map-scene-title">
@@ -186,6 +220,11 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
                         </Button>
                       </div>
                       <p className="story-map-excerpt">{issue.diagnostic.message}</p>
+                      <blockquote className="series-evidence">{issue.diagnostic.evidence}</blockquote>
+                      <span className="hint">
+                        {issue.diagnostic.severity} · {Math.round(issue.diagnostic.confidence * 100)}%
+                        confidence · {issue.diagnostic.resolution}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -195,9 +234,9 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
             {series.inheritable.length > 0 && (
               <>
                 <div className="story-map-section-head">
-                  <h4>Inheritable series canon ({series.inheritable.length})</h4>
+                  <h4>Available from other books ({series.inheritable.length})</h4>
                   <span className="hint">
-                    Import established entries from other volumes into this book’s story bible.
+                    Approve a separate copy in this book. Later edits stay in their own volume.
                   </span>
                 </div>
                 <ul className="story-map-timeline">
@@ -211,7 +250,7 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
                           <span className="story-map-chip">{entry.status}</span>
                           <strong>{entry.name}</strong>
                           <span className="hint">
-                            {entry.kind} · from {entry.sourceBookTitle}
+                            {entry.kind} · {entry.sourceBookTitle} · v{entry.version}
                           </span>
                         </div>
                         <Button
@@ -231,10 +270,17 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
                           }
                         >
                           <Plus size={14} />
-                          Inherit canon
+                          Approve a copy
                         </Button>
                       </div>
-                      {entry.description && <p className="story-map-excerpt">{entry.description}</p>}
+                      <p className="series-description">{entry.description}</p>
+                      <div className="story-map-facts">
+                        {entry.facts.map((f) => (
+                          <span key={JSON.stringify(f)} className="story-map-chip">
+                            {f.key} · {f.value}
+                          </span>
+                        ))}
+                      </div>
                     </li>
                   ))}
                 </ul>

@@ -851,7 +851,11 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
                   {m.formatCanonStatus(selectedEntry.status)}
                 </span>
                 <span className="bible-meta-dot">
-                  {selectedEntry.origin === "agent" ? "Proposed by agent" : "Created by author"}
+                  {selectedEntry.inheritedFrom
+                    ? "Copied from series"
+                    : selectedEntry.origin === "agent"
+                      ? "Proposed by agent"
+                      : "Created by author"}
                 </span>
                 <span className="bible-meta-dot">v{selectedEntry.version}</span>
                 <span className="bible-meta-dot">{m.formatDate(selectedEntry.createdAt)}</span>
@@ -1249,7 +1253,20 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
             {provenance && (
               <section className="bible-section" aria-label="Source and provenance">
                 <h2 className="bible-section-label">Source & provenance</h2>
-                {provenance.quote ? (
+                {selectedEntry.inheritedFrom ? (
+                  <p className="bible-muted-copy">
+                    Copied from <strong>{selectedEntry.inheritedFrom.title}</strong>
+                    {selectedEntry.inheritedFrom.volume
+                      ? ` · Vol. ${selectedEntry.inheritedFrom.volume}`
+                      : ""}{" "}
+                    · v{selectedEntry.inheritedFrom.version} · {selectedEntry.inheritedFrom.status}. The
+                    source entry was{" "}
+                    {selectedEntry.inheritedFrom.origin === "agent"
+                      ? "proposed by an agent"
+                      : "created by the author"}
+                    . Later edits are local to this book.
+                  </p>
+                ) : provenance.quote ? (
                   <blockquote className="bible-quote">“{provenance.quote}”</blockquote>
                 ) : provenance.origin === "agent" ? (
                   <p className="bible-muted-copy">
@@ -1268,6 +1285,8 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
                         />
                         Proposed by agent
                       </>
+                    ) : selectedEntry.inheritedFrom ? (
+                      "Approved as a series copy"
                     ) : (
                       "Entered manually by author"
                     )}
@@ -1665,7 +1684,13 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
                             </span>
                           )}
                           <span className="bible-row-meta">
-                            <span>{item.origin === "agent" ? "Agent proposal" : "Author"}</span>
+                            <span>
+                              {item.inheritedFrom
+                                ? "Series copy"
+                                : item.origin === "agent"
+                                  ? "Agent proposal"
+                                  : "Author"}
+                            </span>
                             {versions > 1 && <span className="bible-meta-dot">v{item.version}</span>}
                             <span className="bible-meta-dot">{m.formatDate(item.createdAt)}</span>
                           </span>

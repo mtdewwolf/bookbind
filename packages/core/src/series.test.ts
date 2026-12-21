@@ -610,8 +610,59 @@ test("empty series yields an empty, schema-valid report", () => {
     conflictCount: 0,
     inheritableCount: 0,
     crossBookIssueCount: 0,
+    truncated: false,
   });
   expect(seriesReport.safeParse(report).success).toBe(true);
+});
+
+test("reports truncation only when a display limit hid volumes or findings", () => {
+  // Volume cap: fifty-one volumes in, fifty reported, and the author is told.
+  const many = Array.from({ length: 51 }, (_, index) => ({
+    volume: index + 1,
+    book: book({
+      projectId: fixed(String(100 + index)),
+      canon: [entry({ name: `Hero ${index}` })],
+    }),
+  }));
+  const capped = analyzeSeries("Long", many, fixed("100"));
+  expect(capped.summary.volumeCount).toBe(50);
+  expect(capped.volumes).toHaveLength(50);
+  expect(capped.summary.truncated).toBe(true);
+  expect(capped.volumes.some((volume) => volume.projectId === fixed("100"))).toBe(true);
+  expect(seriesReport.safeParse(capped).success).toBe(true);
+
+  // One volume fewer fits exactly, so nothing was hidden.
+  const fits = analyzeSeries("Long", many.slice(0, 50), fixed("100"));
+  expect(fits.summary.volumeCount).toBe(50);
+  expect(fits.summary.truncated).toBe(false);
+
+  // Finding cap: each continuity scene yields three findings. Seventy-eight fit;
+  // eighty-one stop the scan at eighty and later scenes go uncompared.
+  const { sourceBook, targetBook } = continuityFixture();
+  const scenes = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      scene({
+        id: fixed(String(200 + index)),
+        sceneId: fixed(String(300 + index)),
+        text: CONTINUITY_TEXT,
+      }),
+    );
+  const against = (count: number) =>
+    analyzeSeries(
+      "Capped",
+      [
+        { volume: 1, book: sourceBook },
+        { volume: 2, book: { ...targetBook, scenes: scenes(count) } },
+      ],
+      fixed("2"),
+    );
+  const under = against(26);
+  expect(under.summary.crossBookIssueCount).toBe(78);
+  expect(under.summary.truncated).toBe(false);
+  const over = against(27);
+  expect(over.summary.crossBookIssueCount).toBe(80);
+  expect(over.crossBookIssues).toHaveLength(80);
+  expect(over.summary.truncated).toBe(true);
 });
 
 test("single-volume series shares within one volume and inherits nothing", () => {
