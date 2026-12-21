@@ -304,7 +304,7 @@ export function Conversation({
           <div className="conversation-meta">
             <span className="conversation-role">
               <RoleIcon size={13} className="conversation-role-icon" aria-hidden="true" />
-              {isCheck ? "Continuity" : "Story partner"}
+              {m.formatSkillRole(entry.run?.skill)}
             </span>
             {entry.run && (
               <span className="conversation-meta-model">
@@ -346,7 +346,9 @@ export function Conversation({
             </button>
           </div>
           <div className="conversation-meta">
-            <span>{run.skill === "continuity-check" ? "Continuity check" : "Story partner"}</span>
+            <span>
+              {run.skill === "continuity-check" ? "Continuity check" : m.formatSkillRole(run.skill)}
+            </span>
             <span className="conversation-meta-model">{modelText}</span>
           </div>
         </section>

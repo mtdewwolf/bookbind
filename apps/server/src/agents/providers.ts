@@ -1,5 +1,6 @@
 import { addAbortListener } from "node:events";
 import type { Concept, Fact } from "@bookbind/core";
+import { analyzeProse } from "@bookbind/core/prose";
 import { type Catalog, catalog, type Model } from "@bookbind/core/protocol";
 import { Rejected } from "../library";
 import { Codex } from "./codex";
@@ -130,10 +131,51 @@ export class Providers implements Provider {
         return this.opencode.generate(active, prompt, signal, progress);
       case "local": {
         if (job.task.skill === "discover") return extract(job.task.text);
-        const { expected, resolution } = job.task.diagnostic;
+        if (job.task.skill === "continuity-check") {
+          const { expected, resolution } = job.task.diagnostic;
+          return {
+            replacement: expected,
+            rationale: `${resolution} This preserves the rest of the sentence.`,
+          };
+        }
+        const report = analyzeProse(job.task.text, { format: job.book.project.format, maxNotes: 6 });
+        if (job.task.skill === "prose-refine") {
+          const { metrics, notes } = report;
+          return {
+            summary: `Offline prose scan of “${job.task.title}”: ${metrics.sentences} sentences averaging ${metrics.avgSentenceWords} words (range ${metrics.shortestSentence}–${metrics.longestSentence}, spread ${metrics.lengthSpread}).`,
+            strengths:
+              notes.length === 0
+                ? [
+                    "No rhythm echoes, close repetitions, or distancing filter habits were flagged on-device.",
+                  ]
+                : [`Sentence cadence stays varied across ${metrics.words} words.`],
+            suggestions: notes.slice(0, 6).map((note) => ({
+              passage: note.excerpt.slice(0, 300),
+              issue: note.message.slice(0, 400),
+              suggestion: note.suggestion.slice(0, 600),
+            })),
+            question:
+              notes.length > 0
+                ? "Which flagged phrasing is intentional for your narrator’s voice?"
+                : "Where do you want the scene’s pacing to speed up or linger?",
+          };
+        }
+        const spoken = job.task.text.match(/[“"][^”"\n]{1,280}[”"]/g) ?? [];
+        const pct = Math.round(report.metrics.dialogueShare * 100);
         return {
-          replacement: expected,
-          rationale: `${resolution} This preserves the rest of the sentence.`,
+          summary:
+            spoken.length > 0
+              ? `Offline dialogue scan of “${job.task.title}”: ${spoken.length} spoken ${spoken.length === 1 ? "line" : "lines"} (${pct}% of the scene’s words). Select an AI model for subtext and character-voice critique.`
+              : `Offline dialogue scan of “${job.task.title}”: no quoted dialogue was found in this scene.`,
+          strengths:
+            spoken.length > 0
+              ? [`Dialogue makes up ${pct}% of the scene, balancing speech with narration.`]
+              : ["Pure narration keeps the scene focused in one interior register."],
+          suggestions: [],
+          question:
+            spoken.length > 0
+              ? "What is each speaker avoiding saying aloud in this exchange?"
+              : "Would a spoken line sharpen the tension here, or does silence serve the scene better?",
         };
       }
     }

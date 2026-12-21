@@ -12,8 +12,20 @@ export const correction = z.strictObject({
   replacement: z.string().trim().min(1).max(200),
   rationale: z.string().trim().min(1).max(1200),
 });
+export const editorialSuggestion = z.strictObject({
+  passage: z.string().trim().min(1).max(300),
+  issue: z.string().trim().min(1).max(400),
+  suggestion: z.string().trim().min(1).max(600),
+});
+export const editorialReview = z.strictObject({
+  summary: z.string().trim().min(1).max(1600),
+  strengths: z.array(z.string().trim().min(1).max(300)).max(4),
+  suggestions: z.array(editorialSuggestion).max(6),
+  question: z.string().trim().max(400),
+});
 export type Discovery = z.infer<typeof discovery>;
 export type Correction = z.infer<typeof correction>;
+export type EditorialReview = z.infer<typeof editorialReview>;
 export type Job = {
   book: Book;
   run: Run;
@@ -25,6 +37,20 @@ export type Job = {
         sceneId: string;
         baseId: string;
         excerpt: string;
+      }
+    | {
+        skill: "prose-refine";
+        sceneId: string;
+        baseId: string;
+        title: string;
+        text: string;
+      }
+    | {
+        skill: "dialogue-review";
+        sceneId: string;
+        baseId: string;
+        title: string;
+        text: string;
       };
 };
 export type Instructions = { system: string; data: string; schema: Record<string, unknown> };

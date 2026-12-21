@@ -265,6 +265,7 @@ export function Write(props: WriterProps) {
         )}
         {proseOpen && prose && (
           <ProseCraft
+            {...props}
             report={prose}
             format={book.project.format}
             index={activeProseIndex}
@@ -419,17 +420,26 @@ const PROSE_LABELS: Record<ProseCategory, string> = {
 };
 
 function ProseCraft({
+  book,
+  scene,
+  drafts,
+  thread,
+  catalog,
+  onChat,
   report,
   format,
   index,
   text,
-}: {
+}: WriterProps & {
   report: ProseReport;
   format: string;
   index: number;
   text: string;
 }) {
   const { metrics, notes } = report;
+  const { run, busy } = useAction();
+  const model = catalog.models.find((m) => m.id === thread?.modelId);
+  const active = book.runs.find((r) => r.threadId === thread?.id && r.status === "running");
   const note = notes[index];
   const paragraph = note
     ? text
@@ -437,6 +447,25 @@ function ProseCraft({
         .split("\n")
         .filter((line) => line.trim()).length
     : 0;
+  const requestReview = (skill: "prose-refine" | "dialogue-review") =>
+    run(async () => {
+      if (!thread || !model) return;
+      const currentText = drafts.value(scene).doc.text;
+      if (!(await drafts.flush())) return;
+      const latest = session.snapshot().book?.scenes.find((s) => s.sceneId === scene.sceneId);
+      if (!latest || latest.doc.text !== currentText)
+        throw Error("The scene has changed. Check the current version.");
+      await session.dispatch({
+        type: "editorial.review",
+        projectId: book.project.id,
+        sceneId: scene.sceneId,
+        baseId: latest.id,
+        threadId: thread.id,
+        modelId: model.id,
+        skill,
+      });
+      onChat();
+    });
   return (
     <section className="check-body" aria-label="Prose craft">
       <div className="prose-metrics">
@@ -477,6 +506,48 @@ function ProseCraft({
               ? "No narration echoes or filter notes found. Prose sentence-cadence checks stay off for poetry."
               : "No rhythm echoes, close repetitions, or filter-verb habits flagged in this scene."}
         </p>
+      )}
+      {metrics.words > 0 && (
+        <div className="prose-actions">
+          {model && model.provider !== "local" && (
+            <p className="hint">
+              {model.name} receives this scene and your voice preferences, returning notes in the thread
+              without editing prose.
+            </p>
+          )}
+          <div className="action-row">
+            {active ? (
+              <Button size="sm" variant="outline" onClick={onChat}>
+                <LoaderCircle className="animate-spin" />
+                View activity
+              </Button>
+            ) : model ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => requestReview("prose-refine")}
+                >
+                  <Sparkles />
+                  Review prose
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => requestReview("dialogue-review")}
+                >
+                  Review dialogue
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" variant="outline" onClick={onChat}>
+                {thread ? "Choose a model" : "Start a thread"}
+              </Button>
+            )}
+          </div>
+        </div>
       )}
     </section>
   );

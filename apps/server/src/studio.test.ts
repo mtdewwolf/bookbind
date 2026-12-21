@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { currentCanon } from "@bookbind/core";
 import { diagnose } from "@bookbind/core/compiler";
 import type { Command, Scene } from "@bookbind/core/protocol";
-import { extract } from "./agents/providers";
+import { extract, Providers } from "./agents/providers";
 import type { Provider } from "./agents/types";
 import { Studio } from "./studio";
 
@@ -12,9 +12,15 @@ const engine: Provider = {
     return { providers: [], models: [{ id: modelId, name: "Rules", provider: "local" }] };
   },
   async generate(_model, { task }) {
-    return task.skill === "discover"
-      ? extract(task.text)
-      : { replacement: task.diagnostic.expected, rationale: "This matches the approved fact." };
+    if (task.skill === "discover") return extract(task.text);
+    if (task.skill === "continuity-check")
+      return { replacement: task.diagnostic.expected, rationale: "This matches the approved fact." };
+    return {
+      summary: `Editorial review of ${task.title}.`,
+      strengths: ["Clear imagery."],
+      suggestions: [],
+      question: "",
+    };
   },
 };
 const studios: Studio[] = [];
@@ -305,4 +311,73 @@ test("one atomic settings command cannot silently overwrite newer book or voice 
   await expect(send({ ...settings, title: "Stale" })).rejects.toThrow(/settings/);
   expect(read().project).toMatchObject({ title: settings.title, format: settings.format });
   expect(read().voice).toEqual(settings.voice);
+});
+
+test("editorial prose and dialogue reviews require the latest non-empty scene and never mutate prose", async () => {
+  const { studio, context, send, read } = await setup(new Providers());
+  const emptyId = (await send({ type: "scene.create", projectId: context.projectId, title: "Blank" }))
+    .id;
+  const emptyHead = read().scenes.find((s) => s.sceneId === emptyId);
+  if (!emptyHead) throw new Error("Missing blank scene.");
+  await expect(
+    send({
+      type: "editorial.review",
+      ...context,
+      sceneId: emptyId,
+      baseId: emptyHead.id,
+      skill: "prose-refine",
+    }),
+  ).rejects.toThrow(/at least a few words/i);
+
+  const originalText = "Mira saw that the tide was rising.\n\n“Leave the lantern,” she said.";
+  const sceneId = (
+    await send({
+      type: "scene.create",
+      projectId: context.projectId,
+      title: "Tidewall",
+      doc: { text: originalText, marks: [] },
+    })
+  ).id;
+  const head = read().scenes.find((s) => s.sceneId === sceneId);
+  if (!head) throw new Error("Missing scene.");
+
+  await expect(
+    send({
+      type: "editorial.review",
+      ...context,
+      sceneId,
+      baseId: emptyHead.id,
+      skill: "prose-refine",
+    }),
+  ).rejects.toThrow(/changed/i);
+
+  await send({
+    type: "editorial.review",
+    ...context,
+    sceneId,
+    baseId: head.id,
+    skill: "prose-refine",
+  });
+  await studio.idle();
+  await send({
+    type: "editorial.review",
+    ...context,
+    sceneId,
+    baseId: head.id,
+    skill: "dialogue-review",
+  });
+  await studio.idle();
+
+  const after = read();
+  expect(after.scenes.find((s) => s.sceneId === sceneId)?.doc.text).toBe(originalText);
+  expect(after.runs.map((r) => [r.skill, r.status])).toEqual([
+    ["prose-refine", "completed"],
+    ["dialogue-review", "completed"],
+  ]);
+  expect(after.messages.some((m) => m.role === "agent" && m.text.includes("Offline prose scan"))).toBe(
+    true,
+  );
+  expect(
+    after.messages.some((m) => m.role === "agent" && m.text.includes("Offline dialogue scan")),
+  ).toBe(true);
 });

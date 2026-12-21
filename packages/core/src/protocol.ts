@@ -42,7 +42,7 @@ export const run = z.strictObject({
   id,
   threadId: id,
   modelId,
-  skill: z.enum(["discover", "continuity-check"]),
+  skill: z.enum(["discover", "continuity-check", "prose-refine", "dialogue-review"]),
   createdAt: timestamp,
   status: z.enum(["running", "cancelled", "failed", "interrupted", "completed"]),
   error: z.string().max(500).nullable(),
@@ -154,6 +154,13 @@ export const command = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("scene.restore"), ...current, sourceId: id }),
   z.strictObject({ type: z.literal("scene.fork"), ...scope, sourceId: id, title }),
   z.strictObject({ type: z.literal("correction.request"), ...finding, threadId: id, modelId }),
+  z.strictObject({
+    type: z.literal("editorial.review"),
+    ...current,
+    threadId: id,
+    modelId,
+    skill: z.enum(["prose-refine", "dialogue-review"]),
+  }),
   z.strictObject({ type: z.literal("exception.add"), ...finding, reason: exception.shape.reason }),
   z.strictObject({ type: z.literal("exception.remove"), ...scope, exceptionId: id }),
   z.strictObject({

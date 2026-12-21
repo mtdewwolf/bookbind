@@ -2,7 +2,7 @@ import { randomUUID as uuid } from "node:crypto";
 import { addAbortListener } from "node:events";
 import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
 import { Providers } from "./agents/providers";
-import { instructions, skills } from "./agents/skills";
+import { formatEditorialReview, instructions, skills } from "./agents/skills";
 import type { Job, Provider } from "./agents/types";
 import { restoreCopy } from "./archive";
 import { editCanon, editScene, inspect } from "./editing";
@@ -17,7 +17,7 @@ function threadOf(book: Book, id: string) {
 function begin(
   db: Library,
   book: Book,
-  cmd: Extract<Command, { type: "idea.submit" | "correction.request" }>,
+  cmd: Extract<Command, { type: "idea.submit" | "correction.request" | "editorial.review" }>,
 ): Job {
   const thread = threadOf(book, cmd.threadId);
   if (thread.modelId !== cmd.modelId) throw new Rejected("Confirm your selected model before sending.");
@@ -29,6 +29,23 @@ function begin(
     task = { skill: "discover", text: cmd.text };
     text = cmd.text;
     if (thread.note?.text === text) delete thread.note;
+  } else if (cmd.type === "editorial.review") {
+    const scene = db.head(book.project.id, cmd.sceneId);
+    if (scene.id !== cmd.baseId)
+      throw new Rejected("This scene has changed. Save or refresh before requesting a review.");
+    if (!scene.doc.text.trim())
+      throw new Rejected("Write at least a few words in this scene before requesting a review.");
+    task = {
+      skill: cmd.skill,
+      sceneId: cmd.sceneId,
+      baseId: scene.id,
+      title: scene.title,
+      text: scene.doc.text,
+    };
+    text =
+      cmd.skill === "prose-refine"
+        ? `Requested a prose review of “${scene.title}”.`
+        : `Requested a dialogue review of “${scene.title}”.`;
   } else {
     const { scene, diagnostic } = inspect(db, book, cmd);
     if (
@@ -93,6 +110,9 @@ function resolveResult(db: Library, book: Book, run: Run, task: Job["task"], raw
         origin: "agent",
       });
     }
+  } else if (task.skill === "prose-refine" || task.skill === "dialogue-review") {
+    const data = skills[task.skill].output.parse(raw);
+    text = formatEditorialReview(data);
   } else {
     const data = skills["continuity-check"].output.parse(raw);
     if (data.replacement !== task.diagnostic.expected)
@@ -230,7 +250,8 @@ export class Studio {
           break;
         }
         case "idea.submit":
-        case "correction.request": {
+        case "correction.request":
+        case "editorial.review": {
           if (this.active.size >= 4)
             throw new Rejected("Four runs are already active. Wait for one to finish.");
           const job = begin(db, book, cmd);

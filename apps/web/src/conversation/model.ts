@@ -211,7 +211,29 @@ export function formatTime(timestamp: number): string {
 export function resolveActivityStage(run: Run, progress: Record<string, string>): string {
   const stage = progress[run.id]?.trim();
   if (stage) return stage;
-  return run.skill === "continuity-check" ? "Checking scene continuity…" : "Reading your note…";
+  switch (run.skill) {
+    case "continuity-check":
+      return "Checking scene continuity…";
+    case "prose-refine":
+      return "Reviewing scene prose…";
+    case "dialogue-review":
+      return "Reviewing scene dialogue…";
+    default:
+      return "Reading your note…";
+  }
+}
+
+export function formatSkillRole(skill: Run["skill"] | undefined): string {
+  switch (skill) {
+    case "continuity-check":
+      return "Continuity";
+    case "prose-refine":
+      return "Prose editor";
+    case "dialogue-review":
+      return "Dialogue editor";
+    default:
+      return "Story partner";
+  }
 }
 
 export function resolveRunFailureCopy(run: Run): string {
