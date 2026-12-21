@@ -1,5 +1,6 @@
 import { buildStoryMap } from "@bookbind/core/graph";
 import type { Snapshot } from "@bookbind/core/protocol";
+import { analyzeTimelineContinuity } from "@bookbind/core/timeline";
 import { ArrowRight, BookCheck, CircleAlert, Network } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Button } from "../ui/button";
@@ -13,6 +14,7 @@ type Props = {
 
 export function StoryMap({ book, onOpenScene, onOpenEntry }: Props) {
   const map = useMemo(() => buildStoryMap(book), [book]);
+  const continuity = useMemo(() => analyzeTimelineContinuity(book), [book]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const nodesById = useMemo(() => new Map(map.nodes.map((node) => [node.id, node])), [map.nodes]);
   const selected = (selectedId ? nodesById.get(selectedId) : undefined) ?? map.nodes[0];
@@ -39,7 +41,55 @@ export function StoryMap({ book, onOpenScene, onOpenEntry }: Props) {
             <strong>{map.summary.unresolvedIssues}</strong> continuity{" "}
             {map.summary.unresolvedIssues === 1 ? "issue" : "issues"}
           </span>
+          {continuity.issues.length > 0 && (
+            <span>
+              <strong>{continuity.issues.length}</strong> cross-scene{" "}
+              {continuity.issues.length === 1 ? "note" : "notes"}
+            </span>
+          )}
         </div>
+
+        {continuity.issues.length > 0 && (
+          <div className="story-map-section">
+            <div className="story-map-section-head">
+              <h3>Cross-scene continuity</h3>
+              <span className="hint">
+                Deterministic transitions and character-arc checks across ordered scenes.
+              </span>
+            </div>
+            <ul className="story-map-timeline">
+              {continuity.issues.map((issue) => (
+                <li className="story-map-scene" key={issue.id}>
+                  <div className="story-map-scene-head">
+                    <div className="story-map-scene-title">
+                      <span className="story-map-chip">
+                        {issue.toOrder
+                          ? `Scene ${String(issue.fromOrder).padStart(2, "0")} → ${String(issue.toOrder).padStart(2, "0")}`
+                          : `From scene ${String(issue.fromOrder).padStart(2, "0")}`}
+                      </span>
+                      <strong>{issue.entityName}</strong>
+                    </div>
+                    <div className="action-row">
+                      <Button size="sm" variant="ghost" onClick={() => onOpenEntry(issue.entityId)}>
+                        Story bible
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => onOpenScene(issue.toSceneId ?? issue.fromSceneId)}
+                      >
+                        Open scene
+                        <ArrowRight size={14} />
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="story-map-excerpt">{issue.message}</p>
+                  <p className="hint">{issue.suggestion}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <div className="story-map-section">
           <div className="story-map-section-head">

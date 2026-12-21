@@ -11,7 +11,8 @@
     "./prose": "./src/prose.ts",
     "./protocol": "./src/protocol.ts",
     "./client": "./src/client.ts",
-    "./publishing": "./src/publishing.ts"
+    "./publishing": "./src/publishing.ts",
+    "./timeline": "./src/timeline.ts"
   },
   "dependencies": {
     "zod": "4.6.7"
