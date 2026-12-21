@@ -326,3 +326,104 @@ test("matches accented names without matching their extensions", () => {
   expect(diagnosticsFor("José had blue eyes.", [jose])).toHaveLength(1);
   expect(diagnosticsFor("Joséphine had blue eyes.", [jose])).toEqual([]);
 });
+
+// ---------------------------------------------------------------------------
+// Clear statements embedded in prose
+// ---------------------------------------------------------------------------
+
+test("detects an embedded eye colour statement in prose", () => {
+  const text = "Mira’s eyes were green in the light.";
+  const ds = diagnosticsFor(text, [mira([{ key: "eyes", value: "blue" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.actual).toBe("green");
+  expect(d.from).toBe(text.indexOf("green"));
+  expect(text.slice(d.from, d.to)).toBe("green");
+});
+
+test("detects an embedded hair colour statement in prose", () => {
+  const text = "Mira’s hair was red as she entered.";
+  const ds = diagnosticsFor(text, [mira([{ key: "hair", value: "brown" }])]);
+  expect(ds).toHaveLength(1);
+  const d = ds[0] as Diagnostic;
+  expect(d.actual).toBe("red");
+  expect(text.slice(d.from, d.to)).toBe("red");
+});
+
+test("preserves shade modifiers embedded in prose", () => {
+  expect(
+    diagnosticsFor("Mira had dark green eyes in the dim room.", [
+      mira([{ key: "eyes", value: "green" }]),
+    ]),
+  ).toEqual([]);
+  const ds = diagnosticsFor("Mira had dark green eyes in the dim room.", [
+    mira([{ key: "eyes", value: "blue" }]),
+  ]);
+  expect(ds).toHaveLength(1);
+  expect((ds[0] as Diagnostic).actual).toBe("dark green");
+});
+
+test("replaces only the wrong colour embedded in prose", () => {
+  const text = "Mira’s eyes were green in the light.";
+  const d = diagnosticsFor(text, [mira([{ key: "eyes", value: "blue" }])])[0] as Diagnostic;
+  expect(applyReplacement(doc(text), d, "blue").text).toBe("Mira’s eyes were blue in the light.");
+});
+
+test("computes offsets after emoji for an embedded colour statement", () => {
+  const text = "🌟 Mira’s eyes were green in the light.";
+  const d = diagnosticsFor(text, [mira([{ key: "eyes", value: "blue" }])])[0] as Diagnostic;
+  expect(text.slice(d.from, d.to)).toBe("green");
+  expect(d.from).toBe(text.indexOf("green"));
+});
+
+// ---------------------------------------------------------------------------
+// False positive guards for prose-embedded colour
+// ---------------------------------------------------------------------------
+
+test("does not treat a colour-state idiom as an assertion", () => {
+  expect(
+    diagnosticsFor("Mira’s eyes were green with envy.", [mira([{ key: "eyes", value: "blue" }])]),
+  ).toEqual([]);
+});
+
+test("does not treat a colour belonging to another noun as the eyes", () => {
+  expect(
+    diagnosticsFor("Mira’s eyes were on the green door.", [mira([{ key: "eyes", value: "blue" }])]),
+  ).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Performance: an ordinary 50k-character scene
+// ---------------------------------------------------------------------------
+
+test("profiles an ordinary 50k-character scene", () => {
+  const seed = "Mira’s eyes were green in the light. Mira’s hair was red as she entered. ";
+  const filler =
+    "The room stayed quiet while dust drifted past the window. " +
+    "She counted the books on the shelf and waited for the morning. ";
+  const unit = seed + filler;
+  const target = 50_000;
+  const units = Math.floor(target / unit.length);
+  let text = "";
+  for (let i = 0; i < units; i++) text += unit;
+  text += " ".repeat(target - text.length);
+
+  const start = performance.now();
+  const ds = diagnose(text, [
+    mira([
+      { key: "eyes", value: "blue" },
+      { key: "hair", value: "brown" },
+    ]),
+  ]);
+  const elapsed = performance.now() - start;
+
+  expect(ds).toHaveLength(units * 2);
+  for (const d of ds) {
+    expect(text.slice(d.from, d.to)).toBe(d.actual);
+  }
+  expect(ds.filter((d) => d.key === "eyes")).toHaveLength(units);
+  expect(ds.filter((d) => d.key === "hair")).toHaveLength(units);
+  // Generous regression bound against accidental quadratic rescans.
+  expect(elapsed).toBeLessThan(5_000);
+  console.log(`50k scene: ${ds.length} diagnostics in ${elapsed.toFixed(1)}ms`);
+});

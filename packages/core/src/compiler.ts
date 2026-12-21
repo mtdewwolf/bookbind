@@ -236,6 +236,36 @@ function isColorPhrase(phrase: string): boolean {
   return true;
 }
 
+// Extract the leading colour phrase from a captured span so that trailing
+// prose ("in the light", "as she entered") is dropped and only the colour
+// itself is compared and replaced. Returns null when the captured words do not
+// resolve to a clear colour phrase, including the "colour with <state>" idiom
+// (e.g. "green with envy"), which is a metaphor rather than a physical colour.
+function colorPhrase(phrase: string): string | null {
+  const words = phrase
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 0);
+  if (words.length === 0) return null;
+  let end = words.length;
+  while (end > 0) {
+    const word = (words[end - 1] ?? "").toLowerCase();
+    if (COLORS.has(word) || MODIFIERS.has(word)) break;
+    end--;
+  }
+  if (end === 0) return null;
+  // "green with envy" (and similar) read as an emotional state, not a colour.
+  if (end < words.length && (words[end] ?? "").toLowerCase() === "with") return null;
+  const kept = words.slice(0, end);
+  const last = (kept[kept.length - 1] ?? "").toLowerCase();
+  if (!COLORS.has(last)) return null;
+  for (const word of kept) {
+    const lower = word.toLowerCase();
+    if (!COLORS.has(lower) && !MODIFIERS.has(lower)) return null;
+  }
+  return kept.join(" ");
+}
+
 // Normalise an age value to a canonical decimal string, or null when it is
 // not a plain integer (e.g. "seventeen", "young") and therefore not
 // comparable without real number-word understanding.
@@ -407,9 +437,16 @@ export function diagnose(text: string, entities: readonly Canon[]): Diagnostic[]
       for (const pattern of patterns) {
         if (pattern.key !== fact.key) continue;
         for (const match of text.matchAll(pattern.re)) {
-          const actual = match[1];
-          if (actual === undefined) continue;
-          const from = match.index + match[0].lastIndexOf(actual);
+          const captured = match[1];
+          if (captured === undefined) continue;
+
+          // Restrict a colour capture to its leading colour phrase so trailing
+          // prose ("in the light", "as she entered") is not mistaken for part
+          // of the colour. Age captures are already a bare integer.
+          const actual = fact.key === "age" ? captured : colorPhrase(captured);
+          if (actual === null) continue;
+
+          const from = match.index + match[0].lastIndexOf(captured);
           const to = from + actual.length;
           if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
 
