@@ -175,6 +175,14 @@ export class Library {
       .get(projectId, sceneId);
     return scene.parse(JSON.parse(requireValue(row, "Scene not found in this book.").body));
   }
+  revisionScenes(projectId: string): Map<string, string> {
+    const rows = this.db
+      .query<{ id: string; scene_id: string }, [string]>(
+        "SELECT id, scene_id FROM revisions WHERE project_id=?",
+      )
+      .all(projectId);
+    return new Map(rows.map((row) => [row.id, row.scene_id]));
+  }
   snapshot(id: string): Snapshot {
     const data = this.get(id);
     const revisions = this.db

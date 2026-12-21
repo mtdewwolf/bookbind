@@ -509,3 +509,24 @@ test("bookHtml and bookEpub strip XML-invalid C0 control characters while preser
   expect(chapter).not.toContain("\x1F");
   assertWellFormed(chapter);
 });
+
+test("bookHtml and bookEpub preserve astral emoji when a mark boundary lands mid-surrogate-pair", () => {
+  const s = scene({
+    title: "Astral Split",
+    text: "Start 😀 end 🎉 tail",
+    marks: [
+      { type: "bold", from: 0, to: 7 },
+      { type: "italic", from: 7, to: 13 },
+    ],
+  });
+  const book = makeSnapshot({ scenes: [s] });
+  const html = bookHtml(book);
+  expect(html).not.toContain("\uFFFD");
+  expect(html).toContain("<strong>Start 😀</strong>");
+  expect(html).toContain("🎉");
+
+  const chapter = new TextDecoder().decode(parseZip(bookEpub(book)).get("OEBPS/scene-001.xhtml"));
+  expect(chapter).not.toContain("\uFFFD");
+  expect(chapter).toContain("<strong>Start 😀</strong>");
+  assertWellFormed(chapter);
+});

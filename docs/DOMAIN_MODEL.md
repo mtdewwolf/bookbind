@@ -41,7 +41,7 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
 
 ## Illustrated spread contract (`bookbind.spread/1`)
 
-`packages/core/src/layout.ts` establishes the portable schema and deterministic preflight validator (`preflightSpread`) for illustrated picture books, comics (LTR/RTL), and reference sheets, persisted alongside each book in SQLite (`spread.create`, `spread.save`, `spread.delete`) and `bookbind/1` archives (with full ID/reference re-keying on restore) and edited in the Storyboard workspace (`apps/web/src/storyboard/Storyboard.tsx`):
+`packages/core/src/layout.ts` establishes the portable schema and deterministic preflight validator (`preflightSpread`) for illustrated picture books, comics (LTR/RTL), and reference sheets, persisted alongside each book in SQLite (`spread.create`, `spread.save` with optimistic base checking, `spread.delete`) and `bookbind/1` archives (validating project ownership, scene/revision and canon links, and internal panel/layer/style/reading-order references, and re-keying `projectId` onto the restored independent copy) and edited in the Storyboard workspace (`apps/web/src/storyboard/Storyboard.tsx`):
 
 - Physical print geometry (`trim`, `bleed`, `gutter`, `safeMargin`, single/double spreads).
 - Content-addressed raster assets (`sha256:...`, rejecting raw paths, SVG, and executable URIs) with provenance and rights tracking.

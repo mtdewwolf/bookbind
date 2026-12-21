@@ -173,7 +173,7 @@ export const command = z.discriminatedUnion("type", [
     direction: z.enum(readingDirections).optional(),
     sceneId: id.optional(),
   }),
-  z.strictObject({ type: z.literal("spread.save"), ...scope, spread }),
+  z.strictObject({ type: z.literal("spread.save"), ...scope, spread, base: spread }),
   z.strictObject({ type: z.literal("spread.delete"), ...scope, spreadId: id }),
   z.strictObject({ type: z.literal("correction.request"), ...finding, threadId: id, modelId }),
   z.strictObject({

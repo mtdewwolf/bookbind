@@ -6,7 +6,7 @@ import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/
 import { Providers } from "./agents/providers";
 import { formatEditorialReview, instructions, skills } from "./agents/skills";
 import type { Job, Provider } from "./agents/types";
-import { restoreCopy } from "./archive";
+import { restoreCopy, validateSpreadReferences } from "./archive";
 import { editCanon, editScene, inspect } from "./editing";
 import { Library, Rejected, requireValue } from "./library";
 
@@ -427,11 +427,21 @@ export class Studio {
           break;
         }
         case "spread.save": {
-          if (cmd.spread.projectId !== projectId)
-            throw new Rejected("Spread does not belong to this book.");
           const spreads = book.spreads ?? [];
           const index = spreads.findIndex((item) => item.id === cmd.spread.id);
           if (index < 0) throw new Rejected("Spread not found in this book.");
+          if (JSON.stringify(spreads[index]) !== JSON.stringify(cmd.base))
+            throw new Rejected("This spread changed elsewhere. Reload it before saving.");
+          const canonVersions = new Set(book.canon.map((entry) => `${entry.id}/${entry.version}`));
+          const canonEntities = new Set(book.canon.map((entry) => entry.id));
+          validateSpreadReferences(
+            cmd.spread,
+            projectId,
+            db.revisionScenes(projectId),
+            canonVersions,
+            canonEntities,
+            "Spread",
+          );
           book.spreads = spreads.map((item, i) => (i === index ? cmd.spread : item));
           id = cmd.spread.id;
           break;

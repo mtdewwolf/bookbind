@@ -382,3 +382,25 @@ test("bookDocx is deterministic byte-for-byte for the same snapshot", () => {
   expect(first).toEqual(second);
   expect(Buffer.from(first).equals(Buffer.from(second))).toBe(true);
 });
+
+test("mid-surrogate-pair mark boundaries keep astral emoji intact without U+FFFD corruption", () => {
+  const text = "Start 😀 end 🎉 tail";
+  const book = makeSnapshot({
+    scenes: [
+      scene({
+        title: "Emoji Boundary",
+        text,
+        marks: [
+          { type: "bold", from: 0, to: 7 },
+          { type: "italic", from: 7, to: 13 },
+        ],
+      }),
+    ],
+  });
+  const document = readPart(parseZip(bookDocx(book)), "word/document.xml");
+
+  expect(document).not.toContain("\uFFFD");
+  expect(document).toContain("Start 😀");
+  expect(document).toContain("🎉");
+  assertWellFormed(document);
+});

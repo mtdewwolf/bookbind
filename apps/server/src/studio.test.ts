@@ -442,8 +442,34 @@ test("illustrated spreads persist, pass preflight, re-key on archive restore, an
     type: "spread.save",
     projectId: context.projectId,
     spread: { ...created, direction: "rtl" },
+    base: created,
   });
-  expect(read().spreads?.find((item) => item.id === spreadId)?.direction).toBe("rtl");
+  const updated = read().spreads?.find((item) => item.id === spreadId);
+  expect(updated?.direction).toBe("rtl");
+
+  // Stale base must fail closed instead of silently clobbering newer edits.
+  await expect(
+    send({
+      type: "spread.save",
+      projectId: context.projectId,
+      spread: { ...created, title: "Stale write" },
+      base: created,
+    }),
+  ).rejects.toThrow(/changed elsewhere/i);
+
+  // Forged internal references must fail closed.
+  if (!updated) throw new Error("Missing updated spread.");
+  await expect(
+    send({
+      type: "spread.save",
+      projectId: context.projectId,
+      spread: {
+        ...updated,
+        readingOrder: [...updated.readingOrder, { targetType: "panel", targetId: crypto.randomUUID() }],
+      },
+      base: updated,
+    }),
+  ).rejects.toThrow(/unknown item/i);
 
   const copyId = (
     await send({

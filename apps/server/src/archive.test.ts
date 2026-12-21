@@ -847,4 +847,120 @@ describe("restoreCopy", () => {
       expect(() => restoreCopy(input)).toThrow(Rejected);
     }
   });
+
+  test("rejects illustrated spreads with forged or dangling scene, canon, panel, style, or reading-order links", () => {
+    const validSpread = (input: Archive) => {
+      const panelId = uuid();
+      const styleId = uuid();
+      const letterId = uuid();
+      const rev = at(input.revisions, 0);
+      const canon = at(input.book.canon, 0);
+      return {
+        schema: "bookbind.spread/1" as const,
+        id: uuid(),
+        projectId: input.book.project.id,
+        spreadNumber: 1,
+        title: "Opening Spread",
+        kind: "comic" as const,
+        direction: "ltr" as const,
+        page: {
+          unit: "mm" as const,
+          pages: "double" as const,
+          trim: { width: 340, height: 260 },
+          bleed: { top: 3, right: 3, bottom: 3, left: 3 },
+          gutter: 16,
+          safeMargin: 12,
+        },
+        assets: [],
+        panels: [
+          {
+            id: panelId,
+            name: "Panel 1",
+            role: "scene" as const,
+            bounds: { x: 12, y: 12, width: 140, height: 236 },
+            bleed: false,
+          },
+        ],
+        layers: [],
+        typography: {
+          styles: [
+            {
+              id: styleId,
+              name: "Dialogue",
+              family: "Source Sans 3",
+              sizePt: 11,
+              lineHeight: 1.3,
+              tracking: 0,
+              weight: "regular" as const,
+              italic: false,
+              align: "left" as const,
+              uppercase: false,
+            },
+          ],
+        },
+        lettering: [
+          {
+            id: letterId,
+            kind: "dialogue" as const,
+            panelId,
+            layerId: null,
+            styleId,
+            speakerEntityId: canon.id,
+            text: "Hello",
+            bounds: { x: 18, y: 20, width: 80, height: 24 },
+          },
+        ],
+        readingOrder: [
+          { targetType: "panel" as const, targetId: panelId },
+          { targetType: "lettering" as const, targetId: letterId },
+        ],
+        links: {
+          scenes: [{ sceneId: rev.sceneId, revisionId: rev.id, role: "primary" as const }],
+          canon: [{ entityId: canon.id, kind: canon.kind, version: canon.version }],
+        },
+        characterStates: [],
+      };
+    };
+
+    const valid = backup();
+    valid.book.spreads = [validSpread(valid)];
+    const restored = restoreCopy(valid);
+    expect(restored.book.spreads?.[0]?.projectId).toBe(restored.book.project.id);
+
+    rejectsAll([
+      (input) => {
+        const s = validSpread(input);
+        s.links.scenes[0] = { sceneId: uuid(), revisionId: uuid(), role: "primary" };
+        input.book.spreads = [s];
+      },
+      (input) => {
+        const s = validSpread(input);
+        s.links.canon[0] = { entityId: uuid(), kind: "character", version: 99 };
+        input.book.spreads = [s];
+      },
+      (input) => {
+        const s = validSpread(input);
+        const l = at(s.lettering, 0);
+        l.panelId = uuid();
+        input.book.spreads = [s];
+      },
+      (input) => {
+        const s = validSpread(input);
+        const l = at(s.lettering, 0);
+        l.styleId = uuid();
+        input.book.spreads = [s];
+      },
+      (input) => {
+        const s = validSpread(input);
+        const l = at(s.lettering, 0);
+        l.speakerEntityId = uuid();
+        input.book.spreads = [s];
+      },
+      (input) => {
+        const s = validSpread(input);
+        s.readingOrder.push({ targetType: "panel", targetId: uuid() });
+        input.book.spreads = [s];
+      },
+    ]);
+  });
 });

@@ -37,7 +37,7 @@ export type ThreadLineage = z.infer<typeof threadLineage>;
 export const compactionBrief = z.strictObject({
   threadId: id,
   threadTitle: title,
-  ancestorTitles: z.array(title),
+  ancestorTitles: z.array(title).max(16),
   establishedCanon: z
     .array(
       z.strictObject({
@@ -170,19 +170,27 @@ export function buildThreadLineage(book: Snapshot): ThreadLineage {
   const rootIds: string[] = [];
   const visited = new Set<string>();
 
-  const visit = (thread: Thread, depth: number): void => {
-    if (visited.has(thread.id)) return;
-    visited.add(thread.id);
-    nodes.push(buildNode(thread, depth));
-    for (const child of children.get(thread.id) ?? []) {
-      visit(child, depth + 1);
+  const visit = (rootThread: Thread): void => {
+    const stack: Array<{ thread: Thread; depth: number }> = [{ thread: rootThread, depth: 0 }];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (!current || visited.has(current.thread.id)) continue;
+      visited.add(current.thread.id);
+      nodes.push(buildNode(current.thread, current.depth));
+      const list = children.get(current.thread.id) ?? [];
+      for (let index = list.length - 1; index >= 0; index--) {
+        const child = list[index];
+        if (child && !visited.has(child.id)) {
+          stack.push({ thread: child, depth: current.depth + 1 });
+        }
+      }
     }
   };
 
   for (const root of roots) {
     if (visited.has(root.id)) continue;
     rootIds.push(root.id);
-    visit(root, 0);
+    visit(root);
   }
 
   // Any thread left unvisited belongs to a parent chain cycle; break it
@@ -190,7 +198,7 @@ export function buildThreadLineage(book: Snapshot): ThreadLineage {
   for (const thread of book.threads) {
     if (visited.has(thread.id)) continue;
     rootIds.push(thread.id);
-    visit(thread, 0);
+    visit(thread);
   }
 
   return threadLineage.parse({
@@ -216,7 +224,7 @@ function ancestorTitlesOf(threadsById: ReadonlyMap<string, Thread>, thread: Thre
     parentId = parent.parentId;
   }
   titles.reverse();
-  return titles;
+  return titles.length > 16 ? titles.slice(-16) : titles;
 }
 
 interface LineageSegment {
@@ -256,13 +264,14 @@ function completedLineageMessages(
   thread: Thread,
 ): Message[] {
   const segments = lineageSegments(threadsById, thread, book.messages.length);
+  const segmentByThread = new Map(segments.map((item) => [item.threadId, item]));
   const runsById = new Map(book.runs.map((run) => [run.id, run]));
   const entries: Array<{ message: Message; index: number }> = [];
 
   for (let index = 0; index < book.messages.length; index++) {
     const message = book.messages[index];
     if (!message) continue;
-    const segment = segments.find((item) => item.threadId === message.threadId);
+    const segment = segmentByThread.get(message.threadId);
     if (!segment) continue;
     if (index >= segment.limit) continue;
     if (segment.cutoff !== null && message.createdAt >= segment.cutoff) continue;

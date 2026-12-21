@@ -156,6 +156,14 @@ function totalWords(book: Snapshot): number {
   return words;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
 /** Renders a manuscript into paragraphs of escaped `<p>` elements with clean,
  *  properly nested `<strong>` / `<em>` spans. Paragraph breaks (blank lines)
  *  become `</p><p>`, single newlines become `<br />`. */
@@ -220,6 +228,14 @@ function renderSceneBody(doc: Manuscript): string {
       text[end] !== "\n" &&
       (boldOn[end] === 1) === boldHere &&
       (italicOn[end] === 1) === italicHere
+    ) {
+      end++;
+    }
+    if (
+      end > cursor &&
+      end < length &&
+      isHighSurrogate(text.charCodeAt(end - 1)) &&
+      isLowSurrogate(text.charCodeAt(end))
     ) {
       end++;
     }
@@ -604,7 +620,9 @@ function buildZip(entries: ZipEntry[], dos: { time: number; date: number }): Uin
     localTotal += 30 + item.name.length + item.size;
     centralTotal += 46 + item.name.length;
   }
-  const buffer = new Uint8Array(localTotal + centralTotal + 22);
+  const total = localTotal + centralTotal + 22;
+  if (total > 0xffffffff) throw new Error("EPUB archive exceeds 4 GiB ZIP32 limit.");
+  const buffer = new Uint8Array(total);
   const view = new DataView(buffer.buffer);
   let cursor = 0;
   const offsets: number[] = [];

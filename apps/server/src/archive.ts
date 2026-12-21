@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Canon, established, type Manuscript } from "@bookbind/core";
 import { applyReplacement, matchesCanonFact } from "@bookbind/core/compiler";
+import type { Spread } from "@bookbind/core/layout";
 import {
   type Archive,
   type Change,
@@ -54,6 +55,85 @@ function sameManuscript(a: Manuscript, b: Manuscript): boolean {
       other !== undefined && mark.type === other.type && mark.from === other.from && mark.to === other.to
     );
   });
+}
+
+export function validateSpreadReferences(
+  item: Spread,
+  projectId: string,
+  revisionScenes: ReadonlyMap<string, string>,
+  canonVersions: ReadonlySet<string>,
+  canonEntities: ReadonlySet<string>,
+  label: string,
+): void {
+  if (item.projectId !== projectId) throw new Rejected(`${label} belongs to another project.`);
+
+  const panelIds = new Set<string>();
+  for (const panel of item.panels) {
+    if (panelIds.has(panel.id)) throw new Rejected(`${label} repeats a panel id.`);
+    panelIds.add(panel.id);
+  }
+  const assetIds = new Set<string>();
+  for (const asset of item.assets) {
+    if (assetIds.has(asset.id)) throw new Rejected(`${label} repeats an asset id.`);
+    assetIds.add(asset.id);
+  }
+  const styleIds = new Set<string>();
+  for (const style of item.typography.styles) {
+    if (styleIds.has(style.id)) throw new Rejected(`${label} repeats a style id.`);
+    styleIds.add(style.id);
+  }
+  const layerIds = new Set<string>();
+  for (const layer of item.layers) {
+    if (layerIds.has(layer.id)) throw new Rejected(`${label} repeats a layer id.`);
+    if (layer.panelId !== null && !panelIds.has(layer.panelId))
+      throw new Rejected(`${label} layer references an unknown panel.`);
+    if (layer.assetId !== null && !assetIds.has(layer.assetId))
+      throw new Rejected(`${label} layer references an unknown asset.`);
+    for (const entityId of layer.canonEntityIds) {
+      if (!canonEntities.has(entityId))
+        throw new Rejected(`${label} layer references an unknown canon entity.`);
+    }
+    layerIds.add(layer.id);
+  }
+  const letteringIds = new Set<string>();
+  for (const letter of item.lettering) {
+    if (letteringIds.has(letter.id)) throw new Rejected(`${label} repeats a lettering id.`);
+    if (letter.panelId !== null && !panelIds.has(letter.panelId))
+      throw new Rejected(`${label} lettering references an unknown panel.`);
+    if (letter.layerId !== null && !layerIds.has(letter.layerId))
+      throw new Rejected(`${label} lettering references an unknown layer.`);
+    if (!styleIds.has(letter.styleId))
+      throw new Rejected(`${label} lettering references an unknown style.`);
+    if (letter.speakerEntityId !== null && !canonEntities.has(letter.speakerEntityId))
+      throw new Rejected(`${label} lettering references an unknown speaker.`);
+    letteringIds.add(letter.id);
+  }
+  const seenOrder = new Set<string>();
+  for (const entry of item.readingOrder) {
+    const valid =
+      entry.targetType === "panel" ? panelIds.has(entry.targetId) : letteringIds.has(entry.targetId);
+    if (!valid) throw new Rejected(`${label} reading order references an unknown item.`);
+    const key = `${entry.targetType}:${entry.targetId}`;
+    if (seenOrder.has(key)) throw new Rejected(`${label} reading order repeats an item.`);
+    seenOrder.add(key);
+  }
+  for (const link of item.links.scenes) {
+    if (revisionScenes.get(link.revisionId) !== link.sceneId)
+      throw new Rejected(`${label} references an unknown scene revision.`);
+  }
+  for (const link of item.links.canon) {
+    if (!canonVersions.has(`${link.entityId}/${link.version}`))
+      throw new Rejected(`${label} references an unknown canon version.`);
+  }
+  for (const state of item.characterStates) {
+    if (
+      (state.panelId !== null && !panelIds.has(state.panelId)) ||
+      (state.layerId !== null && !layerIds.has(state.layerId)) ||
+      (state.referenceAssetId !== null && !assetIds.has(state.referenceAssetId)) ||
+      !canonVersions.has(`${state.entityId}/${state.canonVersion}`)
+    )
+      throw new Rejected(`${label} character state references an unknown target.`);
+  }
 }
 
 function verify(input: Archive): void {
@@ -212,10 +292,20 @@ function verify(input: Archive): void {
 
   if (book.spreads) {
     const spreadIds = new Set<string>();
+    const revisionScenes = new Map<string, string>();
+    for (const [revId, rev] of history) revisionScenes.set(revId, rev.sceneId);
+    const canonVersions = new Set<string>(canon.keys());
+    const canonEntities = new Set<string>(book.canon.map((entry) => entry.id));
     book.spreads.forEach((item, index) => {
       if (spreadIds.has(item.id)) throw new Rejected(`Archive spread ${index} repeats an id.`);
-      if (item.projectId !== book.project.id)
-        throw new Rejected(`Archive spread ${index} belongs to another project.`);
+      validateSpreadReferences(
+        item,
+        book.project.id,
+        revisionScenes,
+        canonVersions,
+        canonEntities,
+        `Archive spread ${index}`,
+      );
       spreadIds.add(item.id);
     });
   }

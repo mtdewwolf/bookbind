@@ -853,3 +853,30 @@ test("uses only established canon for unresolved diagnostics", () => {
   );
   expect(brief.unresolvedIssues).toBe(0);
 });
+
+test("handles deep thread chains iteratively without stack overflow and caps ancestorTitles at 16", () => {
+  const depth = 3000;
+  const threads: Thread[] = [];
+  let parentId: string | null = null;
+  for (let i = 0; i < depth; i++) {
+    const t = makeThread({
+      title: `Branch ${i}`,
+      parentId,
+      createdAt: 1_700_000_000_000 + i,
+    });
+    threads.push(t);
+    parentId = t.id;
+  }
+  const book = makeSnapshot({ threads });
+  const lineage = buildThreadLineage(book);
+  expect(lineage.totalBranches).toBe(depth);
+  expect(lineage.nodes[depth - 1]?.depth).toBe(depth - 1);
+
+  const leaf = threads[depth - 1];
+  expect(leaf).toBeDefined();
+  if (!leaf) return;
+  const brief = summarizeThreadContext(book, leaf.id);
+  expect(brief.ancestorTitles).toHaveLength(16);
+  expect(brief.ancestorTitles[0]).toBe(`Branch ${depth - 17}`);
+  expect(brief.ancestorTitles[15]).toBe(`Branch ${depth - 2}`);
+});

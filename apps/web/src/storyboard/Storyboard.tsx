@@ -37,6 +37,14 @@ const KIND_LABELS: Record<SpreadKind, string> = {
   "reference-sheet": "Reference sheet",
 };
 
+function truncateLabel(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end--;
+  return `${text.slice(0, end)}…`;
+}
+
 export function Storyboard({ book, onOpenScene }: Props) {
   const spreads = book.spreads ?? [];
   const [selectedId, setSelectedId] = useState<string>("");
@@ -74,14 +82,18 @@ export function Storyboard({ book, onOpenScene }: Props) {
 
   const hasStaleLinks = Boolean(preflight?.issues.some((issue) => issue.code === "stale-reference"));
 
-  const saveSpread = (next: Spread) =>
+  const saveSpread = (next: Spread) => {
+    if (!active) return;
+    const base = active;
     run(() =>
       session.dispatch({
         type: "spread.save",
         projectId: book.project.id,
         spread: next,
+        base,
       }),
     );
+  };
 
   const addPanel = () => {
     if (!active) return;
@@ -91,9 +103,40 @@ export function Storyboard({ book, onOpenScene }: Props) {
     const colWidth =
       pages === "double" ? (trim.width - gutter) / 2 - safeMargin - 4 : trim.width - safeMargin * 2;
     const onRight = pages === "double" && n % 2 === 0;
+    const sidePanels = active.panels.filter((p) =>
+      pages === "double" ? (onRight ? p.bounds.x >= trim.width / 2 : p.bounds.x < trim.width / 2) : true,
+    );
+    const tallest = sidePanels.reduce<Spread["panels"][number] | null>(
+      (best, candidate) => (!best || candidate.bounds.height > best.bounds.height ? candidate : best),
+      null,
+    );
+    const gap = 6;
+    if (tallest && tallest.bounds.height >= 44) {
+      const topHeight = Math.floor((tallest.bounds.height - gap) / 2);
+      const bottomHeight = tallest.bounds.height - topHeight - gap;
+      const nextPanels = active.panels.map((p) =>
+        p.id === tallest.id ? { ...p, bounds: { ...p.bounds, height: topHeight } } : p,
+      );
+      nextPanels.push({
+        id: panelId,
+        name: `Panel ${n}`,
+        role: "scene",
+        bounds: {
+          x: tallest.bounds.x,
+          y: tallest.bounds.y + topHeight + gap,
+          width: tallest.bounds.width,
+          height: bottomHeight,
+        },
+        bleed: false,
+      });
+      saveSpread({
+        ...active,
+        panels: nextPanels,
+        readingOrder: [...active.readingOrder, { targetType: "panel", targetId: panelId }],
+      });
+      return;
+    }
     const x = onRight ? (trim.width + gutter) / 2 + 4 : safeMargin;
-    const h = Math.max(40, Math.min(80, trim.height - safeMargin * 2));
-    const y = Math.min(safeMargin + ((n - 1) % 3) * 26, trim.height - safeMargin - h);
     const next: Spread = {
       ...active,
       panels: [
@@ -102,7 +145,12 @@ export function Storyboard({ book, onOpenScene }: Props) {
           id: panelId,
           name: `Panel ${n}`,
           role: "scene",
-          bounds: { x, y, width: Math.max(40, colWidth), height: h },
+          bounds: {
+            x,
+            y: safeMargin,
+            width: Math.max(40, colWidth),
+            height: Math.max(24, trim.height - safeMargin * 2),
+          },
           bleed: false,
         },
       ],
@@ -495,7 +543,7 @@ export function Storyboard({ book, onOpenScene }: Props) {
                     })}
                     {active.lettering.map((item) => {
                       const ord = orderIndex.get(`lettering:${item.id}`);
-                      const label = item.text.length > 26 ? `${item.text.slice(0, 25)}…` : item.text;
+                      const label = truncateLabel(item.text, 25);
                       return (
                         <g key={item.id}>
                           <rect
