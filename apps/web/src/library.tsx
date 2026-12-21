@@ -49,7 +49,11 @@ export function NewBook({ onDone }: { onDone?: () => void }) {
         Book format
         <span className="select-wrap">
           <BookOpen size={17} />
-          <select value={format} onChange={(e) => setFormat(e.target.value as Format)}>
+          <select
+            aria-label="Book format"
+            value={format}
+            onChange={(e) => setFormat(e.target.value as Format)}
+          >
             {formats.map((name) => (
               <option key={name} value={name}>
                 {name}
@@ -114,7 +118,7 @@ export function Welcome() {
       </div>
       <footer>
         <HardDrive size={15} />
-        Your library is saved on the connected computer.
+        Your work is saved automatically in your library.
       </footer>
     </main>
   );

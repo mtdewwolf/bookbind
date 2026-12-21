@@ -3,7 +3,7 @@ import type { JSONContent } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Bold, Italic, Redo2, Undo2 } from "lucide-react";
-import { type MouseEvent, useLayoutEffect, useMemo, useRef } from "react";
+import { type MouseEvent, type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 import { DiagnosticsPluginKey } from "./diagnosticsExtension.ts";
 import { createManuscriptExtensions } from "./extensions.ts";
 import {
@@ -24,6 +24,8 @@ export type ManuscriptEditorProps = {
   diagnostics: Diagnostic[];
   onDiagnostic: (item: Diagnostic) => void;
   readOnly?: boolean;
+  heading?: ReactNode;
+  tools?: ReactNode;
 };
 
 const DEFAULT_PLACEHOLDER = "Begin the scene…";
@@ -34,6 +36,8 @@ export function ManuscriptEditor({
   diagnostics,
   onDiagnostic,
   readOnly = false,
+  heading,
+  tools,
 }: ManuscriptEditorProps) {
   const onChangeRef = useRef(onChange);
   const onDiagnosticRef = useRef(onDiagnostic);
@@ -220,7 +224,8 @@ export function ManuscriptEditor({
   };
 
   const handleSurfaceMouseDown = (event: MouseEvent<HTMLDivElement>) => {
-    if (event.target instanceof Element && event.target.closest(".manuscript-content")) return;
+    if (event.target instanceof Element && event.target.closest(".manuscript-content, input, button"))
+      return;
     if (!editor || editor.isDestroyed || readOnly) return;
     event.preventDefault();
     editor.commands.focus("end");
@@ -286,12 +291,14 @@ export function ManuscriptEditor({
         </div>
         <div className="manuscript-toolbar-meta">
           <span className="manuscript-word-count">{wordLabel}</span>
+          {tools}
         </div>
       </div>
 
       {/* biome-ignore lint/a11y/noStaticElementInteractions: clicking empty margin below prose focuses the editor */}
       <div className="manuscript-surface" onMouseDown={handleSurfaceMouseDown}>
         <div className="manuscript-surface-inner">
+          {heading}
           <EditorContent editor={editor} />
         </div>
       </div>

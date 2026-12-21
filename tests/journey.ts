@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import type { Page } from "playwright";
+
+export const title = "The House of Unsent Letters";
+export const original =
+  "Mira has amber eyes. A night courier with a bag full of letters that haven't been written yet. Maybe the city forgets a street every time she makes a delivery.";
+const sceneName = "The last delivery";
+const sceneText =
+  "At half past two, the post office rang. Mira was already awake.\n\nShe slipped the letter from its blue envelope. Mira’s eyes were green. For once, she recognized the handwriting.\n\nIt was her own.";
+const corrected = sceneText.replace("green", "amber");
+export const button = (page: Page, name: string | RegExp) =>
+  page.getByRole("button", { name, exact: typeof name === "string" });
+export const label = (page: Page, name: string) => page.getByLabel(name, { exact: true });
+export const dialog = (page: Page) => page.getByRole("dialog");
+export const editor = (page: Page) => page.getByRole("textbox", { name: "Scene text" });
+export async function shoot(page: Page, name: string) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  await page.screenshot({
+    path: resolve("test-results", `${name}.png`),
+    animations: "disabled",
+    fullPage: true,
+  });
+}
+export function observe(page: Page) {
+  page.setDefaultTimeout(12000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => {
+    errors.push(error.message);
+    console.error("Renderer exception", error.message);
+  });
+  page.on("console", (msg) => {
+    if (msg.type() === "error" || msg.type() === "warning") {
+      console.warn(msg.type(), msg.text().slice(0, 300));
+      if (msg.type() === "error") errors.push(msg.text());
+    }
+  });
+  return errors;
+}
+export async function create(page: Page) {
+  await label(page, "Working title").fill(title);
+  await page.getByRole("combobox", { name: "Book format", exact: true }).selectOption("Short story");
+  await button(page, "Create book").click();
+  await button(page, "Open library").waitFor();
+  assert.equal(await button(page, "Open library").innerText(), title);
+  await button(page, "New thread").click();
+  await label(page, "Thread name").fill("The disappearing streets");
+  await dialog(page).getByRole("button", { name: "Create thread" }).click();
+  await dialog(page).waitFor({ state: "hidden" });
+}
+export async function model(page: Page, id: string) {
+  const select = label(page, "Model");
+  await page.waitForFunction(
+    (id) => Array.from(document.querySelectorAll("option")).some((o) => o.value === id),
+    id,
+    { timeout: 30000 },
+  );
+  await select.selectOption(id);
+  assert.equal(await select.inputValue(), id);
+}
+async function waitResult(page: Page, kind: "discovery" | "correction") {
+  const ok =
+    kind === "discovery"
+      ? page.getByRole("article", { name: "Mira", exact: true })
+      : button(page, "Review correction");
+  const failure = page.locator('.conversation-run[data-status="failed"],.error-bar').first();
+  await ok.or(failure).first().waitFor({ timeout: 132000 });
+  if (await failure.isVisible()) throw Error((await failure.innerText()).slice(0, 260));
+  await ok.waitFor();
+}
+export async function discover(page: Page, id: string) {
+  await model(page, id);
+  const input = label(page, "Story idea");
+  await input.fill(original);
+  await input.press("Control+Enter");
+  await waitResult(page, "discovery");
+  const card = page.getByRole("article", { name: "Mira", exact: true });
+  assert.match((await card.innerText()).toLowerCase(), /amber/);
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await card.getByText("Approved", { exact: true }).waitFor();
+  await card.getByRole("button", { name: "Review", exact: true }).click();
+  await page.locator("#page").getByText("Mira", { exact: true }).first().waitFor();
+  await page.locator("#page").getByText(/amber/i).first().waitFor();
+}
+
+export async function writeScene(page: Page) {
+  await button(page, "Add scene").click();
+  await label(page, "Scene title").fill(sceneName);
+  await dialog(page).getByRole("button", { name: "Create scene" }).click();
+  await editor(page).click();
+  const lines = sceneText.split("\n");
+  for (const [i, line] of lines.entries()) {
+    if (i) await page.keyboard.press("Enter");
+    if (line) await page.keyboard.insertText(line);
+  }
+  await page.keyboard.press("Control+s");
+  await page
+    .locator(".save-state")
+    .getByText("Saved", { exact: true })
+    .or(page.locator(".save-state", { hasText: "Saved" }))
+    .first()
+    .waitFor();
+  await page.locator(".manuscript-diagnostic").waitFor();
+  assert.equal(await page.locator(".manuscript-diagnostic").innerText(), "green");
+  await button(page, "1 continuity issue").click();
+  await page
+    .locator(".issue")
+    .getByText(/canon eye colour/)
+    .waitFor();
+  assert.match(await page.locator(".issue blockquote").innerText(), /Mira’s eyes were green/);
+}
+async function propose(page: Page) {
+  await button(page, "Propose correction").click();
+  await waitResult(page, "correction");
+  await button(page, "Review correction").click();
+  await dialog(page).getByRole("heading", { name: "Review correction" }).waitFor();
+  assert.equal(await dialog(page).locator("del").textContent(), "green");
+  assert.equal(await dialog(page).locator("ins").textContent(), "amber");
+}
+export async function review(page: Page, name: string, reject: boolean) {
+  if (reject) {
+    await propose(page);
+    await button(page, "Reject").click();
+    await dialog(page).waitFor({ state: "hidden" });
+    assert.match(await editor(page).innerText(), /eyes were green/);
+  }
+  await propose(page);
+  await shoot(page, `${name}-diff`);
+  await button(page, "Accept change").click();
+  await dialog(page).waitFor({ state: "hidden" });
+  await editor(page)
+    .getByText(/eyes were amber/)
+    .waitFor();
+  await page.locator(".manuscript-diagnostic").waitFor({ state: "detached" });
+  await button(page, "Revision history").click();
+  await button(page, "Save snapshot").click();
+  await dialog(page)
+    .getByText(/^Snapshot ·/)
+    .first()
+    .waitFor();
+  assert.match(await dialog(page).innerText(), /Accepted edit/);
+  const earlier = dialog(page)
+    .getByRole("button", { name: /Autosave/ })
+    .first();
+  await earlier.click();
+  await label(page, "Comparison").selectOption("sentences");
+  await page.locator(".revision-copy ins").waitFor();
+  assert.match(await page.locator(".revision-copy del").innerText(), /green/);
+  await shoot(page, `${name}-history`);
+  await page.keyboard.press("Escape");
+  await dialog(page).waitFor({ state: "hidden" });
+}
+export async function confirmRestored(page: Page, id: string) {
+  await editor(page)
+    .getByText(/eyes were amber/)
+    .waitFor();
+  assert.equal(await button(page, "Open library").innerText(), title);
+  assert.equal(await label(page, "Edit scene title").inputValue(), sceneName);
+  await page.waitForFunction(
+    (id) => document.querySelector<HTMLSelectElement>(".conversation-model-select")?.value === id,
+    id,
+    { timeout: 30000 },
+  );
+  assert.match(
+    await page.locator(".conversation-thread-select option:checked").innerText(),
+    /disappearing streets/,
+  );
+  assert.equal(
+    await editor(page)
+      .locator("p")
+      .allTextContents()
+      .then((p) => p.join("\n")),
+    corrected,
+  );
+  await page
+    .getByRole("article", { name: "Mira", exact: true })
+    .getByText("Approved", { exact: true })
+    .waitFor();
+  await page.locator(".conversation-author").getByText(original, { exact: true }).first().waitFor();
+  await button(page, "Revision history").click();
+  await dialog(page)
+    .getByText(/^Snapshot ·/)
+    .first()
+    .waitFor();
+  assert.match(await dialog(page).innerText(), /Accepted edit/);
+  await page.keyboard.press("Escape");
+  await dialog(page).waitFor({ state: "hidden" });
+}
+export async function journey(page: Page, id: string, mode: string) {
+  await label(page, "Working title").waitFor();
+  await shoot(page, `${mode}-welcome`);
+  await create(page);
+  console.log(mode, "project, format and persistent thread created");
+  await discover(page, id);
+  await shoot(page, `${mode}-bible`);
+  console.log(mode, "author-approved discovery", id);
+  await writeScene(page);
+  await shoot(page, `${mode}-continuity`);
+  console.log(mode, "scene saved, evidence checked");
+  await review(page, mode, id === "local:rules");
+  console.log(mode, "diff reviewed and recoverable snapshot saved");
+}

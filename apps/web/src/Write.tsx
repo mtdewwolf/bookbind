@@ -1,0 +1,360 @@
+import { currentCanon, type Diagnostic, established } from "@bookbind/core";
+import { diagnose } from "@bookbind/core/compiler";
+import type { Catalog, Scene, Snapshot, Thread } from "@bookbind/core/protocol";
+import {
+  ArrowRight,
+  BookCheck,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  CircleAlert,
+  History,
+  LoaderCircle,
+  PenLine,
+  Plus,
+  Sparkles,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { countLabel, IconButton, useAction } from "./common";
+import type { Drafts } from "./drafts";
+import { ManuscriptEditor } from "./editor/ManuscriptEditor";
+import { session } from "./session";
+import { Button } from "./ui/button";
+
+export function EmptyManuscript({ book, onNew }: { book: Snapshot; onNew: () => void }) {
+  return (
+    <section className="empty-manuscript">
+      <header className="pane-heading">
+        <PenLine size={16} />
+        <h2>Manuscript</h2>
+      </header>
+      <div className="quiet-state">
+        <span className="eyebrow">{book.project.format}</span>
+        <h1>{book.project.title}</h1>
+        <p>
+          Start with a scene or import a draft. As you write, Bookbind checks the details you’ve
+          approved.
+        </p>
+        <Button onClick={onNew}>
+          <Plus />
+          New scene
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+type WriterProps = {
+  book: Snapshot;
+  scene: Scene;
+  drafts: Drafts;
+  thread?: Thread;
+  catalog: Catalog;
+  onHistory: () => void;
+  onReview: (id: string) => void;
+  onEntry: (id: string) => void;
+  onCopy: (id: string) => void;
+  onChat: () => void;
+};
+
+export function Write(props: WriterProps) {
+  const { book, drafts, scene: head, onCopy, onHistory } = props;
+  const scene = drafts.value(head);
+  const [selection, setSelection] = useState<number | null>(null);
+  const canon = useMemo(() => currentCanon(book.canon).filter(established), [book.canon]);
+  const exceptions = useMemo(
+    () =>
+      book.exceptions.filter(
+        (item) =>
+          item.baseId === head.id &&
+          !drafts.dirty &&
+          canon.some((c) => c.id === item.entityId && c.version === item.version),
+      ),
+    [book.exceptions, head.id, canon, drafts.dirty],
+  );
+  const findings = useMemo(
+    () =>
+      diagnose(scene.doc.text, canon).filter(
+        (d) =>
+          !exceptions.some(
+            (x) => x.entityId === d.entityId && x.version === d.version && x.from === d.from,
+          ),
+      ),
+    [scene.doc.text, canon, exceptions],
+  );
+  const count = findings.length;
+  const index = Math.min(selection ?? 0, Math.max(0, count - 1));
+  const item = findings[index];
+  const first = book.revisions.find((r) => r.sceneId === head.sceneId);
+  const source = first?.sourceId && book.revisions.find((r) => r.id === first.sourceId);
+  const number = book.scenes.findIndex((s) => s.sceneId === head.sceneId) + 1;
+  const { run, busy } = useAction();
+  const show = (n: number) => {
+    setSelection(n);
+    document.querySelector(`[data-diagnostic-index="${n}"]`)?.scrollIntoView({ block: "center" });
+  };
+  return (
+    <section className="writer" aria-label="Manuscript">
+      <div className="writing-area">
+        <ManuscriptEditor
+          value={scene.doc}
+          onChange={(doc) => drafts.edit(head, { doc })}
+          diagnostics={findings}
+          onDiagnostic={(d) =>
+            setSelection(
+              Math.max(
+                0,
+                findings.findIndex((f) => f.from === d.from && f.entityId === d.entityId),
+              ),
+            )
+          }
+          heading={
+            <div className="scene-heading">
+              <div className="eyebrow">
+                {source ? `Alternative to ${source.title}` : `Scene ${String(number).padStart(2, "0")}`}
+              </div>
+              <input
+                aria-label="Edit scene title"
+                value={scene.title}
+                maxLength={140}
+                onBlur={() => {
+                  if (!scene.title.trim()) drafts.edit(head, { title: head.title });
+                }}
+                onChange={(e) => drafts.edit(head, { title: e.target.value })}
+              />
+            </div>
+          }
+          tools={<IconButton label="Revision history" icon={History} onClick={onHistory} />}
+        />
+      </div>
+      {drafts.state === "failed" && (
+        <div className="save-conflict">
+          <p>Your draft is still here. Retry the save or keep it as a separate scene.</p>
+          <div className="action-row">
+            <Button variant="outline" size="sm" disabled={busy} onClick={drafts.flush}>
+              Retry save
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const id = await drafts.copy();
+                  if (id) onCopy(id);
+                })
+              }
+            >
+              Save as new scene
+            </Button>
+          </div>
+        </div>
+      )}
+      <div className="checks">
+        <div className="check-line">
+          <button
+            type="button"
+            data-active={count > 0}
+            className="check-toggle"
+            aria-expanded={selection !== null}
+            onClick={() => setSelection(selection === null ? 0 : null)}
+          >
+            {count ? <CircleAlert size={15} /> : <BookCheck size={15} />}
+            {count
+              ? countLabel(count, "continuity issue")
+              : exceptions.length
+                ? `${exceptions.length} intentional`
+                : "Continuity"}
+            {selection !== null ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+          </button>
+          {selection !== null && count > 1 && (
+            <div className="paging">
+              <IconButton
+                label="Previous issue"
+                icon={ChevronLeft}
+                onClick={() => show((index + count - 1) % count)}
+              />
+              {index + 1} of {count}
+              <IconButton
+                label="Next issue"
+                icon={ChevronRight}
+                onClick={() => show((index + 1) % count)}
+              />
+            </div>
+          )}
+          <span className="save-state" role="status">
+            {drafts.state === "saved" && <Check size={13} />}
+            {
+              { saved: "Saved", saving: "Saving…", pending: "Unsaved", failed: "Save failed" }[
+                drafts.state
+              ]
+            }
+          </span>
+        </div>
+        {selection !== null && (
+          <div className="check-body">
+            {item ? (
+              <Issue {...props} key={`${item.entityId}-${item.from}-${item.version}`} issue={item} />
+            ) : (
+              <p className="hint">
+                {canon.length
+                  ? "No conflicts found in explicit statements of eye color, hair color or age."
+                  : "Approve a character with an eye color, hair color or age to check the scene as you write."}
+              </p>
+            )}
+            {exceptions.map((x) => (
+              <div className="row-between exception" key={x.id}>
+                <p>Intentional · {x.reason}</p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    run(() =>
+                      session.dispatch({
+                        type: "exception.remove",
+                        projectId: book.project.id,
+                        exceptionId: x.id,
+                      }),
+                    )
+                  }
+                >
+                  Check again
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Issue({
+  issue,
+  book,
+  thread,
+  scene,
+  drafts,
+  catalog,
+  onReview,
+  onEntry,
+  onChat,
+}: WriterProps & { issue: Diagnostic }) {
+  const [reason, setReason] = useState<string | null>(null);
+  const { run, busy } = useAction();
+  const model = catalog.models.find((m) => m.id === thread?.modelId);
+  const canon = book.canon.find((c) => c.id === issue.entityId && c.version === issue.version);
+  const active = book.runs.find((r) => r.threadId === thread?.id && r.status === "running");
+  const waiting =
+    !drafts.dirty &&
+    book.changes.find(
+      (item) =>
+        item.status === "pending" &&
+        item.baseId === scene.id &&
+        item.diagnostic.entityId === issue.entityId &&
+        item.diagnostic.from === issue.from,
+    );
+  const location = drafts.value(scene).doc.text.slice(0, issue.from).split("\n");
+  const commit = (why?: string) =>
+    run(async () => {
+      const text = drafts.value(scene).doc.text;
+      if (!(await drafts.flush())) return;
+      const latest = session.snapshot().book?.scenes.find((s) => s.sceneId === scene.sceneId);
+      if (!latest || latest.doc.text !== text)
+        throw Error("The scene has changed. Check the current version.");
+      const scope = {
+        projectId: book.project.id,
+        sceneId: scene.sceneId,
+        baseId: latest.id,
+        from: issue.from,
+        entityId: issue.entityId,
+        version: issue.version,
+      };
+      if (why) await session.dispatch({ type: "exception.add", ...scope, reason: why });
+      else if (thread && model)
+        await session.dispatch({
+          type: "correction.request",
+          ...scope,
+          threadId: thread.id,
+          modelId: model.id,
+        });
+    });
+  return (
+    <div className="issue">
+      <p className="hint">
+        {issue.severity === "error" ? "Error" : "Warning"} · Paragraph {location.length}, character{" "}
+        {(location.at(-1)?.length ?? 0) + 1} · {Math.round(issue.confidence * 100)}% match confidence
+      </p>
+      <h3>{issue.message}</h3>
+      <blockquote>{issue.evidence}</blockquote>
+      <div className="row-between">
+        <button type="button" className="text-link" onClick={() => onEntry(issue.entityId)}>
+          {canon?.name} · {canon?.status} v{issue.version} <ArrowRight size={13} />
+        </button>
+        <span className="hint">{issue.resolution}</span>
+      </div>
+      {reason !== null ? (
+        <form
+          className="stack tight"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (reason.trim()) commit(reason);
+          }}
+        >
+          <label className="field">
+            Reason for this exception
+            <input
+              maxLength={400}
+              required
+              placeholder="A flashback, a disguise, an unreliable narrator…"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          <p className="hint">This exception applies only to this scene revision and canon version.</p>
+          <div className="action-row">
+            <Button type="button" size="sm" variant="ghost" onClick={() => setReason(null)}>
+              Cancel
+            </Button>
+            <Button size="sm" type="submit" disabled={!reason.trim() || busy}>
+              Save exception
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <>
+          {!waiting && model && model.provider !== "local" && (
+            <p className="hint">{model.name} receives the conflict and a short passage around it.</p>
+          )}
+          <div className="action-row">
+            <Button size="sm" variant="ghost" onClick={() => setReason("")}>
+              Mark intentional
+            </Button>
+            {waiting ? (
+              <Button size="sm" onClick={() => onReview(waiting.id)}>
+                Review correction
+                <ArrowRight />
+              </Button>
+            ) : active ? (
+              <Button size="sm" variant="outline" onClick={onChat}>
+                <LoaderCircle className="animate-spin" />
+                View activity
+              </Button>
+            ) : model ? (
+              <Button size="sm" disabled={busy} onClick={() => commit()}>
+                <Sparkles />
+                Propose correction
+              </Button>
+            ) : (
+              <Button size="sm" onClick={onChat}>
+                {thread ? "Choose a model" : "Start a thread"}
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,464 @@
+import { currentCanon } from "@bookbind/core";
+import type { Catalog, Project, Snapshot } from "@bookbind/core/protocol";
+import {
+  BookMarked,
+  BookOpen,
+  ChevronDown,
+  CircleHelp,
+  CloudOff,
+  Download,
+  FileDiff,
+  FileText,
+  GitBranch,
+  MessageSquare,
+  MessagesSquare,
+  PanelLeft,
+  PanelRight,
+  Plus,
+  Settings2,
+} from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
+import { StoryBible } from "./bible/StoryBible";
+import { NewScene, NewThread } from "./Create";
+import { Brand, IconButton, Modal, Theme } from "./common";
+import { Conversation } from "./conversation/Conversation";
+import { Drafts } from "./drafts";
+import { Books, Exports, NewBook, Preferences } from "./library";
+import { Review, ReviewList, RevisionHistory } from "./Review";
+import { session } from "./session";
+import { Button } from "./ui/button";
+import { EmptyManuscript, Write } from "./Write";
+
+type Props = {
+  book: Snapshot;
+  projects: Project[];
+  catalog: Catalog;
+  progress: Record<string, string>;
+  online: boolean;
+};
+type View = "scene" | "bible" | "changes";
+type Popup =
+  | "thread"
+  | "scene"
+  | "books"
+  | "create"
+  | "export"
+  | "preferences"
+  | "history"
+  | "review"
+  | "help"
+  | null;
+function usePinnedId(projectId: string, key: string) {
+  const storageKey = `bookbind.${projectId}.${key}`;
+  const [value, setValue] = useState(() => localStorage.getItem(storageKey) ?? "");
+  return [
+    value,
+    (id: string) => {
+      localStorage.setItem(storageKey, id);
+      setValue(id);
+    },
+  ] as const;
+}
+
+function useNarrow(width: number) {
+  const [query] = useState(() => matchMedia(`(max-width: ${width}px)`));
+  return useSyncExternalStore(
+    (listener) => {
+      query.addEventListener("change", listener);
+      return () => query.removeEventListener("change", listener);
+    },
+    () => query.matches,
+  );
+}
+
+export function Workspace({ book, projects, catalog, progress, online }: Props) {
+  const projectId = book.project.id;
+  const [sceneId, pinScene] = usePinnedId(projectId, "scene");
+  const [threadId, pinThread] = usePinnedId(projectId, "thread");
+  const [view, setView] = useState<View>("scene");
+  const [popup, setPopup] = useState<Popup>(null);
+  const [changeId, setChangeId] = useState("");
+  const [entry, setEntry] = useState<string>();
+  const [drafts] = useState(() => new Drafts(projectId, session.dispatch));
+  useSyncExternalStore(drafts.subscribe, drafts.snapshot);
+  const narrow = useNarrow(1030);
+  const single = useNarrow(755);
+  const [showNav, setNav] = useState(true);
+  const [showAgent, setAgent] = useState(true);
+  const [mobile, setMobile] = useState<"work" | "nav" | "chat">("work");
+  const navOpen = narrow ? mobile === "nav" : showNav;
+  const chatOpen = single ? mobile === "chat" : showAgent;
+  const layout = useDefaultLayout({ id: "bookbind.studio.v1", onlySaveAfterUserInteractions: true });
+  const scene = book.scenes.find((s) => s.sceneId === sceneId) ?? book.scenes[0];
+  const thread = book.threads.find((t) => t.id === threadId) ?? book.threads[0];
+  const change = book.changes.find((c) => c.id === changeId);
+  const pending = book.changes.filter((c) => c.status === "pending").length;
+  const entries = currentCanon(book.canon);
+  const close = () => setPopup(null);
+  const guarded = async (action: () => void) => {
+    if (await drafts.flush()) action();
+  };
+  const open = (dialog: Popup) => guarded(() => setPopup(dialog));
+  const navigate = (next: View, id?: string) =>
+    guarded(() => {
+      if (next === "bible") setEntry(id);
+      if (next === "scene" && id) pinScene(id);
+      setView(next);
+      setMobile("work");
+    });
+  const selectScene = (id: string) => {
+    pinScene(id);
+    setView("scene");
+    setMobile("work");
+    close();
+  };
+  const selectThread = (id: string) => {
+    pinThread(id);
+    setAgent(true);
+    setMobile(single ? "chat" : "work");
+    close();
+  };
+  const chat = () => {
+    if (!thread) {
+      open("thread");
+      return;
+    }
+    selectThread(thread.id);
+    requestAnimationFrame(() =>
+      document
+        .querySelector<HTMLElement>(
+          thread.modelId ? ".conversation-textarea" : ".conversation-model-select",
+        )
+        ?.focus(),
+    );
+  };
+  const review = (id: string) =>
+    guarded(() => {
+      setChangeId(id);
+      setPopup("review");
+    });
+  const bible = (id: string) => navigate("bible", id);
+  const toggleNav = () => (narrow ? setMobile(navOpen ? "work" : "nav") : setNav(!showNav));
+  const toggleChat = () => (single ? setMobile(chatOpen ? "work" : "chat") : setAgent(!showAgent));
+
+  useEffect(() => {
+    const unsubscribe = window.bookbind?.onClose(drafts.flush);
+    const confirm = (e: BeforeUnloadEvent) => {
+      if (drafts.dirty) {
+        e.preventDefault();
+        drafts.flush();
+      }
+    };
+    window.addEventListener("beforeunload", confirm);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("beforeunload", confirm);
+    };
+  }, [drafts]);
+  useEffect(() => {
+    const keyboard = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || popup || !(e.metaKey || e.ctrlKey)) return;
+      switch (e.key.toLowerCase()) {
+        case "s":
+          e.preventDefault();
+          drafts.flush();
+          break;
+        case "n":
+          e.preventDefault();
+          open(e.shiftKey ? "thread" : "scene");
+          break;
+        case "j":
+          e.preventDefault();
+          toggleChat();
+          break;
+        case "\\":
+          e.preventDefault();
+          toggleNav();
+          break;
+        case ",":
+          e.preventDefault();
+          open("preferences");
+          break;
+        case "/":
+          e.preventDefault();
+          open("help");
+          break;
+      }
+    };
+    window.addEventListener("keydown", keyboard);
+    return () => window.removeEventListener("keydown", keyboard);
+  });
+
+  return (
+    <main className="studio" data-nav={navOpen} data-chat={chatOpen} data-mobile={mobile}>
+      <header className="topbar">
+        <IconButton label="Toggle navigation" icon={PanelLeft} onClick={toggleNav} pressed={navOpen} />
+        <Brand compact={narrow} />
+        <div className="top-spacer" />
+        <button
+          className="book-picker"
+          type="button"
+          aria-label="Open library"
+          onClick={() => open("books")}
+        >
+          <span className="clip">{book.project.title}</span>
+          <ChevronDown size={14} />
+        </button>
+        <span className="format-label">{book.project.format}</span>
+        <div className="grow" />
+        {!online && (
+          <span className="connection-status" role="status">
+            <CloudOff size={16} />
+            Offline
+          </span>
+        )}
+        <IconButton label="Export and backup" icon={Download} onClick={() => open("export")} />
+        <Theme />
+        <IconButton
+          label="Toggle creative thread"
+          icon={PanelRight}
+          onClick={toggleChat}
+          pressed={chatOpen}
+        />
+      </header>
+      <div className="panel-area">
+        {narrow && navOpen && (
+          <button type="button" aria-label="Dismiss navigation" className="scrim" onClick={toggleNav} />
+        )}
+        <Group {...layout} id="studio" className="studio-grid" orientation="horizontal">
+          <Panel id="navigator" defaultSize={229} minSize={183} maxSize={347} className="nav-panel">
+            <nav className="navigator" aria-label="Book navigation">
+              <div className="nav-scroll">
+                <div className="nav-section shortcuts">
+                  <button
+                    type="button"
+                    className="nav-item"
+                    aria-current={view === "scene" && !scene}
+                    onClick={() => navigate("scene")}
+                  >
+                    <BookOpen />
+                    <span>Manuscript</span>
+                    <small>{book.scenes.length}</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-item"
+                    aria-current={view === "bible"}
+                    onClick={() => navigate("bible")}
+                  >
+                    <BookMarked />
+                    <span>Story bible</span>
+                    <small>{entries.length}</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-item"
+                    aria-current={view === "changes"}
+                    onClick={() => navigate("changes")}
+                  >
+                    <FileDiff />
+                    <span>Changes</span>
+                    {pending > 0 && <small className="pending">{pending}</small>}
+                  </button>
+                </div>
+                <div className="nav-section">
+                  <div className="section-title">
+                    <h3>Scenes</h3>
+                    <IconButton icon={Plus} label="Add scene" onClick={() => open("scene")} />
+                  </div>
+                  {book.scenes.length === 0 && (
+                    <button type="button" className="nav-item light" onClick={() => open("scene")}>
+                      <FileText />
+                      Create a scene
+                    </button>
+                  )}
+                  {book.scenes.map((item) => {
+                    const forked = book.revisions.find((r) => r.sceneId === item.sceneId)?.sourceId;
+                    return (
+                      <button
+                        type="button"
+                        key={item.sceneId}
+                        title={item.title}
+                        className="nav-item"
+                        aria-current={view === "scene" && scene?.sceneId === item.sceneId}
+                        onClick={() => navigate("scene", item.sceneId)}
+                      >
+                        {forked ? <GitBranch /> : <FileText />}
+                        <span>{drafts.value(item).title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="nav-section">
+                  <div className="section-title">
+                    <h3>Threads</h3>
+                    <IconButton icon={Plus} label="Add creative thread" onClick={() => open("thread")} />
+                  </div>
+                  {book.threads.length === 0 && (
+                    <button type="button" className="nav-item light" onClick={() => open("thread")}>
+                      <MessageSquare />
+                      Start a thread
+                    </button>
+                  )}
+                  {book.threads.map((item) => {
+                    const parent = book.threads.find((t) => t.id === item.parentId);
+                    return (
+                      <button
+                        type="button"
+                        key={item.id}
+                        className="nav-item thread-item"
+                        title={parent ? `Branched from ${parent.title}` : item.title}
+                        aria-current={item.id === thread?.id && chatOpen}
+                        onClick={() => selectThread(item.id)}
+                      >
+                        {parent ? <GitBranch /> : <MessageSquare />}
+                        <span>{item.title}</span>
+                        {book.runs.some((r) => r.threadId === item.id && r.status === "running") && (
+                          <small className="activity">Running</small>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="nav-footer">
+                <button type="button" className="nav-item" onClick={() => open("help")}>
+                  <CircleHelp />
+                  <span>Shortcuts & help</span>
+                </button>
+                <button type="button" className="nav-item" onClick={() => open("preferences")}>
+                  <Settings2 />
+                  <span>Book settings</span>
+                </button>
+              </div>
+            </nav>
+          </Panel>
+          <Separator className="resize-bar nav-handle" aria-label="Resize navigation" />
+          <Panel id="page" className="work-panel" minSize={352}>
+            {view === "bible" ? (
+              <StoryBible
+                book={book}
+                selected={entry}
+                onSelect={(id) => setEntry(id || undefined)}
+                onThread={selectThread}
+                dispatch={session.dispatch}
+              />
+            ) : view === "changes" ? (
+              <ReviewList book={book} onReview={review} />
+            ) : scene ? (
+              <Write
+                key={scene.sceneId}
+                scene={scene}
+                book={book}
+                catalog={catalog}
+                thread={thread}
+                drafts={drafts}
+                onHistory={() => open("history")}
+                onEntry={bible}
+                onReview={review}
+                onCopy={selectScene}
+                onChat={chat}
+              />
+            ) : (
+              <EmptyManuscript book={book} onNew={() => open("scene")} />
+            )}
+          </Panel>
+          <Separator className="resize-bar thread-handle" aria-label="Resize creative thread" />
+          <Panel id="conversation" defaultSize="31%" minSize={316} maxSize="58%" className="chat-panel">
+            <Conversation
+              book={book}
+              thread={thread}
+              catalog={catalog}
+              progress={progress}
+              dispatch={session.dispatch}
+              onNew={() => open("thread")}
+              onSelect={selectThread}
+              onCanon={bible}
+              onChangeReview={review}
+              onSettings={() => open("preferences")}
+            />
+          </Panel>
+        </Group>
+      </div>
+      {single && (
+        <div className="mobile-tabs">
+          <Button variant="ghost" aria-pressed={!chatOpen} onClick={() => setMobile("work")}>
+            <BookOpen />
+            {view === "scene" ? "Manuscript" : view === "changes" ? "Changes" : "Story bible"}
+          </Button>
+          <Button variant="ghost" aria-pressed={chatOpen} onClick={() => setMobile("chat")}>
+            <MessagesSquare />
+            Thread
+          </Button>
+        </div>
+      )}
+      {popup === "scene" && (
+        <NewScene
+          projectId={projectId}
+          number={book.scenes.length + 1}
+          onCreated={selectScene}
+          onClose={close}
+        />
+      )}
+      {popup === "thread" && (
+        <NewThread projectId={projectId} parent={thread} onCreated={selectThread} onClose={close} />
+      )}
+      {popup === "books" && (
+        <Books
+          projects={projects}
+          current={projectId}
+          onClose={close}
+          onCreate={() => setPopup("create")}
+        />
+      )}
+      {popup === "create" && (
+        <Modal title="New book" onClose={close}>
+          <NewBook onDone={close} />
+        </Modal>
+      )}
+      {popup === "export" && <Exports onClose={close} />}
+      {popup === "preferences" && <Preferences book={book} catalog={catalog} onClose={close} />}
+      {popup === "history" && scene && (
+        <RevisionHistory scene={scene} book={book} onClose={close} onFork={selectScene} />
+      )}
+      {popup === "review" && change && (
+        <Review book={book} change={change} onClose={close} onApplied={selectScene} />
+      )}
+      {popup === "help" && <Help onClose={close} />}
+    </main>
+  );
+}
+
+function Help({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal title="Shortcuts & help" onClose={onClose}>
+      <div className="help-list">
+        {[
+          ["New scene", "Ctrl N"],
+          ["New thread", "Ctrl Shift N"],
+          ["Send idea", "Ctrl Enter"],
+          ["Save now", "Ctrl S"],
+          ["Toggle navigation", "Ctrl \\"],
+          ["Toggle thread", "Ctrl J"],
+          ["Open settings", "Ctrl ,"],
+          ["Inspect an underlined word", "Alt Enter"],
+        ].map(([label, keys]) => (
+          <div className="row-between" key={label}>
+            <span>{label}</span>
+            <kbd>{keys}</kbd>
+          </div>
+        ))}
+      </div>
+      <p className="hint">On macOS, use Command in place of Ctrl.</p>
+      <p>
+        Start a thread to turn notes into proposals. Approve a character with an eye color, hair color or
+        age. The continuity check looks for clear English statements of those traits in each scene.
+      </p>
+      <p className="hint">
+        Use Revision history for snapshots, alternatives and rollback. Export & backup keeps a portable
+        copy of all your work.
+      </p>
+    </Modal>
+  );
+}

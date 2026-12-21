@@ -256,9 +256,8 @@ export function describeVisibility(status: Canon["status"]): VisibilityNotice {
   if (status === "disputed") {
     return {
       tone: "question",
-      headline: "Paused for continuity · shared as an open question",
-      detail:
-        "Excluded from continuity checks. Mentioned only as an open question in creative threads until you approve or dismiss it.",
+      headline: "Disputed · awaiting your decision",
+      detail: "Excluded from continuity checks and discovery context until you approve it.",
     };
   }
   return {

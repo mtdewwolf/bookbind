@@ -524,7 +524,7 @@ describe("searchable currentCanon list, provenance, revision history, and versio
     const disputed = m.describeVisibility("disputed");
     expect(disputed.tone).toBe("question");
     expect(disputed.detail).toContain("Excluded from continuity checks");
-    expect(disputed.detail).toContain("open question");
+    expect(disputed.detail).toContain("and discovery context");
 
     for (const priv of ["idea", "proposed", "deprecated"] as const) {
       const info = m.describeVisibility(priv);
