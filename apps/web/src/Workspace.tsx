@@ -10,6 +10,7 @@ import {
   FileDiff,
   FileText,
   GitBranch,
+  LayoutGrid,
   MessageSquare,
   MessagesSquare,
   Network,
@@ -30,6 +31,7 @@ import { StoryMap } from "./map/StoryMap";
 import { Notes } from "./notes";
 import { Review, ReviewList, RevisionHistory } from "./Review";
 import { session } from "./session";
+import { Storyboard } from "./storyboard/Storyboard";
 import { Button } from "./ui/button";
 import { EmptyManuscript, Write } from "./Write";
 
@@ -41,7 +43,7 @@ type Props = {
   progress: Record<string, string>;
   online: boolean;
 };
-type View = "scene" | "bible" | "map" | "changes";
+type View = "scene" | "bible" | "map" | "storyboard" | "changes";
 type Popup =
   | "thread"
   | "scene"
@@ -272,6 +274,16 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                   <button
                     type="button"
                     className="nav-item"
+                    aria-current={view === "storyboard"}
+                    onClick={() => navigate("storyboard")}
+                  >
+                    <LayoutGrid />
+                    <span>Storyboard</span>
+                    {(book.spreads?.length ?? 0) > 0 && <small>{book.spreads?.length}</small>}
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-item"
                     aria-current={view === "changes"}
                     onClick={() => navigate("changes")}
                   >
@@ -368,6 +380,8 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                 onOpenScene={(id) => navigate("scene", id)}
                 onOpenEntry={(id) => navigate("bible", id)}
               />
+            ) : view === "storyboard" ? (
+              <Storyboard book={book} onOpenScene={(id) => navigate("scene", id)} />
             ) : view === "changes" ? (
               <ReviewList book={book} onReview={review} />
             ) : scene ? (

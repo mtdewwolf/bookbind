@@ -1,0 +1,647 @@
+import { currentCanon, established } from "@bookbind/core";
+import {
+  type LetteringItem,
+  letteringKinds,
+  preflightSpread,
+  type ReadingOrderEntry,
+  readingDirections,
+  type Spread,
+  type SpreadKind,
+  spreadKinds,
+} from "@bookbind/core/layout";
+import type { Snapshot } from "@bookbind/core/protocol";
+import {
+  ArrowRight,
+  BookCheck,
+  CircleAlert,
+  LayoutGrid,
+  MessageSquarePlus,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { useAction } from "../common";
+import { session } from "../session";
+import { Button } from "../ui/button";
+import "./Storyboard.css";
+
+type Props = {
+  book: Snapshot;
+  onOpenScene: (sceneId: string) => void;
+};
+
+const KIND_LABELS: Record<SpreadKind, string> = {
+  "picture-book": "Picture book",
+  comic: "Comic spread",
+  "reference-sheet": "Reference sheet",
+};
+
+export function Storyboard({ book, onOpenScene }: Props) {
+  const spreads = book.spreads ?? [];
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [creating, setCreating] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newKind, setNewKind] = useState<SpreadKind>(
+    book.project.format === "Comic" || book.project.format === "Graphic novel"
+      ? "comic"
+      : "picture-book",
+  );
+  const [newPages, setNewPages] = useState<"single" | "double">("double");
+  const [newDirection, setNewDirection] = useState<"ltr" | "rtl">("ltr");
+  const [newSceneId, setNewSceneId] = useState<string>(book.scenes[0]?.sceneId ?? "");
+  const [bubbleText, setBubbleText] = useState("");
+  const [bubbleKind, setBubbleKind] = useState<LetteringItem["kind"]>("dialogue");
+  const [bubblePanelId, setBubblePanelId] = useState<string>("");
+  const [bubbleSpeakerId, setBubbleSpeakerId] = useState<string>("");
+  const { run, busy } = useAction();
+
+  const active = spreads.find((item) => item.id === selectedId) ?? spreads[0];
+  const latestCanon = useMemo(() => currentCanon(book.canon), [book.canon]);
+  const approvedCharacters = useMemo(
+    () => latestCanon.filter((entry) => established(entry) && entry.kind === "character"),
+    [latestCanon],
+  );
+
+  const preflight = useMemo(() => {
+    if (!active) return null;
+    return preflightSpread(active, {
+      scenes: book.scenes.map((s) => ({ sceneId: s.sceneId, revisionId: s.id })),
+      canon: latestCanon,
+      commercialPublication: true,
+    });
+  }, [active, book.scenes, latestCanon]);
+
+  const hasStaleLinks = Boolean(preflight?.issues.some((issue) => issue.code === "stale-reference"));
+
+  const saveSpread = (next: Spread) =>
+    run(() =>
+      session.dispatch({
+        type: "spread.save",
+        projectId: book.project.id,
+        spread: next,
+      }),
+    );
+
+  const addPanel = () => {
+    if (!active) return;
+    const { trim, safeMargin, gutter, pages } = active.page;
+    const panelId = crypto.randomUUID();
+    const n = active.panels.length + 1;
+    const colWidth =
+      pages === "double" ? (trim.width - gutter) / 2 - safeMargin - 4 : trim.width - safeMargin * 2;
+    const onRight = pages === "double" && n % 2 === 0;
+    const x = onRight ? (trim.width + gutter) / 2 + 4 : safeMargin;
+    const h = Math.max(40, Math.min(80, trim.height - safeMargin * 2));
+    const y = Math.min(safeMargin + ((n - 1) % 3) * 26, trim.height - safeMargin - h);
+    const next: Spread = {
+      ...active,
+      panels: [
+        ...active.panels,
+        {
+          id: panelId,
+          name: `Panel ${n}`,
+          role: "scene",
+          bounds: { x, y, width: Math.max(40, colWidth), height: h },
+          bleed: false,
+        },
+      ],
+      readingOrder: [...active.readingOrder, { targetType: "panel", targetId: panelId }],
+    };
+    saveSpread(next);
+  };
+
+  const addLettering = () => {
+    if (!active || !bubbleText.trim()) return;
+    const styleId = active.typography.styles[0]?.id;
+    if (!styleId) return;
+    const targetPanel = active.panels.find((p) => p.id === bubblePanelId) ?? active.panels[0] ?? null;
+    const { trim, safeMargin, gutter, pages } = active.page;
+    const maxW = 90;
+    const maxH = 28;
+    let x = targetPanel ? Math.max(safeMargin, targetPanel.bounds.x + 6) : safeMargin;
+    let y = targetPanel ? Math.max(safeMargin, targetPanel.bounds.y + 12) : safeMargin;
+    const width = targetPanel
+      ? Math.min(maxW, Math.max(36, targetPanel.bounds.width - 12))
+      : Math.min(maxW, trim.width - safeMargin * 2);
+    const height = Math.min(maxH, Math.max(18, trim.height - safeMargin * 2));
+    if (x + width > trim.width - safeMargin) x = Math.max(safeMargin, trim.width - safeMargin - width);
+    if (y + height > trim.height - safeMargin)
+      y = Math.max(safeMargin, trim.height - safeMargin - height);
+    if (pages === "double" && gutter > 0) {
+      const gutterLeft = trim.width / 2 - gutter / 2;
+      const gutterRight = trim.width / 2 + gutter / 2;
+      if (x < gutterRight && x + width > gutterLeft) {
+        x = x < trim.width / 2 ? Math.max(safeMargin, gutterLeft - width - 2) : gutterRight + 2;
+      }
+    }
+    const itemId = crypto.randomUUID();
+    const existingPanelIdx = targetPanel
+      ? active.readingOrder.findIndex(
+          (entry) => entry.targetType === "panel" && entry.targetId === targetPanel.id,
+        )
+      : -1;
+    const nextOrder: ReadingOrderEntry[] = [...active.readingOrder];
+    const newEntry: ReadingOrderEntry = { targetType: "lettering", targetId: itemId };
+    if (existingPanelIdx >= 0) nextOrder.splice(existingPanelIdx + 1, 0, newEntry);
+    else nextOrder.push(newEntry);
+
+    const next: Spread = {
+      ...active,
+      lettering: [
+        ...active.lettering,
+        {
+          id: itemId,
+          kind: bubbleKind,
+          panelId: targetPanel?.id ?? null,
+          layerId: null,
+          styleId,
+          speakerEntityId: bubbleSpeakerId || null,
+          text: bubbleText.trim(),
+          bounds: { x, y, width, height },
+        },
+      ],
+      readingOrder: nextOrder,
+    };
+    setBubbleText("");
+    saveSpread(next);
+  };
+
+  const removeLettering = (itemId: string) => {
+    if (!active) return;
+    saveSpread({
+      ...active,
+      lettering: active.lettering.filter((item) => item.id !== itemId),
+      readingOrder: active.readingOrder.filter(
+        (entry) => !(entry.targetType === "lettering" && entry.targetId === itemId),
+      ),
+    });
+  };
+
+  const syncLinks = () => {
+    if (!active) return;
+    const scenesById = new Map(book.scenes.map((s) => [s.sceneId, s.id]));
+    const canonById = new Map(latestCanon.map((c) => [c.id, c]));
+    saveSpread({
+      ...active,
+      links: {
+        scenes: active.links.scenes
+          .filter((link) => scenesById.has(link.sceneId))
+          .map((link) => ({ ...link, revisionId: scenesById.get(link.sceneId) ?? link.revisionId })),
+        canon: active.links.canon
+          .filter((link) => {
+            const current = canonById.get(link.entityId);
+            return current && established(current);
+          })
+          .map((link) => ({
+            ...link,
+            version: canonById.get(link.entityId)?.version ?? link.version,
+          })),
+      },
+    });
+  };
+
+  const orderIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    active?.readingOrder.forEach((entry, index) => {
+      map.set(`${entry.targetType}:${entry.targetId}`, index + 1);
+    });
+    return map;
+  }, [active]);
+
+  return (
+    <section className="storyboard" aria-label="Storyboard">
+      <header className="pane-heading">
+        <LayoutGrid size={16} />
+        <h2>Storyboard & spreads</h2>
+      </header>
+      <div className="storyboard-body">
+        <div className="storyboard-bar">
+          <div className="storyboard-tabs">
+            {spreads.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="storyboard-tab"
+                aria-pressed={active?.id === item.id}
+                onClick={() => {
+                  setSelectedId(item.id);
+                  setCreating(false);
+                }}
+              >
+                <span>
+                  #{item.spreadNumber} {item.title}
+                </span>
+              </button>
+            ))}
+          </div>
+          <Button size="sm" variant="outline" onClick={() => setCreating((v) => !v)}>
+            <Plus size={14} />
+            New spread
+          </Button>
+        </div>
+
+        {(creating || spreads.length === 0) && (
+          <form
+            className="storyboard-create"
+            onSubmit={(e) => {
+              e.preventDefault();
+              run(async () => {
+                const { id } = await session.dispatch({
+                  type: "spread.create",
+                  projectId: book.project.id,
+                  title: newTitle.trim() || `Spread ${spreads.length + 1}`,
+                  kind: newKind,
+                  pages: newKind === "reference-sheet" ? "single" : newPages,
+                  direction: newDirection,
+                  ...(newSceneId ? { sceneId: newSceneId } : {}),
+                });
+                setSelectedId(id);
+                setNewTitle("");
+                setCreating(false);
+              });
+            }}
+          >
+            <h3>Create illustrated spread</h3>
+            <p className="hint">
+              Uses the portable <code>bookbind.spread/1</code> contract with print trim, bleed, spine
+              gutter, safe margins, reading order, and live scene/canon preflight.
+            </p>
+            <div className="storyboard-grid">
+              <label className="field">
+                Spread title
+                <input
+                  maxLength={140}
+                  value={newTitle}
+                  placeholder={`Spread ${spreads.length + 1}`}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                Spread kind
+                <select
+                  aria-label="Spread kind"
+                  value={newKind}
+                  onChange={(e) => setNewKind(e.target.value as SpreadKind)}
+                >
+                  {spreadKinds.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {KIND_LABELS[kind]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {newKind !== "reference-sheet" && (
+                <label className="field">
+                  Page format
+                  <select
+                    aria-label="Page format"
+                    value={newPages}
+                    onChange={(e) => setNewPages(e.target.value as "single" | "double")}
+                  >
+                    <option value="double">Double spread</option>
+                    <option value="single">Single page</option>
+                  </select>
+                </label>
+              )}
+              <label className="field">
+                Reading direction
+                <select
+                  aria-label="Reading direction"
+                  value={newDirection}
+                  onChange={(e) => setNewDirection(e.target.value as "ltr" | "rtl")}
+                >
+                  {readingDirections.map((dir) => (
+                    <option key={dir} value={dir}>
+                      {dir === "ltr" ? "Left to right (LTR)" : "Right to left (RTL)"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {book.scenes.length > 0 && (
+                <label className="field">
+                  Linked scene
+                  <select
+                    aria-label="Linked scene"
+                    value={newSceneId}
+                    onChange={(e) => setNewSceneId(e.target.value)}
+                  >
+                    <option value="">None</option>
+                    {book.scenes.map((scene) => (
+                      <option key={scene.sceneId} value={scene.sceneId}>
+                        {scene.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+            <div className="action-row">
+              {spreads.length > 0 && (
+                <Button type="button" size="sm" variant="ghost" onClick={() => setCreating(false)}>
+                  Cancel
+                </Button>
+              )}
+              <Button type="submit" size="sm" disabled={busy}>
+                <Plus size={14} />
+                Create spread
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {active && preflight && (
+          <>
+            <div className="preflight-box" data-ready={preflight.ok}>
+              <div className="row-between">
+                <strong className="preflight-head">
+                  {preflight.ok ? <BookCheck size={15} /> : <CircleAlert size={15} />}
+                  {preflight.ok
+                    ? "Spread preflight passed"
+                    : `${preflight.issues.length} spread preflight ${preflight.issues.length === 1 ? "issue" : "issues"}`}
+                </strong>
+                <div className="action-row">
+                  <span className="hint">
+                    {KIND_LABELS[active.kind]} · {active.page.trim.width}×{active.page.trim.height}
+                    {active.page.unit} · {active.direction.toUpperCase()}
+                  </span>
+                  {hasStaleLinks && (
+                    <Button size="sm" variant="outline" disabled={busy} onClick={syncLinks}>
+                      <RefreshCw size={13} />
+                      Sync links
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {preflight.issues.length > 0 && (
+                <ul className="preflight-list">
+                  {preflight.issues.slice(0, 6).map((issue) => (
+                    <li key={`${issue.code}:${issue.path}`}>
+                      <strong>{issue.code}</strong> ({issue.path}) — {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="storyboard-canvas-wrap">
+              <div className="row-between">
+                <strong>{active.title}</strong>
+                <div className="action-row">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      saveSpread({
+                        ...active,
+                        direction: active.direction === "ltr" ? "rtl" : "ltr",
+                      })
+                    }
+                  >
+                    Direction: {active.direction.toUpperCase()}
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={addPanel}>
+                    <Plus size={14} />
+                    Add panel
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      run(() =>
+                        session.dispatch({
+                          type: "spread.delete",
+                          projectId: book.project.id,
+                          spreadId: active.id,
+                        }),
+                      )
+                    }
+                  >
+                    <Trash2 size={14} />
+                    Delete
+                  </Button>
+                </div>
+              </div>
+
+              {(() => {
+                const { trim, bleed, safeMargin, gutter, pages } = active.page;
+                const pad = 10;
+                const vx = -bleed.left - pad;
+                const vy = -bleed.top - pad;
+                const vw = trim.width + bleed.left + bleed.right + pad * 2;
+                const vh = trim.height + bleed.top + bleed.bottom + pad * 2;
+                return (
+                  <svg
+                    className="storyboard-svg"
+                    viewBox={`${vx} ${vy} ${vw} ${vh}`}
+                    role="img"
+                    aria-label={`${active.title} print layout preview`}
+                  >
+                    <rect
+                      className="sb-bleed"
+                      x={-bleed.left}
+                      y={-bleed.top}
+                      width={trim.width + bleed.left + bleed.right}
+                      height={trim.height + bleed.top + bleed.bottom}
+                    />
+                    <rect className="sb-trim" x={0} y={0} width={trim.width} height={trim.height} />
+                    {pages === "double" && gutter > 0 && (
+                      <rect
+                        className="sb-gutter"
+                        x={trim.width / 2 - gutter / 2}
+                        y={0}
+                        width={gutter}
+                        height={trim.height}
+                      />
+                    )}
+                    <rect
+                      className="sb-safe"
+                      x={safeMargin}
+                      y={safeMargin}
+                      width={Math.max(1, trim.width - safeMargin * 2)}
+                      height={Math.max(1, trim.height - safeMargin * 2)}
+                    />
+                    {active.panels.map((p) => {
+                      const ord = orderIndex.get(`panel:${p.id}`);
+                      return (
+                        <g key={p.id}>
+                          <rect
+                            className="sb-panel"
+                            x={p.bounds.x}
+                            y={p.bounds.y}
+                            width={p.bounds.width}
+                            height={p.bounds.height}
+                          />
+                          <text className="sb-panel-label" x={p.bounds.x + 18} y={p.bounds.y + 11}>
+                            {p.name} · {p.role}
+                          </text>
+                          {ord !== undefined && (
+                            <>
+                              <circle
+                                className="sb-order-badge"
+                                cx={p.bounds.x + 8}
+                                cy={p.bounds.y + 8}
+                                r={6}
+                              />
+                              <text className="sb-order-text" x={p.bounds.x + 8} y={p.bounds.y + 10.5}>
+                                {ord}
+                              </text>
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+                    {active.lettering.map((item) => {
+                      const ord = orderIndex.get(`lettering:${item.id}`);
+                      const label = item.text.length > 26 ? `${item.text.slice(0, 25)}…` : item.text;
+                      return (
+                        <g key={item.id}>
+                          <rect
+                            className="sb-lettering"
+                            x={item.bounds.x}
+                            y={item.bounds.y}
+                            width={item.bounds.width}
+                            height={item.bounds.height}
+                          />
+                          <text
+                            className="sb-lettering-text"
+                            x={item.bounds.x + 5}
+                            y={item.bounds.y + 12}
+                          >
+                            {ord ? `${ord}. ` : ""}
+                            {label}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+                );
+              })()}
+            </div>
+
+            <div className="storyboard-tools">
+              <form
+                className="storyboard-card"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  addLettering();
+                }}
+              >
+                <h3>Add lettering & speech bubble</h3>
+                <div className="storyboard-grid">
+                  <label className="field">
+                    Kind
+                    <select
+                      aria-label="Lettering kind"
+                      value={bubbleKind}
+                      onChange={(e) => setBubbleKind(e.target.value as LetteringItem["kind"])}
+                    >
+                      {letteringKinds.map((kind) => (
+                        <option key={kind} value={kind}>
+                          {kind}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    Panel
+                    <select
+                      aria-label="Target panel"
+                      value={bubblePanelId || active.panels[0]?.id || ""}
+                      onChange={(e) => setBubblePanelId(e.target.value)}
+                    >
+                      {active.panels.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {approvedCharacters.length > 0 && (
+                    <label className="field">
+                      Speaker
+                      <select
+                        aria-label="Speaker"
+                        value={bubbleSpeakerId}
+                        onChange={(e) => setBubbleSpeakerId(e.target.value)}
+                      >
+                        <option value="">Narrator / none</option>
+                        {approvedCharacters.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+                <label className="field">
+                  Text
+                  <input
+                    maxLength={400}
+                    value={bubbleText}
+                    placeholder="Speech, caption, or narration line…"
+                    onChange={(e) => setBubbleText(e.target.value)}
+                  />
+                </label>
+                <div className="action-row">
+                  <Button type="submit" size="sm" disabled={busy || !bubbleText.trim()}>
+                    <MessageSquarePlus size={14} />
+                    Add lettering
+                  </Button>
+                </div>
+              </form>
+
+              <div className="storyboard-card">
+                <h3>Linked scenes & lettering ({active.lettering.length})</h3>
+                {active.links.scenes.length > 0 && (
+                  <ul className="storyboard-list">
+                    {active.links.scenes.map((link) => {
+                      const scene = book.scenes.find((s) => s.sceneId === link.sceneId);
+                      return (
+                        <li className="storyboard-item" key={link.sceneId}>
+                          <span>
+                            <strong>Scene:</strong> {scene?.title ?? "Unlinked scene"}
+                          </span>
+                          {scene && (
+                            <Button size="sm" variant="ghost" onClick={() => onOpenScene(scene.sceneId)}>
+                              Open
+                              <ArrowRight size={13} />
+                            </Button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {active.lettering.length === 0 ? (
+                  <p className="hint">No lettering items on this spread yet.</p>
+                ) : (
+                  <ul className="storyboard-list">
+                    {active.lettering.map((item) => (
+                      <li className="storyboard-item" key={item.id}>
+                        <span>
+                          <strong>{item.kind}:</strong> {item.text}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => removeLettering(item.id)}
+                        >
+                          Remove
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

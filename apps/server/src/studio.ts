@@ -1,5 +1,7 @@
 import { randomUUID as uuid } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { currentCanon, established } from "@bookbind/core";
+import { type Spread, spreadSchemaVersion } from "@bookbind/core/layout";
 import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
 import { Providers } from "./agents/providers";
 import { formatEditorialReview, instructions, skills } from "./agents/skills";
@@ -7,6 +9,135 @@ import type { Job, Provider } from "./agents/types";
 import { restoreCopy } from "./archive";
 import { editCanon, editScene, inspect } from "./editing";
 import { Library, Rejected, requireValue } from "./library";
+
+function buildStarterSpread(
+  db: Library,
+  book: Book,
+  cmd: Extract<Command, { type: "spread.create" }>,
+): Spread {
+  const existing = book.spreads ?? [];
+  const spreadNumber = existing.reduce((max, item) => Math.max(max, item.spreadNumber), 0) + 1;
+  const pages = cmd.pages ?? (cmd.kind === "reference-sheet" ? "single" : "double");
+  const direction = cmd.direction ?? "ltr";
+  const trim =
+    pages === "double"
+      ? cmd.kind === "picture-book"
+        ? { width: 420, height: 280 }
+        : { width: 340, height: 260 }
+      : { width: 210, height: 297 };
+  const safeMargin = 12;
+  const gutter = pages === "double" ? 16 : 0;
+  const styleId = uuid();
+  const halfWidth = pages === "double" ? (trim.width - gutter) / 2 : trim.width;
+  const leftPanelId = uuid();
+  const rightPanelId = uuid();
+
+  const panels: Spread["panels"] =
+    pages === "double"
+      ? [
+          {
+            id: leftPanelId,
+            name: "Panel 1",
+            role: "scene",
+            bounds: {
+              x: safeMargin,
+              y: safeMargin,
+              width: halfWidth - safeMargin - 4,
+              height: trim.height - safeMargin * 2,
+            },
+            bleed: false,
+          },
+          {
+            id: rightPanelId,
+            name: "Panel 2",
+            role: "scene",
+            bounds: {
+              x: halfWidth + gutter + 4,
+              y: safeMargin,
+              width: halfWidth - safeMargin - 4,
+              height: trim.height - safeMargin * 2,
+            },
+            bleed: false,
+          },
+        ]
+      : [
+          {
+            id: leftPanelId,
+            name: cmd.kind === "reference-sheet" ? "Turnaround" : "Panel 1",
+            role: cmd.kind === "reference-sheet" ? "turnaround" : "scene",
+            bounds: {
+              x: safeMargin,
+              y: safeMargin,
+              width: trim.width - safeMargin * 2,
+              height: Math.round((trim.height - safeMargin * 2) * 0.62),
+            },
+            bleed: false,
+          },
+          {
+            id: rightPanelId,
+            name: cmd.kind === "reference-sheet" ? "Expressions" : "Panel 2",
+            role: cmd.kind === "reference-sheet" ? "expression" : "scene",
+            bounds: {
+              x: safeMargin,
+              y: safeMargin + Math.round((trim.height - safeMargin * 2) * 0.66),
+              width: trim.width - safeMargin * 2,
+              height: Math.round((trim.height - safeMargin * 2) * 0.34),
+            },
+            bleed: false,
+          },
+        ];
+
+  const scenes: Spread["links"]["scenes"] = [];
+  if (cmd.sceneId) {
+    const head = db.head(book.project.id, cmd.sceneId);
+    scenes.push({ sceneId: head.sceneId, revisionId: head.id, role: "primary" });
+  }
+  const canon = currentCanon(book.canon)
+    .filter(established)
+    .slice(0, 8)
+    .map((entry) => ({ entityId: entry.id, kind: entry.kind, version: entry.version }));
+
+  return {
+    schema: spreadSchemaVersion,
+    id: uuid(),
+    projectId: book.project.id,
+    kind: cmd.kind,
+    title: cmd.title,
+    spreadNumber,
+    direction,
+    page: {
+      pages,
+      unit: "mm",
+      trim,
+      bleed: { top: 3, right: 3, bottom: 3, left: 3 },
+      gutter,
+      safeMargin,
+    },
+    links: { scenes, canon },
+    typography: {
+      styles: [
+        {
+          id: styleId,
+          name: "Dialogue",
+          family: "Source Sans 3",
+          sizePt: 11,
+          lineHeight: 1.35,
+          tracking: 0,
+          weight: "regular",
+          italic: false,
+          align: "left",
+          uppercase: false,
+        },
+      ],
+    },
+    assets: [],
+    panels,
+    layers: [],
+    lettering: [],
+    characterStates: [],
+    readingOrder: panels.map((panel) => ({ targetType: "panel", targetId: panel.id })),
+  };
+}
 
 function threadOf(book: Book, id: string) {
   return requireValue(
@@ -287,6 +418,32 @@ export class Studio {
         case "canon.decide":
           id = editCanon(book, cmd);
           break;
+        case "spread.create": {
+          const spreads = book.spreads ?? [];
+          if (spreads.length >= 200) throw new Rejected("This book has reached the 200-spread limit.");
+          const created = buildStarterSpread(db, book, cmd);
+          book.spreads = [...spreads, created];
+          id = created.id;
+          break;
+        }
+        case "spread.save": {
+          if (cmd.spread.projectId !== projectId)
+            throw new Rejected("Spread does not belong to this book.");
+          const spreads = book.spreads ?? [];
+          const index = spreads.findIndex((item) => item.id === cmd.spread.id);
+          if (index < 0) throw new Rejected("Spread not found in this book.");
+          book.spreads = spreads.map((item, i) => (i === index ? cmd.spread : item));
+          id = cmd.spread.id;
+          break;
+        }
+        case "spread.delete": {
+          const spreads = book.spreads ?? [];
+          if (!spreads.some((item) => item.id === cmd.spreadId))
+            throw new Rejected("Spread not found in this book.");
+          book.spreads = spreads.filter((item) => item.id !== cmd.spreadId);
+          id = cmd.spreadId;
+          break;
+        }
         default:
           id = editScene(db, book, cmd);
       }

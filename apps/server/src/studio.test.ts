@@ -413,3 +413,48 @@ test("specialized creative skills record their role and beta reader never mutate
   expect(snap.canon.some((c) => c.name === "Mira")).toBe(true);
   expect(snap.canon.some((c) => c.name === "Sable")).toBe(false);
 });
+
+test("illustrated spreads persist, pass preflight, re-key on archive restore, and delete cleanly", async () => {
+  const { studio, context, send, read } = await setup();
+  const sceneId = (
+    await send({
+      type: "scene.create",
+      projectId: context.projectId,
+      title: "Harbor Dawn",
+      doc: { text: "Fog rolled over the stone pier.", marks: [] },
+    })
+  ).id;
+  const spreadId = (
+    await send({
+      type: "spread.create",
+      projectId: context.projectId,
+      title: "Opening Spread",
+      kind: "comic",
+      sceneId,
+    })
+  ).id;
+  const created = read().spreads?.find((item) => item.id === spreadId);
+  expect(created?.title).toBe("Opening Spread");
+  expect(created?.links.scenes[0]?.sceneId).toBe(sceneId);
+  if (!created) throw new Error("Missing created spread.");
+
+  await send({
+    type: "spread.save",
+    projectId: context.projectId,
+    spread: { ...created, direction: "rtl" },
+  });
+  expect(read().spreads?.find((item) => item.id === spreadId)?.direction).toBe("rtl");
+
+  const copyId = (
+    await send({
+      type: "project.import",
+      archive: studio.library.export(context.projectId),
+    })
+  ).id;
+  const copiedSpread = studio.library.snapshot(copyId).spreads?.[0];
+  expect(copiedSpread?.projectId).toBe(copyId);
+  expect(copiedSpread?.direction).toBe("rtl");
+
+  await send({ type: "spread.delete", projectId: context.projectId, spreadId });
+  expect(read().spreads).toEqual([]);
+});

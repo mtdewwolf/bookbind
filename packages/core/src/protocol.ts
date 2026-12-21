@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { canon, concept, diagnostic, formats, id, manuscript, title } from "./index";
+import { readingDirections, spread, spreadKinds } from "./layout";
 
 const timestamp = z.int().min(0).max(8.64e15);
 const shortText = z.string().max(4000);
@@ -102,6 +103,7 @@ export const book = z.strictObject({
   changes: z.array(change),
   exceptions: z.array(exception),
   voice,
+  spreads: z.array(spread).max(200).optional(),
 });
 export const snapshot = book.extend({
   scenes: z.array(scene),
@@ -162,6 +164,17 @@ export const command = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("scene.snapshot"), ...current }),
   z.strictObject({ type: z.literal("scene.restore"), ...current, sourceId: id }),
   z.strictObject({ type: z.literal("scene.fork"), ...scope, sourceId: id, title }),
+  z.strictObject({
+    type: z.literal("spread.create"),
+    ...scope,
+    title,
+    kind: z.enum(spreadKinds),
+    pages: z.enum(["single", "double"]).optional(),
+    direction: z.enum(readingDirections).optional(),
+    sceneId: id.optional(),
+  }),
+  z.strictObject({ type: z.literal("spread.save"), ...scope, spread }),
+  z.strictObject({ type: z.literal("spread.delete"), ...scope, spreadId: id }),
   z.strictObject({ type: z.literal("correction.request"), ...finding, threadId: id, modelId }),
   z.strictObject({
     type: z.literal("editorial.review"),

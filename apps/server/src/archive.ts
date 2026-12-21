@@ -33,6 +33,9 @@ export function restoreCopy(input: Archive): Archive {
   }
   copy.book.project.id = randomUUID();
   copy.book.project.title = restoredTitle(copy.book.project.title);
+  if (copy.book.spreads) {
+    for (const item of copy.book.spreads) item.projectId = copy.book.project.id;
+  }
   return copy;
 }
 
@@ -206,4 +209,14 @@ function verify(input: Archive): void {
     if (!bound) throw new Rejected(`Archive exception ${index} is not bound to the manuscript.`);
     exceptions.add(exception.id);
   });
+
+  if (book.spreads) {
+    const spreadIds = new Set<string>();
+    book.spreads.forEach((item, index) => {
+      if (spreadIds.has(item.id)) throw new Rejected(`Archive spread ${index} repeats an id.`);
+      if (item.projectId !== book.project.id)
+        throw new Rejected(`Archive spread ${index} belongs to another project.`);
+      spreadIds.add(item.id);
+    });
+  }
 }
