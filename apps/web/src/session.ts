@@ -1,4 +1,5 @@
 import { Connection, call } from "@bookbind/core/client";
+import { bookEpub, bookHtml } from "@bookbind/core/export";
 import {
   archive,
   type Bridge,
@@ -14,10 +15,12 @@ import {
 import { manuscriptFile } from "@bookbind/core/publishing";
 import { browserSocket } from "./browser";
 
+export type ExportFormat = "archive" | "markdown" | "html" | "epub";
+
 interface DesktopBridge extends Bridge {
   remoteHost: string | null;
   onClose: (handle: () => Promise<boolean>) => () => void;
-  save: (projectId: string, format: "archive" | "markdown") => Promise<boolean>;
+  save: (projectId: string, format: ExportFormat) => Promise<boolean>;
 }
 declare global {
   interface Window {
@@ -183,18 +186,33 @@ export class Session {
     if (!input.success) throw new Error("Invalid or unsupported Bookbind archive.");
     return this.dispatch({ type: "project.import", archive: input.data });
   }
-  async save(format: "archive" | "markdown") {
+  async save(format: ExportFormat) {
     if (!this.state.book) return false;
     if (window.bookbind) return window.bookbind.save(this.selected, format);
-    const content =
-      format === "archive"
-        ? portableJSON(await read({ method: "export", projectId: this.selected }))
-        : manuscriptFile(this.state.book);
-    const url = URL.createObjectURL(
-      new Blob([content], { type: format === "archive" ? "application/json" : "text/markdown" }),
-    );
+    let content: BlobPart;
+    let type: string;
+    let ext: string;
+    if (format === "archive") {
+      content = portableJSON(await read({ method: "export", projectId: this.selected }));
+      type = "application/json";
+      ext = "bookbind.json";
+    } else if (format === "markdown") {
+      content = manuscriptFile(this.state.book);
+      type = "text/markdown; charset=utf-8";
+      ext = "md";
+    } else if (format === "html") {
+      content = bookHtml(this.state.book);
+      type = "text/html; charset=utf-8";
+      ext = "html";
+    } else {
+      const epub = bookEpub(this.state.book);
+      content = new Uint8Array(epub);
+      type = "application/epub+zip";
+      ext = "epub";
+    }
+    const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement("a");
-    link.download = `${this.state.book.project.title.replace(/[^\p{L}\p{N}_-]/gu, "_")}.${format === "archive" ? "bookbind.json" : "md"}`;
+    link.download = `${this.state.book.project.title.replace(/[^\p{L}\p{N}_-]/gu, "_")}.${ext}`;
     link.href = url;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);

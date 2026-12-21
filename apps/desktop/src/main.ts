@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { id } from "@bookbind/core";
+import { bookEpub, bookHtml } from "@bookbind/core/export";
 import { archive, portableJSON, type Query, request, snapshot } from "@bookbind/core/protocol";
 import { manuscriptFile } from "@bookbind/core/publishing";
 import {
@@ -122,7 +123,7 @@ async function main() {
     if (
       !trusted(event) ||
       !id.safeParse(projectId).success ||
-      (format !== "archive" && format !== "markdown")
+      (format !== "archive" && format !== "markdown" && format !== "html" && format !== "epub")
     )
       throw new Error("Invalid export.");
     const query: Query = {
@@ -131,11 +132,24 @@ async function main() {
     };
     const result = await server.request({ requestId: crypto.randomUUID(), query });
     if (!result.ok) throw new Error(result.error);
-    const content =
-      format === "archive"
-        ? portableJSON(archive.parse(result.result))
-        : manuscriptFile(snapshot.parse(result.result));
-    const ext = format === "archive" ? "bookbind.json" : "md";
+    let content: string | Uint8Array;
+    let ext: string;
+    if (format === "archive") {
+      content = portableJSON(archive.parse(result.result));
+      ext = "bookbind.json";
+    } else {
+      const snap = snapshot.parse(result.result);
+      if (format === "markdown") {
+        content = manuscriptFile(snap);
+        ext = "md";
+      } else if (format === "html") {
+        content = bookHtml(snap);
+        ext = "html";
+      } else {
+        content = bookEpub(snap);
+        ext = "epub";
+      }
+    }
     const { canceled, filePath } = await dialog.showSaveDialog(win, {
       defaultPath: `Bookbind.${ext}`,
       filters: [{ name: "Bookbind", extensions: [ext] }],

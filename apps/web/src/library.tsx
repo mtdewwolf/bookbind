@@ -1,20 +1,24 @@
 import { type Format, formats } from "@bookbind/core";
+import { preflightBook } from "@bookbind/core/export";
 import type { Catalog, Project, Snapshot } from "@bookbind/core/protocol";
 import {
   ArrowRight,
+  BookCheck,
   BookOpen,
   ChevronDown,
+  CircleAlert,
   FileArchive,
+  FileCode2,
   FileText,
   FolderOpen,
   HardDrive,
   Plus,
   RotateCcw,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import artwork from "./art/first-light.png";
 import { Brand, dateLabel, Modal, Theme, useAction } from "./common";
-import { session } from "./session";
+import { type ExportFormat, session } from "./session";
 import { Button } from "./ui/button";
 
 export function NewBook({ onDone }: { onDone?: () => void }) {
@@ -167,24 +171,53 @@ export function Books({
     </Modal>
   );
 }
-export function Exports({ onClose }: { onClose: () => void }) {
+export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void }) {
   const { run, busy } = useAction();
-  const save = (format: "archive" | "markdown") =>
+  const preflight = useMemo(() => preflightBook(book), [book]);
+  const save = (format: ExportFormat) =>
     run(async () => {
       if (await session.save(format)) onClose();
     });
   return (
     <Modal
-      title="Export & backup"
+      title="Publish, export & backup"
       onClose={onClose}
-      description="A backup restores as a separate book. Your current book stays intact."
+      description="Build portable publication outputs or save a full restorable archive."
     >
+      <div className="preflight-box" data-ready={preflight.ready}>
+        <div className="row-between">
+          <strong className="preflight-head">
+            {preflight.ready ? <BookCheck size={15} /> : <CircleAlert size={15} />}
+            {preflight.ready ? "Ready to publish" : "Preflight attention needed"}
+          </strong>
+          <span className="hint">
+            {preflight.sceneCount} {preflight.sceneCount === 1 ? "scene" : "scenes"} ·{" "}
+            {preflight.wordCount} words
+          </span>
+        </div>
+        {preflight.checks.length > 0 && (
+          <ul className="preflight-list">
+            {preflight.checks.slice(0, 4).map((check) => (
+              <li key={check.id}>
+                <strong>{check.title}</strong> — {check.detail}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       <div className="export-choices">
-        <button type="button" className="book-row" disabled={busy} onClick={() => save("archive")}>
-          <FileArchive />
+        <button type="button" className="book-row" disabled={busy} onClick={() => save("epub")}>
+          <BookOpen />
           <span>
-            <strong>Back up this book</strong>
-            <small>All scenes, versions, canon and conversations · JSON</small>
+            <strong>Export EPUB 3</strong>
+            <small>Standard ebook package with title page and table of contents · EPUB</small>
+          </span>
+        </button>
+        <button type="button" className="book-row" disabled={busy} onClick={() => save("html")}>
+          <FileCode2 />
+          <span>
+            <strong>Export printable HTML</strong>
+            <small>Self-contained book with literary typography and TOC · HTML</small>
           </span>
         </button>
         <button type="button" className="book-row" disabled={busy} onClick={() => save("markdown")}>
@@ -192,6 +225,13 @@ export function Exports({ onClose }: { onClose: () => void }) {
           <span>
             <strong>Export manuscript</strong>
             <small>Current text of every scene, including alternatives · Markdown</small>
+          </span>
+        </button>
+        <button type="button" className="book-row" disabled={busy} onClick={() => save("archive")}>
+          <FileArchive />
+          <span>
+            <strong>Back up this book</strong>
+            <small>All scenes, versions, canon and conversations · JSON</small>
           </span>
         </button>
       </div>

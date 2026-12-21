@@ -450,7 +450,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
           <NewBook onDone={close} />
         </Modal>
       )}
-      {popup === "export" && <Exports onClose={close} />}
+      {popup === "export" && <Exports book={book} onClose={close} />}
       {popup === "preferences" && <Preferences book={book} catalog={catalog} onClose={close} />}
       {popup === "history" && scene && (
         <RevisionHistory scene={scene} book={book} onClose={close} onFork={selectScene} />

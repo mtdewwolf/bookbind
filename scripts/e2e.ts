@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { _electron, chromium, type ElectronApplication, type Page } from "playwright";
@@ -49,6 +49,16 @@ const browserRun = async (home: string) => {
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
     await page.setViewportSize({ width: 1366, height: 930 });
     await button(page, "Light theme").click();
+    await button(page, "Export and backup").click();
+    await dialog(page).getByText("Ready to publish").waitFor();
+    const epubPending = page.waitForEvent("download");
+    await button(page, /Export EPUB 3/).click();
+    const epubFile = await (await epubPending).path();
+    const epubBytes = await readFile(epubFile);
+    assert.equal(epubBytes[0], 0x50);
+    assert.equal(epubBytes[1], 0x4b);
+    assert(epubBytes.toString("latin1").includes("application/epub+zip"));
+    await dialog(page).waitFor({ state: "hidden" });
     await button(page, "Export and backup").click();
     const pending = page.waitForEvent("download");
     await button(page, /Back up this book/).click();

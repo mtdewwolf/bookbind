@@ -501,3 +501,28 @@ kbd {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.preflight-box {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.preflight-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--primary);
+}
+.preflight-box[data-ready="true"] .preflight-head {
+  color: var(--good);
+}
+.preflight-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--muted-foreground);
+}

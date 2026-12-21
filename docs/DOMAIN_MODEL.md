@@ -28,6 +28,11 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
   - Deterministic `StoryMap` projecting non-deprecated canon entities into an accessible 720×420 SVG relationship/co-occurrence graph and an ordered per-scene timeline with word counts, entity appearances, and unresolved continuity issue counts.
 - **Hardened Manuscript Import (`packages/core/src/import.ts`):**
   - Deterministic `importManuscript()` (2 MiB / 80 scene bounds) sanitizes untrusted HTML/scripts/links, preserves valid `bold`/`italic` marks, splits `#`/`##` chapters or `---` scene breaks into validated `Manuscript` scenes, and round-trips cleanly with `manuscriptFile()`.
+- **Cross-Scene Continuity (`packages/core/src/timeline.ts`):**
+  - Deterministic `analyzeTimelineContinuity()` detects adjacent-scene `location-jump`, `injury-reset`, and dormant `dropped-character` arcs across ordered scenes with character appearance traces.
+- **Multi-Format Publishing & Preflight (`packages/core/src/export.ts`):**
+  - `preflightBook()` evaluates publication readiness (missing scenes, empty scenes, unresolved locked/approved continuity diagnostics, pending unreviewed AI changes).
+  - `bookHtml()` generates self-contained printable HTML5 books with title pages, TOC, and XSS-escaped nested formatting; `bookEpub()` generates deterministic standards-compliant binary EPUB 3 packages (pure STORE ZIP with IEEE CRC-32, uncompressed `mimetype` first, `content.opf`, `nav.xhtml`, and XHTML5 scene chapters).
 
 ## Portable archive (`bookbind/1`)
 

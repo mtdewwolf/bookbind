@@ -84,7 +84,13 @@ else if (command !== "login") {
       const pids = await info().catch(() => undefined);
       if (pids) {
         for (const pid of [pids.leader, pids.worker]) {
-          if (await alive(pid)) process.kill(pid, "SIGKILL");
+          if (await alive(pid)) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // Process exited between liveness check and fallback cleanup.
+            }
+          }
         }
       }
       await rm(directory, { recursive: true, force: true });
