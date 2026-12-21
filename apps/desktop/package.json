@@ -1,0 +1,8 @@
+{
+  "name": "@bookbind/desktop",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@bookbind/core": "workspace:*"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "@bookbind/server",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@bookbind/core": "workspace:*"
+  }
+}
