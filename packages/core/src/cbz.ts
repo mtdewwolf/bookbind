@@ -1,5 +1,14 @@
 import type { Spread } from "./layout";
+import masks from "./proof-font.json";
 import type { Snapshot } from "./protocol";
+import {
+  buildZip,
+  crc32Range,
+  dosDateTime,
+  encode,
+  escapeXml,
+  type ZipEntry,
+} from "./publication-files";
 
 // ---------------------------------------------------------------------------
 // Deterministic illustrated comic archive (.cbz) publisher.
@@ -19,275 +28,53 @@ export type CbzOptions = {
   summary?: string;
 };
 
-// ---------------------------------------------------------------------------
-// XML 1.0 safety
-// ---------------------------------------------------------------------------
-
-/** Strips XML 1.0-invalid C0 control characters (keeps \t and \n) before
- *  escaping `&`, `<`, `>`, `"` and `'`. */
-function escapeXml(value: string): string {
-  let clean = "";
-  for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index);
-    if (code < 0x20 && code !== 0x09 && code !== 0x0a) continue;
-    clean += value[index] ?? "";
-  }
-  return clean
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+// Generated from our licensed Source Sans face by scripts/proof-font.ts.
+// The coverage data lets the main process render without opening a renderer,
+// taking filesystem paths from a book, or relying on host fonts.
+const glyphs = new Map(
+  Object.entries(masks).map(([char, mask]) => {
+    const pixels = atob(mask);
+    return [char, { width: pixels.length / 8, pixels }];
+  }),
+);
+function textWidth(value: string, scale = 1) {
+  let width = 0;
+  for (const char of value) width += (glyphs.get(char)?.width ?? 7) * scale;
+  return width;
 }
 
-// ---------------------------------------------------------------------------
-// Timestamps
-// ---------------------------------------------------------------------------
-
-function dosDateTime(ms: number): { time: number; date: number } {
-  const date = new Date(ms);
-  const year = Math.max(1980, Math.min(2099, date.getUTCFullYear()));
-  const month = date.getUTCMonth() + 1;
-  const day = date.getUTCDate();
-  const time =
-    (date.getUTCHours() << 11) |
-    (date.getUTCMinutes() << 5) |
-    (Math.floor(date.getUTCSeconds() / 2) & 0x1f);
-  const dosDate = ((year - 1980) << 9) | ((month & 0x0f) << 5) | (day & 0x1f);
-  return { time, date: dosDate };
-}
-
-// ---------------------------------------------------------------------------
-// IEEE 802.3 CRC-32
-// ---------------------------------------------------------------------------
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let value = n;
-    for (let bit = 0; bit < 8; bit++) {
-      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+function wrapLines(value: string, maxWidth: number) {
+  const lines: string[] = [];
+  for (const paragraph of value.split("\n")) {
+    let current = "";
+    let width = 0;
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      const wordWidth = textWidth(word);
+      if (current && width + textWidth(" ") + wordWidth > maxWidth) {
+        lines.push(current);
+        current = "";
+        width = 0;
+      }
+      if (current) {
+        current += " ";
+        width += textWidth(" ");
+      }
+      for (const char of word) {
+        const step = textWidth(char);
+        if (current && width + step > maxWidth) {
+          lines.push(current);
+          current = "";
+          width = 0;
+        }
+        current += char;
+        width += step;
+      }
     }
-    table[n] = value >>> 0;
+    lines.push(current);
   }
-  return table;
-})();
-
-function crc32Range(data: Uint8Array, start: number, end: number): number {
-  let crc = 0xffffffff;
-  for (let index = start; index < end; index++) {
-    crc = (CRC_TABLE[(crc ^ (data[index] ?? 0)) & 0xff] ?? 0) ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
+  return lines;
 }
 
-function crc32(data: Uint8Array): number {
-  return crc32Range(data, 0, data.length);
-}
-
-// ---------------------------------------------------------------------------
-// Minimal deterministic ZIP (STORE / method 0) writer
-// ---------------------------------------------------------------------------
-
-interface ZipEntry {
-  name: string;
-  data: Uint8Array;
-}
-
-function buildZip(entries: ZipEntry[], dos: { time: number; date: number }): Uint8Array {
-  const prepared = entries.map((entry) => {
-    const name = new TextEncoder().encode(entry.name);
-    const data = entry.data;
-    return { name, data, crc: crc32(data), size: data.length };
-  });
-
-  let localTotal = 0;
-  let centralTotal = 0;
-  for (const item of prepared) {
-    localTotal += 30 + item.name.length + item.size;
-    centralTotal += 46 + item.name.length;
-  }
-  const total = localTotal + centralTotal + 22;
-  if (total > 0xffffffff) throw new Error("CBZ archive exceeds 4 GiB ZIP32 limit.");
-  const buffer = new Uint8Array(total);
-  const view = new DataView(buffer.buffer);
-  let cursor = 0;
-  const offsets: number[] = [];
-
-  for (const item of prepared) {
-    offsets.push(cursor);
-    view.setUint32(cursor, 0x04034b50, true);
-    view.setUint16(cursor + 4, 20, true);
-    view.setUint16(cursor + 6, 0, true);
-    view.setUint16(cursor + 8, 0, true);
-    view.setUint16(cursor + 10, dos.time, true);
-    view.setUint16(cursor + 12, dos.date, true);
-    view.setUint32(cursor + 14, item.crc, true);
-    view.setUint32(cursor + 18, item.size, true);
-    view.setUint32(cursor + 22, item.size, true);
-    view.setUint16(cursor + 26, item.name.length, true);
-    view.setUint16(cursor + 28, 0, true);
-    cursor += 30;
-    buffer.set(item.name, cursor);
-    cursor += item.name.length;
-    buffer.set(item.data, cursor);
-    cursor += item.size;
-  }
-
-  const centralOffset = cursor;
-  for (const [index, item] of prepared.entries()) {
-    view.setUint32(cursor, 0x02014b50, true);
-    view.setUint16(cursor + 4, 20, true);
-    view.setUint16(cursor + 6, 20, true);
-    view.setUint16(cursor + 8, 0, true);
-    view.setUint16(cursor + 10, 0, true);
-    view.setUint16(cursor + 12, dos.time, true);
-    view.setUint16(cursor + 14, dos.date, true);
-    view.setUint32(cursor + 16, item.crc, true);
-    view.setUint32(cursor + 20, item.size, true);
-    view.setUint32(cursor + 24, item.size, true);
-    view.setUint16(cursor + 28, item.name.length, true);
-    view.setUint16(cursor + 30, 0, true);
-    view.setUint16(cursor + 32, 0, true);
-    view.setUint16(cursor + 34, 0, true);
-    view.setUint16(cursor + 36, 0, true);
-    view.setUint32(cursor + 38, 0, true);
-    view.setUint32(cursor + 42, offsets[index] ?? 0, true);
-    cursor += 46;
-    buffer.set(item.name, cursor);
-    cursor += item.name.length;
-  }
-  const centralSize = cursor - centralOffset;
-
-  view.setUint32(cursor, 0x06054b50, true);
-  view.setUint16(cursor + 4, 0, true);
-  view.setUint16(cursor + 6, 0, true);
-  view.setUint16(cursor + 8, prepared.length, true);
-  view.setUint16(cursor + 10, prepared.length, true);
-  view.setUint32(cursor + 12, centralSize, true);
-  view.setUint32(cursor + 16, centralOffset, true);
-  view.setUint16(cursor + 20, 0, true);
-
-  return buffer;
-}
-
-const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
-
-// ---------------------------------------------------------------------------
-// Minimal embedded 5x7 ASCII bitmap font
-// ---------------------------------------------------------------------------
-//
-// Each glyph is five column bytes; the least significant bit is the top row.
-// Characters outside printable ASCII fall back to a hollow box glyph so any
-// title still renders without corrupting the image.
-
-const FONT_5X7: readonly (readonly number[])[] = [
-  [0x00, 0x00, 0x00, 0x00, 0x00], // ' '
-  [0x00, 0x00, 0x5f, 0x00, 0x00], // '!'
-  [0x00, 0x07, 0x00, 0x07, 0x00], // '"'
-  [0x14, 0x7f, 0x14, 0x7f, 0x14], // '#'
-  [0x24, 0x2a, 0x7f, 0x2a, 0x12], // '$'
-  [0x23, 0x13, 0x08, 0x64, 0x62], // '%'
-  [0x36, 0x49, 0x55, 0x22, 0x50], // '&'
-  [0x00, 0x05, 0x03, 0x00, 0x00], // '''
-  [0x00, 0x1c, 0x22, 0x41, 0x00], // '('
-  [0x00, 0x41, 0x22, 0x1c, 0x00], // ')'
-  [0x14, 0x08, 0x3e, 0x08, 0x14], // '*'
-  [0x08, 0x08, 0x3e, 0x08, 0x08], // '+'
-  [0x00, 0x50, 0x30, 0x00, 0x00], // ','
-  [0x08, 0x08, 0x08, 0x08, 0x08], // '-'
-  [0x00, 0x60, 0x60, 0x00, 0x00], // '.'
-  [0x20, 0x10, 0x08, 0x04, 0x02], // '/'
-  [0x3e, 0x51, 0x49, 0x45, 0x3e], // '0'
-  [0x00, 0x42, 0x7f, 0x40, 0x00], // '1'
-  [0x42, 0x61, 0x51, 0x49, 0x46], // '2'
-  [0x21, 0x41, 0x45, 0x4b, 0x31], // '3'
-  [0x18, 0x14, 0x12, 0x7f, 0x10], // '4'
-  [0x27, 0x45, 0x45, 0x45, 0x39], // '5'
-  [0x3c, 0x4a, 0x49, 0x49, 0x30], // '6'
-  [0x01, 0x71, 0x09, 0x05, 0x03], // '7'
-  [0x36, 0x49, 0x49, 0x49, 0x36], // '8'
-  [0x06, 0x49, 0x49, 0x29, 0x1e], // '9'
-  [0x00, 0x36, 0x36, 0x00, 0x00], // ':'
-  [0x00, 0x56, 0x36, 0x00, 0x00], // ';'
-  [0x00, 0x08, 0x14, 0x22, 0x41], // '<'
-  [0x14, 0x14, 0x14, 0x14, 0x14], // '='
-  [0x41, 0x22, 0x14, 0x08, 0x00], // '>'
-  [0x02, 0x01, 0x51, 0x09, 0x06], // '?'
-  [0x32, 0x49, 0x79, 0x41, 0x3e], // '@'
-  [0x7e, 0x11, 0x11, 0x11, 0x7e], // 'A'
-  [0x7f, 0x49, 0x49, 0x49, 0x36], // 'B'
-  [0x3e, 0x41, 0x41, 0x41, 0x22], // 'C'
-  [0x7f, 0x41, 0x41, 0x22, 0x1c], // 'D'
-  [0x7f, 0x49, 0x49, 0x49, 0x41], // 'E'
-  [0x7f, 0x09, 0x09, 0x09, 0x01], // 'F'
-  [0x3e, 0x41, 0x41, 0x51, 0x32], // 'G'
-  [0x7f, 0x08, 0x08, 0x08, 0x7f], // 'H'
-  [0x00, 0x41, 0x7f, 0x41, 0x00], // 'I'
-  [0x20, 0x40, 0x41, 0x3f, 0x01], // 'J'
-  [0x7f, 0x08, 0x14, 0x22, 0x41], // 'K'
-  [0x7f, 0x40, 0x40, 0x40, 0x40], // 'L'
-  [0x7f, 0x02, 0x04, 0x02, 0x7f], // 'M'
-  [0x7f, 0x04, 0x08, 0x10, 0x7f], // 'N'
-  [0x3e, 0x41, 0x41, 0x41, 0x3e], // 'O'
-  [0x7f, 0x09, 0x09, 0x09, 0x06], // 'P'
-  [0x3e, 0x41, 0x51, 0x21, 0x5e], // 'Q'
-  [0x7f, 0x09, 0x19, 0x29, 0x46], // 'R'
-  [0x46, 0x49, 0x49, 0x49, 0x31], // 'S'
-  [0x01, 0x01, 0x7f, 0x01, 0x01], // 'T'
-  [0x3f, 0x40, 0x40, 0x40, 0x3f], // 'U'
-  [0x1f, 0x20, 0x40, 0x20, 0x1f], // 'V'
-  [0x7f, 0x20, 0x18, 0x20, 0x7f], // 'W'
-  [0x63, 0x14, 0x08, 0x14, 0x63], // 'X'
-  [0x03, 0x04, 0x78, 0x04, 0x03], // 'Y'
-  [0x61, 0x51, 0x49, 0x45, 0x43], // 'Z'
-  [0x00, 0x00, 0x7f, 0x41, 0x41], // '['
-  [0x02, 0x04, 0x08, 0x10, 0x20], // '\\'
-  [0x41, 0x41, 0x7f, 0x00, 0x00], // ']'
-  [0x04, 0x02, 0x01, 0x02, 0x04], // '^'
-  [0x40, 0x40, 0x40, 0x40, 0x40], // '_'
-  [0x00, 0x01, 0x02, 0x04, 0x00], // '`'
-  [0x20, 0x54, 0x54, 0x54, 0x78], // 'a'
-  [0x7f, 0x48, 0x44, 0x44, 0x38], // 'b'
-  [0x38, 0x44, 0x44, 0x44, 0x20], // 'c'
-  [0x38, 0x44, 0x44, 0x48, 0x7f], // 'd'
-  [0x38, 0x54, 0x54, 0x54, 0x18], // 'e'
-  [0x08, 0x7e, 0x09, 0x01, 0x02], // 'f'
-  [0x0c, 0x52, 0x52, 0x4a, 0x3c], // 'g'
-  [0x7f, 0x08, 0x04, 0x04, 0x78], // 'h'
-  [0x00, 0x44, 0x7d, 0x40, 0x00], // 'i'
-  [0x20, 0x40, 0x44, 0x3d, 0x00], // 'j'
-  [0x7f, 0x10, 0x28, 0x44, 0x00], // 'k'
-  [0x00, 0x41, 0x7f, 0x40, 0x00], // 'l'
-  [0x7c, 0x04, 0x18, 0x04, 0x78], // 'm'
-  [0x7c, 0x08, 0x04, 0x04, 0x78], // 'n'
-  [0x38, 0x44, 0x44, 0x44, 0x38], // 'o'
-  [0x7c, 0x14, 0x14, 0x14, 0x08], // 'p'
-  [0x08, 0x14, 0x14, 0x18, 0x7c], // 'q'
-  [0x7c, 0x08, 0x04, 0x04, 0x08], // 'r'
-  [0x48, 0x54, 0x54, 0x54, 0x20], // 's'
-  [0x04, 0x3f, 0x44, 0x40, 0x20], // 't'
-  [0x3c, 0x40, 0x40, 0x20, 0x7c], // 'u'
-  [0x1c, 0x20, 0x40, 0x20, 0x1c], // 'v'
-  [0x3c, 0x40, 0x30, 0x40, 0x3c], // 'w'
-  [0x44, 0x28, 0x10, 0x28, 0x44], // 'x'
-  [0x0c, 0x50, 0x50, 0x50, 0x3c], // 'y'
-  [0x44, 0x64, 0x54, 0x4c, 0x44], // 'z'
-  [0x00, 0x08, 0x36, 0x41, 0x00], // '{'
-  [0x00, 0x00, 0x7f, 0x00, 0x00], // '|'
-  [0x00, 0x41, 0x36, 0x08, 0x00], // '}'
-  [0x02, 0x01, 0x02, 0x04, 0x02], // '~'
-];
-
-const FALLBACK_GLYPH: readonly number[] = [0x7f, 0x41, 0x41, 0x41, 0x7f];
-
-function glyphFor(ch: string): readonly number[] {
-  const code = ch.charCodeAt(0);
-  if (code >= 0x20 && code <= 0x7e) return FONT_5X7[code - 0x20] ?? FALLBACK_GLYPH;
-  return FALLBACK_GLYPH;
-}
-
-// ---------------------------------------------------------------------------
 // Warm archival palette and tiny RGB raster canvas
 // ---------------------------------------------------------------------------
 
@@ -386,28 +173,33 @@ class PageCanvas {
     }
   }
 
-  textWidth(text: string, scale: number): number {
-    return text.length === 0 ? 0 : text.length * 6 * scale - scale;
-  }
-
-  drawText(x: number, y: number, text: string, color: Rgb, scale: number): void {
-    const top = Math.round(y);
-    let penX = Math.round(x);
-    for (const ch of text) {
-      const glyph = glyphFor(ch);
-      for (let col = 0; col < 5; col++) {
-        const bits = glyph[col] ?? 0;
-        for (let row = 0; row < 7; row++) {
-          if ((bits & (1 << row)) === 0) continue;
-          this.fillRect(penX + col * scale, top + row * scale, scale, scale, color);
-        }
+  drawText(x: number, y: number, text: string, color: Rgb, scale = 1) {
+    let left = Math.round(x);
+    for (const char of text) {
+      const glyph = glyphs.get(char) ?? glyphs.get("?");
+      if (!glyph) continue;
+      const { width, pixels } = glyph;
+      for (let k = 0; k < width * 16; k++) {
+        const byte = pixels.charCodeAt(k >> 1);
+        const opacity = (k % 2 === 0 ? byte >> 4 : byte & 15) / 15;
+        if (!opacity) continue;
+        const px = left + (k % width) * scale;
+        const py = Math.round(y) + Math.floor(k / width) * scale;
+        if (px < 0 || py < 0 || px >= this.width || py >= this.height) continue;
+        const start = (py * this.width + px) * 3;
+        const tint = mix(
+          [this.pixels[start] ?? 255, this.pixels[start + 1] ?? 255, this.pixels[start + 2] ?? 255],
+          color,
+          opacity,
+        );
+        this.fillRect(px, py, scale, scale, tint);
       }
-      penX += 6 * scale;
+      left += width * scale;
     }
   }
 
   drawTextCentered(y: number, text: string, color: Rgb, scale: number): void {
-    this.drawText(Math.round((this.width - this.textWidth(text, scale)) / 2), y, text, color, scale);
+    this.drawText(Math.round((this.width - textWidth(text, scale)) / 2), y, text, color, scale);
   }
 }
 
@@ -509,51 +301,23 @@ function encodePng(canvas: PageCanvas): Uint8Array {
 // Cover page
 // ---------------------------------------------------------------------------
 
-function wrapLines(text: string, maxChars: number, maxLines: number): string[] {
-  const words = text.split(/\s+/).filter((item) => item.length > 0);
-  const lines: string[] = [];
-  let current = "";
-  for (const word of words) {
-    let piece = word;
-    while (piece.length > maxChars) {
-      if (current.length > 0) {
-        lines.push(current);
-        current = "";
-      }
-      lines.push(piece.slice(0, maxChars));
-      piece = piece.slice(maxChars);
-    }
-    if (current.length === 0) current = piece;
-    else if (current.length + 1 + piece.length <= maxChars) current += ` ${piece}`;
-    else {
-      lines.push(current);
-      current = piece;
-    }
-  }
-  if (current.length > 0) lines.push(current);
-  if (lines.length <= maxLines) return lines;
-  const kept = lines.slice(0, maxLines);
-  const last = kept[kept.length - 1] ?? "";
-  kept[kept.length - 1] = `${last.slice(0, Math.max(0, last.length - 3))}...`;
-  return kept;
-}
-
 function renderCover(book: Snapshot, spreadCount: number): PageCanvas {
   const canvas = new PageCanvas(COVER_WIDTH, COVER_HEIGHT, COVER_PAPER);
   canvas.strokeRect(14, 14, 452, 612, 4, INK);
   canvas.strokeRect(26, 26, 428, 588, 1, TAUPE);
-  canvas.drawTextCentered(44, "BOOKBIND ARCHIVE", TAUPE, 1);
-
-  let y = 120;
-  for (const line of wrapLines(book.project.title, 22, 10)) {
-    canvas.drawTextCentered(y, line, INK, 3);
-    y += 26;
+  canvas.drawTextCentered(52, "STORYBOARD PROOF", TAUPE, 1);
+  const title = book.project.title.replace(/\s+/g, " ");
+  const scale = wrapLines(title, 190).length <= 10 ? 2 : 1;
+  const lines = wrapLines(title, 380 / scale);
+  let y = 282 - lines.length * scale * 8;
+  for (const line of lines) {
+    canvas.drawTextCentered(y, line, INK, scale);
+    y += 16 * scale;
   }
-  const bandY = Math.min(500, y + 10);
-  canvas.fillRect(90, bandY, 300, 8, TERRACOTTA);
-  const meta = `${book.project.format.toUpperCase()} | ${spreadCount} ${spreadCount === 1 ? "SPREAD" : "SPREADS"}`;
-  canvas.drawTextCentered(bandY + 24, meta, INK, 2);
-  canvas.drawTextCentered(578, "COVER", TAUPE, 1);
+  canvas.fillRect(212, y + 16, 56, 3, TERRACOTTA);
+  const meta = `${book.project.format} · ${spreadCount} ${spreadCount === 1 ? "spread" : "spreads"}`;
+  canvas.drawTextCentered(y + 35, meta, INK, 1);
+  canvas.drawTextCentered(565, "Bookbind", TAUPE, 1);
   return canvas;
 }
 
@@ -575,39 +339,82 @@ function drawBadge(
   background: Rgb,
   digit: Rgb,
 ): void {
-  canvas.fillRect(x, y, 6 * label.length + 5, 11, background);
-  canvas.drawText(x + 3, y + 2, label, digit, 1);
+  canvas.fillRect(x, y, textWidth(label) + 6, 16, background);
+  canvas.drawText(x + 3, y, label, digit);
+}
+
+function pageScale(spread: Spread) {
+  const size = spreadPageSize(spread.page.pages);
+  const { trim, bleed } = spread.page;
+  return Math.min(
+    (size.width - VIEW_PADDING * 2) / (trim.width + bleed.left + bleed.right),
+    (size.height - SPREAD_HEADER_HEIGHT - VIEW_PADDING * 2) / (trim.height + bleed.top + bleed.bottom),
+  );
+}
+
+function bubbleLines(text: string, width: number) {
+  return wrapLines(text.replace(/\s+/g, " "), Math.max(1, width - 27));
+}
+
+function geometryError(spread: Spread) {
+  const { trim, bleed, gutter, safeMargin } = spread.page;
+  const total = trim.width + trim.height + bleed.left + bleed.top + bleed.right + bleed.bottom;
+  if (
+    !Number.isFinite(total) ||
+    !Number.isFinite(pageScale(spread)) ||
+    gutter >= trim.width ||
+    safeMargin * 2 >= Math.min(trim.width, trim.height)
+  )
+    return "Invalid page geometry. Check trim, gutter and margins.";
+  return null;
+}
+
+export function cbzUnsupported(book: Snapshot): string | null {
+  if (!book.spreads?.length) return "Create a spread in Storyboard first.";
+  const unsupported = (value: string) => {
+    for (const char of value) if (!glyphs.has(char) && !/\s/.test(char)) return char;
+    return null;
+  };
+  const char = unsupported(book.project.title);
+  if (char) return `The proof font cannot display “${char}” in the book title.`;
+  for (const spread of book.spreads) {
+    const invalid = geometryError(spread);
+    if (invalid) return invalid;
+    if (unsupported(spread.title))
+      return `The proof font cannot display all characters on spread ${spread.spreadNumber}.`;
+    const scale = pageScale(spread);
+    for (const { bounds: b, text } of spread.lettering) {
+      if (unsupported(text))
+        return `The proof font cannot display all lettering on spread ${spread.spreadNumber}.`;
+      const width = Math.floor(b.width * scale);
+      if (
+        width < 40 ||
+        b.x < 0 ||
+        b.y < 0 ||
+        b.x + b.width > spread.page.trim.width ||
+        b.y + b.height > spread.page.trim.height ||
+        bubbleLines(text, width).length * 14 + 6 > Math.floor(b.height * scale)
+      )
+        return `Lettering will not fit on spread ${spread.spreadNumber}. Split the text into shorter bubbles.`;
+    }
+  }
+  return null;
 }
 
 function renderSpreadPage(spread: Spread, ordinal: number): PageCanvas {
   const size = spreadPageSize(spread.page.pages);
   const canvas = new PageCanvas(size.width, size.height, PAGE_PAPER);
-
-  // Header: "#NN <Title>" truncated to the canvas width.
-  const heading = `#${String(ordinal).padStart(2, "0")} ${spread.title}`;
-  const maxChars = Math.floor((size.width - 12) / 12);
-  canvas.drawText(
-    6,
-    5,
-    heading.length > maxChars ? `${heading.slice(0, Math.max(0, maxChars - 3))}...` : heading,
-    INK,
-    2,
-  );
-
-  // Map the page bleed box (trim plus bleed) into the viewport below the
-  // header, preserving the trim aspect ratio from the spread geometry.
+  const heading = `#${String(ordinal).padStart(2, "0")}   ${spread.title}`;
+  const full = wrapLines(heading, size.width - 25);
+  canvas.drawText(9, 4, (full[0] ?? "") + (full.length > 1 ? "…" : ""), INK);
   const page = spread.page;
   const bleedWidth = page.trim.width + page.bleed.left + page.bleed.right;
   const bleedHeight = page.trim.height + page.bleed.top + page.bleed.bottom;
-  const viewHeight = size.height - SPREAD_HEADER_HEIGHT;
-  const scale = Math.min(
-    (size.width - VIEW_PADDING * 2) / bleedWidth,
-    (viewHeight - VIEW_PADDING * 2) / bleedHeight,
-  );
+  const scale = pageScale(spread);
   const originX = (size.width - bleedWidth * scale) / 2;
-  const originY = SPREAD_HEADER_HEIGHT + (viewHeight - bleedHeight * scale) / 2;
-  const px = (x: number): number => Math.round(originX + (page.bleed.left + x) * scale);
-  const py = (y: number): number => Math.round(originY + (page.bleed.top + y) * scale);
+  const originY = SPREAD_HEADER_HEIGHT + (size.height - SPREAD_HEADER_HEIGHT - bleedHeight * scale) / 2;
+  const px = (x: number) => Math.round(originX + (page.bleed.left + x) * scale);
+  const py = (y: number) => Math.round(originY + (page.bleed.top + y) * scale);
 
   // Spine gutter shading for double spreads.
   if (page.pages === "double" && page.gutter > 0) {
@@ -646,6 +453,12 @@ function renderSpreadPage(spread: Spread, ordinal: number): PageCanvas {
     const height = py(item.bounds.y + item.bounds.height) - y;
     canvas.fillRect(x, y, width, height, BUBBLE_FILL);
     canvas.strokeRect(x, y, width, height, 2, TERRACOTTA);
+    const lines = bubbleLines(item.text, Math.floor(item.bounds.width * scale));
+    let top = y + Math.floor((height - lines.length * 14) / 2) - 1;
+    for (const line of lines) {
+      canvas.drawText(x + 20 + (width - 24 - textWidth(line)) / 2, top, line, INK);
+      top += 14;
+    }
   }
 
   // Trim, bleed and safe-margin guides.
@@ -715,6 +528,7 @@ interface PageRecord {
   height: number;
   doublePage: boolean;
   cover: boolean;
+  bytes?: number;
 }
 
 function comicInfoXml(
@@ -741,7 +555,7 @@ function comicInfoXml(
     const type = page.cover ? "FrontCover" : "Story";
     const double = page.doublePage && !page.cover ? ' DoublePage="true"' : "";
     lines.push(
-      `    <Page Image="${index}" ImageSize="${page.width}x${page.height}" Type="${type}"${double}/>`,
+      `    <Page Image="${index}" ImageSize="${page.bytes}" ImageWidth="${page.width}" ImageHeight="${page.height}" Type="${type}"${double}/>`,
     );
   });
   lines.push("  </Pages>");
@@ -758,6 +572,10 @@ export function bookCbz(book: Snapshot, options?: CbzOptions): Uint8Array {
     (a, b) => a.spreadNumber - b.spreadNumber || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 
+  for (const spread of spreads) {
+    const error = geometryError(spread);
+    if (error) throw Error(error);
+  }
   const pages: { name: string; png: Uint8Array; record: PageRecord }[] = [
     {
       name: "000-cover.png",
@@ -783,7 +601,7 @@ export function bookCbz(book: Snapshot, options?: CbzOptions): Uint8Array {
   const info = comicInfoXml(
     book,
     options,
-    pages.map((page) => page.record),
+    pages.map((page) => ({ ...page.record, bytes: page.png.length })),
     anyRtl,
   );
   const entries: ZipEntry[] = [{ name: "ComicInfo.xml", data: encode(info) }];

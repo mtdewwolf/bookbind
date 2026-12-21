@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bookCbz, type CbzOptions } from "./cbz";
+import { bookCbz, type CbzOptions, cbzUnsupported } from "./cbz";
 import type { Spread } from "./layout";
 import { type Snapshot, snapshot } from "./protocol";
 
@@ -512,10 +512,16 @@ describe("ComicInfo.xml metadata", () => {
     );
     const info = readPart(entries, "ComicInfo.xml");
     expect(info.match(/<Page /g)?.length).toBe(3);
-    expect(info).toContain('<Page Image="0" ImageSize="480x640" Type="FrontCover"/>');
-    expect(info).toContain('<Page Image="1" ImageSize="640x440" Type="Story" DoublePage="true"/>');
-    expect(info).toContain('<Page Image="2" ImageSize="480x640" Type="Story"/>');
-    expect(info).not.toContain('<Page Image="2" ImageSize="480x640" Type="Story" DoublePage');
+    const pngs = pngEntries(entries);
+    expect(info).toContain(
+      `<Page Image="0" ImageSize="${pngs[0]?.data.length}" ImageWidth="480" ImageHeight="640" Type="FrontCover"/>`,
+    );
+    expect(info).toContain(
+      `<Page Image="1" ImageSize="${pngs[1]?.data.length}" ImageWidth="640" ImageHeight="440" Type="Story" DoublePage="true"/>`,
+    );
+    expect(info).toContain(
+      `<Page Image="2" ImageSize="${pngs[2]?.data.length}" ImageWidth="480" ImageHeight="640" Type="Story"/>`,
+    );
     assertWellFormed(info);
   });
 });
@@ -677,4 +683,39 @@ describe("determinism and performance", () => {
     expect(bytes.length).toBeGreaterThan(1_000_000);
     expect(elapsed).toBeLessThan(500);
   });
+});
+
+describe("storyboard proof content", () => {
+  test("each dialogue edit changes the lettering pixels on the matching spread", () => {
+    const spread = makeSpread({ spreadNumber: 1 });
+    const render = (text: string) => {
+      const lettering = spread.lettering.map((item) => ({ ...item, text }));
+      return pngEntries(parseZip(bookCbz(makeSnapshot([{ ...spread, lettering }]))))[1]?.data;
+    };
+    const first = render("Every envelope holds a street we lost.");
+    const second = render("Pas de lettre pour Zoé.");
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(first && second && Buffer.compare(first, second)).not.toBe(0);
+  });
+  test("a spread with dangerous geometry fails before any image buffers or loops", () => {
+    const spread = makeSpread({ spreadNumber: 1 });
+    spread.page.trim.width = 1e-100;
+    spread.page.gutter = 1e15;
+    expect(() => bookCbz(makeSnapshot([spread]))).toThrow(/geometry/i);
+  });
+});
+
+test("storyboard preflight explains missing spreads, unsupported glyphs and overflow", () => {
+  expect(cbzUnsupported(makeSnapshot())).toMatch(/spread/i);
+  const book = makeSnapshot([makeSpread({ spreadNumber: 1 })]);
+  expect(cbzUnsupported(book)).toBeNull();
+  const letter = book.spreads?.[0]?.lettering[0];
+  if (!letter) throw Error("no lettering");
+  letter.text = "Mira’s discovery — in Montréal.";
+  expect(cbzUnsupported(book)).toBeNull();
+  letter.text = "字";
+  expect(cbzUnsupported(book)).toMatch(/display/);
+  letter.text = "a".repeat(1000);
+  expect(cbzUnsupported(book)).toMatch(/fit/);
 });
