@@ -368,3 +368,12 @@ test("projects 30 scenes x 40 entities in under 50 ms", () => {
   expect(result.timeline).toHaveLength(30);
   expect(elapsed).toBeLessThan(50);
 });
+
+test("never splits a UTF-16 surrogate pair when truncating a timeline excerpt", () => {
+  const boundary = `${"a".repeat(178)}😀tail`;
+  const result = buildStoryMap(snapshot({ scenes: [scene({ text: boundary })] }));
+  const excerpt = result.timeline[0]?.excerpt ?? "";
+  expect(excerpt.endsWith("…")).toBe(true);
+  const beforeEllipsis = excerpt.charCodeAt(excerpt.length - 2);
+  expect(beforeEllipsis < 0xd800 || beforeEllipsis > 0xdbff).toBe(true);
+});

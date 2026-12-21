@@ -178,6 +178,18 @@ function stripActiveHtml(input: string) {
       index = commentEnd + 3;
       continue;
     }
+    if (input.startsWith("<![CDATA[", index)) {
+      const cdataEnd = input.indexOf("]]>", index + 9);
+      if (cdataEnd < 0) break;
+      index = cdataEnd + 3;
+      continue;
+    }
+    if (input[index + 1] === "!") {
+      const bangEnd = input.indexOf(">", index + 2);
+      if (bangEnd < 0) break;
+      index = bangEnd + 1;
+      continue;
+    }
     const scriptEnd = skipRawTextElement(input, index, "script");
     if (scriptEnd !== null) {
       index = scriptEnd;
@@ -553,8 +565,21 @@ export function importManuscript(raw: string, options?: ImportOptions): ImportRe
   }
 
   const lines = sanitized.split("\n");
+  const fenceMarker = (line: string): string | null => {
+    const match = /^\s*(`{3,}|~{3,})/.exec(line);
+    return match?.[1] ?? null;
+  };
   const headings: Array<{ index: number; level: number; rawTitle: string }> = [];
+  let activeFence: { char: string; length: number } | null = null;
   for (const [index, line] of lines.entries()) {
+    const fence = fenceMarker(line);
+    if (fence) {
+      if (!activeFence) activeFence = { char: fence.charAt(0), length: fence.length };
+      else if (fence.charAt(0) === activeFence.char && fence.length >= activeFence.length)
+        activeFence = null;
+      continue;
+    }
+    if (activeFence) continue;
     const heading = parseHeadingLine(line);
     if (heading) headings.push({ index, ...heading });
   }
@@ -563,8 +588,17 @@ export function importManuscript(raw: string, options?: ImportOptions): ImportRe
   if (headings.length === 0) {
     const segments: string[] = [];
     let current: string[] = [];
+    let breakFence: { char: string; length: number } | null = null;
     for (const line of lines) {
-      if (isBreakLine(line)) {
+      const fence = fenceMarker(line);
+      if (fence) {
+        if (!breakFence) breakFence = { char: fence.charAt(0), length: fence.length };
+        else if (fence.charAt(0) === breakFence.char && fence.length >= breakFence.length)
+          breakFence = null;
+        current.push(line);
+        continue;
+      }
+      if (!breakFence && isBreakLine(line)) {
         const segment = current.join("\n").trim();
         if (segment.length > 0) segments.push(segment);
         current = [];

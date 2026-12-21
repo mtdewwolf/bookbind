@@ -341,3 +341,24 @@ test("drops overflow marks beyond 5000 with a warning while remaining valid", ()
   expect(() => manuscript.parse(scene.doc)).not.toThrow();
   expect(() => importResult.parse(result)).not.toThrow();
 });
+
+test("ignores headings and scene breaks inside fenced code blocks and strips doctype/cdata", () => {
+  const fenced = [
+    "<!DOCTYPE html><![CDATA[hidden]]>Intro text.",
+    "",
+    "```python",
+    "# not a scene heading",
+    "---",
+    "x = 1",
+    "```",
+    "",
+    "Outro text.",
+  ].join("\n");
+  const result = importManuscript(fenced, { fallbackTitle: "Notes" });
+  expect(result.scenes).toHaveLength(1);
+  expect(result.scenes[0]?.title).toBe("Notes");
+  expect(result.scenes[0]?.doc.text).toContain("# not a scene heading");
+  expect(result.scenes[0]?.doc.text).toContain("Outro text.");
+  expect(result.scenes[0]?.doc.text).not.toContain("DOCTYPE");
+  expect(result.scenes[0]?.doc.text).not.toContain("hidden");
+});

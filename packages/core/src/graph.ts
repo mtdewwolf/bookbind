@@ -248,11 +248,21 @@ function buildEdges(entries: Canon[], cooccurrence: Map<string, number>): StoryE
 
 const EXCERPT_LIMIT = 180;
 
+function sliceUtf16(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+  return text.slice(0, end);
+}
+
 function excerptOf(text: string): string {
   const firstLine = text.split("\n", 1)[0] ?? "";
   const collapsed = firstLine.replace(/\s+/g, " ").trim();
   if (collapsed.length <= EXCERPT_LIMIT) return collapsed;
-  return `${collapsed.slice(0, EXCERPT_LIMIT - 1)}…`;
+  return `${sliceUtf16(collapsed, EXCERPT_LIMIT - 1)}…`;
 }
 
 // ---------------------------------------------------------------------------

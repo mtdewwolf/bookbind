@@ -577,6 +577,16 @@ export const continuityCheckSkill: SkillDefinition<
   },
 });
 
+function sliceUtf16(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+  return text.slice(0, end);
+}
+
 export const proseRefineSkill: SkillDefinition<
   "prose-refine",
   typeof proseRefineInput,
@@ -601,7 +611,7 @@ export const proseRefineSkill: SkillDefinition<
   buildData(job: JobFor<"prose-refine">): ProseRefineInput {
     const task = editorialTaskInput.parse(job.task);
     const truncated = task.text.length > MAX_EDITORIAL_SCENE_CHARS;
-    const text = task.text.slice(0, MAX_EDITORIAL_SCENE_CHARS);
+    const text = sliceUtf16(task.text, MAX_EDITORIAL_SCENE_CHARS);
     const report = analyzeProse(text, { format: job.book.project.format, maxNotes: 12 });
     return proseRefineInput.parse({
       project: {
@@ -651,7 +661,7 @@ export const dialogueReviewSkill: SkillDefinition<
   buildData(job: JobFor<"dialogue-review">): DialogueReviewInput {
     const task = editorialTaskInput.parse(job.task);
     const truncated = task.text.length > MAX_EDITORIAL_SCENE_CHARS;
-    const text = task.text.slice(0, MAX_EDITORIAL_SCENE_CHARS);
+    const text = sliceUtf16(task.text, MAX_EDITORIAL_SCENE_CHARS);
     const lowerText = text.toLowerCase();
     const characters = currentCanon(job.book.canon)
       .filter((entry) => established(entry) && entry.kind === "character")
@@ -664,7 +674,7 @@ export const dialogueReviewSkill: SkillDefinition<
       .slice(0, MAX_CANON_ITEMS)
       .map((entry) => ({
         name: entry.name,
-        description: entry.description.slice(0, MAX_CANON_DESC_CHARS),
+        description: sliceUtf16(entry.description, MAX_CANON_DESC_CHARS),
       }));
     return dialogueReviewInput.parse({
       project: {

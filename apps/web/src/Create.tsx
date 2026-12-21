@@ -71,10 +71,13 @@ export function NewThread({ projectId, parent, onCreated, onClose }: { parent?: 
 export function NewScene({ projectId, number, onCreated, onClose }: { number: number } & CreateProps) {
   const [title, setTitle] = useState("");
   const [source, setSource] = useState<{ name: string; imported: ImportResult }>();
+  const [importedCount, setImportedCount] = useState(0);
+  const [firstImportedId, setFirstImportedId] = useState("");
   const picker = useRef<HTMLInputElement>(null);
   const { busy, run } = useAction();
   const importedScenes = source?.imported.scenes ?? [];
   const multiScene = importedScenes.length > 1;
+  const remainingScenes = importedScenes.length - importedCount;
   const totalWords = importedScenes.reduce((sum, item) => sum + item.words, 0);
   return (
     <Modal title="New scene" onClose={onClose}>
@@ -84,15 +87,21 @@ export function NewScene({ projectId, number, onCreated, onClose }: { number: nu
           e.preventDefault();
           run(async () => {
             if (source && multiScene) {
-              let firstId = "";
-              for (const item of source.imported.scenes) {
+              let firstId = firstImportedId;
+              let done = importedCount;
+              for (const item of source.imported.scenes.slice(done)) {
                 const { id } = await session.dispatch({
                   type: "scene.create",
                   projectId,
                   title: item.title,
                   doc: item.doc,
                 });
-                if (!firstId) firstId = id;
+                if (!firstId) {
+                  firstId = id;
+                  setFirstImportedId(id);
+                }
+                done++;
+                setImportedCount(done);
               }
               if (firstId) onCreated(firstId);
               return;
@@ -150,6 +159,8 @@ export function NewScene({ projectId, number, onCreated, onClose }: { number: nu
                 setTitle((v) => v || imported.scenes[0]?.title || fallbackTitle);
               }
               setSource({ name: file.name, imported });
+              setImportedCount(0);
+              setFirstImportedId("");
             });
           }}
         />
@@ -160,10 +171,24 @@ export function NewScene({ projectId, number, onCreated, onClose }: { number: nu
                 {source.name} · {importedScenes.length}{" "}
                 {importedScenes.length === 1 ? "scene" : "scenes"} ({totalWords} words)
               </span>
-              <Button type="button" variant="ghost" onClick={() => setSource(undefined)}>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setSource(undefined);
+                  setImportedCount(0);
+                  setFirstImportedId("");
+                }}
+              >
                 Remove
               </Button>
             </div>
+            {importedCount > 0 && remainingScenes > 0 && (
+              <p className="hint">
+                Imported {importedCount} of {importedScenes.length} scenes. Retry to import the remaining{" "}
+                {remainingScenes}.
+              </p>
+            )}
             {source.imported.warnings.map((warning) => (
               <p className="hint" key={warning}>
                 {warning}
@@ -193,7 +218,11 @@ export function NewScene({ projectId, number, onCreated, onClose }: { number: nu
           </Button>
           <Button type="submit" disabled={busy}>
             <Plus />
-            {multiScene ? `Import ${importedScenes.length} scenes` : "Create scene"}
+            {multiScene
+              ? importedCount > 0
+                ? `Resume import (${remainingScenes} left)`
+                : `Import ${importedScenes.length} scenes`
+              : "Create scene"}
           </Button>
         </div>
       </form>
