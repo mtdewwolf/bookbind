@@ -156,6 +156,13 @@ export async function review(page: Page, name: string, reject: boolean) {
   await shoot(page, `${name}-history`);
   await page.keyboard.press("Escape");
   await dialog(page).waitFor({ state: "hidden" });
+  await button(page, "Prose craft").click();
+  await page
+    .getByRole("region", { name: "Prose craft" })
+    .getByText(/sentences/i)
+    .waitFor();
+  await shoot(page, `${name}-prose`);
+  await button(page, "Prose craft").click();
 }
 export async function confirmRestored(page: Page, id: string) {
   await editor(page)

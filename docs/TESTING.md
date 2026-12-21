@@ -19,8 +19,8 @@ Bookbind follows a layered verification policy: unit tests alone never prove a r
 
 ## Verification layers
 
-1. **Deterministic narrative compiler & synthetic corpus (`packages/core/src/compiler.test.ts`):**
-   Tests eye color, hair color, and age contradictions, embedded color descriptions, conditional dialogue guards, idiom guards, false-positive boundaries, exact UTF-16 ranges, and 50k-char scene performance.
+1. **Deterministic narrative compiler & editorial prose corpus (`packages/core/src/compiler.test.ts`, `prose.test.ts`):**
+   Tests eye color, hair color, age, location, possession, injury, and knowledge contradictions, embedded color descriptions, conditional dialogue/memory guards, false-positive boundaries, exact UTF-16 ranges, deterministic prose cadence/repetition/filtering/clutter analysis, Poetry format exemptions, and 50k-char scene performance.
 2. **Persistence, concurrency & crash recovery (`apps/server/src/library.test.ts`, `studio.test.ts`, `archive.test.ts`):**
    Proves atomic SQLite writes, idempotent request replay, stale correction/save rejection, exception anchoring across unrelated edits, cancellation fencing, subprocess group cleanup, and linear-time archive validation.
 3. **Security boundaries (`apps/desktop/src/policy.test.ts`, `apps/server/src/http.test.ts`, `tests/remote.test.ts`):**

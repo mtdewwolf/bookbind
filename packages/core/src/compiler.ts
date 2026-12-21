@@ -1,4 +1,4 @@
-import type { Canon, Diagnostic, Manuscript } from "./index";
+import type { Canon, Diagnostic, Fact, Manuscript } from "./index";
 
 // ---------------------------------------------------------------------------
 // Colour vocabulary
@@ -902,6 +902,34 @@ function knowledgeDiagnostics(
   }
 
   return result;
+}
+
+export function matchesCanonFact(fact: Fact, key: Diagnostic["key"], expected: string): boolean {
+  if (fact.key !== key) return false;
+  const value = fact.value.trim();
+  if (value === expected) return true;
+  switch (key) {
+    case "injury": {
+      const { side } = parseInjury(value);
+      if (side !== null && expected.toLowerCase() === side) return true;
+      return establishesInjury(value) && expected === "injured";
+    }
+    case "possession": {
+      const { word } = parsePossession(value);
+      if (word !== null && expected === word) return true;
+      return value.toLowerCase() === "unarmed" && expected === "unarmed";
+    }
+    case "knowledge": {
+      const lower = value.toLowerCase();
+      if (lower.startsWith("unaware of ") || lower.startsWith("does not know ")) {
+        return expected === "did not know" || expected === "does not know";
+      }
+      if (lower.startsWith("knows ")) return expected === "knew";
+      return false;
+    }
+    default:
+      return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

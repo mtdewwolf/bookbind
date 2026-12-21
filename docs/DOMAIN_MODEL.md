@@ -18,9 +18,11 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
   - Canonical `Manuscript`: plain UTF-16 `text` (no `\r` or `\0`, max 200k chars) paired with sorted, non-overlapping `bold` / `italic` ranges (`marks`).
   - Immutable append-only `Scene` revisions with `parentId`, optional `sourceId` (for restores/forks), `reason` (`created`, `edited`, `correction`, `restored`, `forked`, `snapshot`), optional `changeId`, and `words`.
 - **Diagnostics, Changes, and Exceptions (`diagnostic`, `change`, `exception`):**
-  - Deterministic `Diagnostic` emitted by `packages/core/src/compiler.ts`: bound to `entityId`, canon `version`, fact `key` (`eyes` | `hair` | `age`), exact UTF-16 `[from, to)` span, `actual`, `expected`, `evidence`, `message`, `resolution`, `severity`, and `confidence`.
-  - `Change` proposal: bound to `sceneId`, exact `baseId` revision, completed `runId`, `diagnostic`, `replacement`, `rationale`, and lifecycle `pending` | `accepted` | `rejected` | `outdated`. Stale base revisions or newly added exceptions invalidate pending changes.
+  - Deterministic `Diagnostic` emitted by `packages/core/src/compiler.ts`: bound to `entityId`, canon `version`, fact `key` (`eyes` | `hair` | `age` | `location` | `possession` | `injury` | `knowledge`), exact UTF-16 `[from, to)` span, `actual`, `expected`, `evidence`, `message`, `resolution`, `severity`, and `confidence`.
+  - `Change` proposal: bound to `sceneId`, exact `baseId` revision, completed `runId`, `diagnostic`, `replacement`, `rationale`, and lifecycle `pending` | `accepted` | `rejected` | `outdated`. Stale base revisions or newly added exceptions invalidate pending changes. `matchesCanonFact()` reconciles exact and structured partial character-state replacements across archive restore.
   - Intentional `Exception`: binds a diagnostic (`sceneId`, `baseId`, `from`, `entityId`, `version`, author `reason`, and `origin`) so deliberate choices (e.g., disguise, unreliable narration) follow their unambiguous sentence across unrelated edits and snapshots, and re-trigger validation if the statement changes or becomes ambiguous.
+- **Editorial Prose Analysis (`packages/core/src/prose.ts`):**
+  - Deterministic `ProseReport` (`metrics` + bounded advisory `notes` across `rhythm`, `repetition`, `filtering`, and `clutter`) with exact UTF-16 offsets, dialogue-aware guards, and format-aware behavior (skipping prose cadence checks for Poetry). Zero AI-detector scores.
 
 ## Portable archive (`bookbind/1`)
 

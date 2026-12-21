@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type Canon, established, type Manuscript } from "@bookbind/core";
-import { applyReplacement } from "@bookbind/core/compiler";
+import { applyReplacement, matchesCanonFact } from "@bookbind/core/compiler";
 import {
   type Archive,
   type Change,
@@ -155,7 +155,7 @@ function verify(input: Archive): void {
     const approved =
       entry !== undefined &&
       established(entry) &&
-      entry.facts.some((fact) => fact.key === diagnostic.key && fact.value === diagnostic.expected);
+      entry.facts.some((fact) => matchesCanonFact(fact, diagnostic.key, diagnostic.expected));
     if (!approved) throw new Rejected(`Archive change ${index} does not match approved canon.`);
     if (change.replacement !== diagnostic.expected)
       throw new Rejected(`Archive change ${index} does not match its expected replacement.`);

@@ -763,4 +763,88 @@ describe("restoreCopy", () => {
     expect(performance.now() - rejectedAt).toBeLessThan(3_000);
     expect(elapsed).toBeLessThan(3_000);
   });
+
+  test("restores accepted character-state corrections and rejects forged partial replacements", () => {
+    const cases: Array<{
+      key: "location" | "injury" | "possession" | "knowledge";
+      factValue: string;
+      baseText: string;
+      actual: string;
+      expected: string;
+      forged: string;
+    }> = [
+      {
+        key: "location",
+        factValue: "North Tower",
+        baseText: "Nadia waited in Oakhaven.",
+        actual: "Oakhaven",
+        expected: "North Tower",
+        forged: "Harbor",
+      },
+      {
+        key: "injury",
+        factValue: "broken right wrist",
+        baseText: "Nadia rubbed her broken left wrist.",
+        actual: "left",
+        expected: "right",
+        forged: "left",
+      },
+      {
+        key: "possession",
+        factValue: "brass key",
+        baseText: "Nadia checked her silver key.",
+        actual: "silver",
+        expected: "brass",
+        forged: "gold",
+      },
+      {
+        key: "knowledge",
+        factValue: "unaware of the cipher",
+        baseText: "Nadia knew the cipher.",
+        actual: "knew",
+        expected: "did not know",
+        forged: "knew",
+      },
+    ];
+
+    for (const item of cases) {
+      const input = backup();
+      const approvedCanon = at(input.book.canon, 1);
+      approvedCanon.facts = [{ key: item.key, value: item.factValue }];
+      const change = at(input.book.changes, 0);
+      const base = input.revisions.find((r) => r.id === change.baseId);
+      const corrected = input.revisions.find((r) => r.changeId === change.id);
+      expect(base).toBeDefined();
+      expect(corrected).toBeDefined();
+      if (!base || !corrected) throw new Error("Missing base or corrected revision.");
+      base.doc = { text: item.baseText, marks: [] };
+      const from = item.baseText.indexOf(item.actual);
+      const to = from + item.actual.length;
+      change.diagnostic = {
+        ...change.diagnostic,
+        key: item.key,
+        from,
+        to,
+        actual: item.actual,
+        expected: item.expected,
+        evidence: item.baseText,
+      };
+      change.replacement = item.expected;
+      corrected.doc = {
+        text: item.baseText.slice(0, from) + item.expected + item.baseText.slice(to),
+        marks: [],
+      };
+      const copy = restoreCopy(input);
+      expect(copy.revisions.find((r) => r.id === corrected.id)?.doc.text).toBe(corrected.doc.text);
+
+      // Forging a mismatched partial replacement must fail closed.
+      change.diagnostic.expected = item.forged;
+      change.replacement = item.forged;
+      corrected.doc = {
+        text: item.baseText.slice(0, from) + item.forged + item.baseText.slice(to),
+        marks: [],
+      };
+      expect(() => restoreCopy(input)).toThrow(Rejected);
+    }
+  });
 });
