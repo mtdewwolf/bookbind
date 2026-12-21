@@ -163,10 +163,10 @@
 }
 
 .manuscript-diagnostic-error {
-  text-decoration-color: #c2413a;
-  background-color: color-mix(in srgb, #c2413a 14%, transparent);
+  text-decoration-color: var(--destructive);
+  background-color: color-mix(in srgb, var(--destructive) 14%, transparent);
 }
 
 .manuscript-diagnostic-error:hover {
-  background-color: color-mix(in srgb, #c2413a 26%, transparent);
+  background-color: color-mix(in srgb, var(--destructive) 26%, transparent);
 }

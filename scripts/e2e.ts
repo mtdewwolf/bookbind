@@ -43,6 +43,8 @@ const browserRun = async (home: string) => {
     await editor(page).waitFor();
     await button(page, "Thread").click();
     assert.equal(await label(page, "Story idea").inputValue(), "A spare note that stays put.");
+    const chat = await page.locator(".conversation-pane").boundingBox();
+    assert(chat && chat.width >= 388, "Mobile conversation must fill the viewport.");
     await shoot(page, "web-mobile-thread");
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
     await page.setViewportSize({ width: 1366, height: 930 });
@@ -127,7 +129,11 @@ async function checkDesktop(app: ElectronApplication, page: Page) {
       require: typeof globalThis.require,
       methods: Object.keys(window.bookbind ?? {}).sort(),
     })),
-    { node: "undefined", require: "undefined", methods: ["listen", "onClose", "request", "save"] },
+    {
+      node: "undefined",
+      require: "undefined",
+      methods: ["listen", "onClose", "remoteHost", "request", "save"],
+    },
   );
 }
 

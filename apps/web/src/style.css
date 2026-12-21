@@ -477,3 +477,17 @@ kbd {
     scroll-behavior: auto;
   }
 }
+#root {
+  display: flex;
+  flex-direction: column;
+}
+.remote-notice {
+  flex: none;
+  background: var(--accent);
+  color: var(--primary);
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 6px 12px;
+  overflow-wrap: anywhere;
+}

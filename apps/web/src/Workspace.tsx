@@ -34,6 +34,7 @@ type Props = {
   book: Snapshot;
   projects: Project[];
   catalog: Catalog;
+  catalogStatus: "loading" | "ready" | "error";
   progress: Record<string, string>;
   online: boolean;
 };
@@ -72,7 +73,7 @@ function useNarrow(width: number) {
   );
 }
 
-export function Workspace({ book, projects, catalog, progress, online }: Props) {
+export function Workspace({ book, projects, catalog, catalogStatus, progress, online }: Props) {
   const projectId = book.project.id;
   const [sceneId, pinScene] = usePinnedId(projectId, "scene");
   const [threadId, pinThread] = usePinnedId(projectId, "thread");
@@ -365,8 +366,16 @@ export function Workspace({ book, projects, catalog, progress, online }: Props) 
             )}
           </Panel>
           <Separator className="resize-bar thread-handle" aria-label="Resize creative thread" />
-          <Panel id="conversation" defaultSize="31%" minSize={316} maxSize="58%" className="chat-panel">
+          <Panel
+            id="conversation"
+            defaultSize="31%"
+            minSize={316}
+            maxSize={single ? "100%" : "58%"}
+            className="chat-panel"
+          >
             <Conversation
+              remote={Boolean(window.bookbind?.remoteHost)}
+              catalogStatus={catalogStatus}
               book={book}
               thread={thread}
               catalog={catalog}

@@ -386,11 +386,12 @@
 }
 
 .conversation-diff del {
-  color: var(--muted-foreground);
+  color: var(--destructive);
   word-break: break-word;
 }
 
-.conversation-diff strong {
+.conversation-diff ins {
+  color: var(--good);
   font-weight: 600;
   word-break: break-word;
 }

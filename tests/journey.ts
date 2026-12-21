@@ -80,7 +80,7 @@ export async function discover(page: Page, id: string) {
   assert.match((await card.innerText()).toLowerCase(), /amber/);
   await card.getByRole("button", { name: "Approve", exact: true }).click();
   await card.getByText("Approved", { exact: true }).waitFor();
-  await card.getByRole("button", { name: "Review", exact: true }).click();
+  await card.getByRole("button", { name: "Open in story bible", exact: true }).click();
   await page.locator("#page").getByText("Mira", { exact: true }).first().waitFor();
   await page.locator("#page").getByText(/amber/i).first().waitFor();
 }
@@ -107,8 +107,13 @@ export async function writeScene(page: Page) {
   await button(page, "1 continuity issue").click();
   await page
     .locator(".issue")
-    .getByText(/canon eye colour/)
+    .getByText(/canon eye color/)
     .waitFor();
+  const action = await button(page, "Propose correction").boundingBox();
+  assert(
+    action && action.y + action.height + 8 <= (await page.evaluate(() => innerHeight)),
+    "Continuity actions must fit the desktop window.",
+  );
   assert.match(await page.locator(".issue blockquote").innerText(), /Mira’s eyes were green/);
 }
 async function propose(page: Page) {
@@ -147,7 +152,7 @@ export async function review(page: Page, name: string, reject: boolean) {
   await earlier.click();
   await label(page, "Comparison").selectOption("sentences");
   await page.locator(".revision-copy ins").waitFor();
-  assert.match(await page.locator(".revision-copy del").innerText(), /green/);
+  assert.match(await page.locator(".revision-copy ins").innerText(), /green/);
   await shoot(page, `${name}-history`);
   await page.keyboard.press("Escape");
   await dialog(page).waitFor({ state: "hidden" });
@@ -159,7 +164,9 @@ export async function confirmRestored(page: Page, id: string) {
   assert.equal(await button(page, "Open library").innerText(), title);
   assert.equal(await label(page, "Edit scene title").inputValue(), sceneName);
   await page.waitForFunction(
-    (id) => document.querySelector<HTMLSelectElement>(".conversation-model-select")?.value === id,
+    (id) =>
+      document.querySelector<HTMLSelectElement>(".conversation-model-select")?.value === id &&
+      !document.querySelector<HTMLOptionElement>(".conversation-model-select option:checked")?.disabled,
     id,
     { timeout: 30000 },
   );

@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { id } from "@bookbind/core";
-import { archive, type Query, request, snapshot } from "@bookbind/core/protocol";
+import { archive, portableJSON, type Query, request, snapshot } from "@bookbind/core/protocol";
 import { manuscriptFile } from "@bookbind/core/publishing";
 import {
   app,
@@ -16,7 +16,7 @@ import {
   session,
 } from "electron";
 import { Backend } from "./backend";
-import { assetFile, isStudio, studio } from "./policy";
+import { assetFile, CloseRequest, isStudio, remoteEndpoint, studio } from "./policy";
 
 app.setName("Bookbind");
 app.enableSandbox();
@@ -63,6 +63,7 @@ async function main() {
     callback(false),
   );
   session.defaultSession.setPermissionCheckHandler(() => false);
+  const remote = process.env.BOOKBIND_REMOTE;
   const win = new BrowserWindow({
     title: "Bookbind",
     width: 1440,
@@ -74,6 +75,9 @@ async function main() {
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(app.getAppPath(), "preload.cjs"),
+      additionalArguments: remote
+        ? [`--bookbind-remote-host=${new URL(remoteEndpoint(remote)).host}`]
+        : [],
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -129,7 +133,7 @@ async function main() {
     if (!result.ok) throw new Error(result.error);
     const content =
       format === "archive"
-        ? JSON.stringify(archive.parse(result.result), null, 2)
+        ? portableJSON(archive.parse(result.result))
         : manuscriptFile(snapshot.parse(result.result));
     const ext = format === "archive" ? "bookbind.json" : "md";
     const { canceled, filePath } = await dialog.showSaveDialog(win, {
@@ -140,17 +144,17 @@ async function main() {
     await writeFile(filePath, content, { mode: 0o600 });
     return true;
   });
-  let flushing = false;
+  const closing = new CloseRequest();
   let allowClose = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   win.on("close", (event) => {
     if (allowClose || !isStudio(contents.getURL()) || contents.isCrashed()) return;
     event.preventDefault();
-    if (flushing) return;
-    flushing = true;
-    contents.send("studio:flush");
+    const nonce = closing.begin();
+    if (!nonce) return;
+    contents.send("studio:flush", nonce);
     timer = setTimeout(() => {
-      flushing = false;
+      if (!closing.complete(nonce)) return;
       const choice = dialog.showMessageBoxSync(win, {
         type: "warning",
         message: "Bookbind could not confirm your edits were saved.",
@@ -164,10 +168,9 @@ async function main() {
       }
     }, 8000);
   });
-  ipcMain.on("studio:flushed", (event, saved: unknown) => {
-    if (!trusted(event) || !flushing || typeof saved !== "boolean") return;
+  ipcMain.on("studio:flushed", (event, nonce: unknown, saved: unknown) => {
+    if (!trusted(event) || typeof saved !== "boolean" || !closing.complete(nonce)) return;
     clearTimeout(timer);
-    flushing = false;
     if (saved) {
       allowClose = true;
       win.close();

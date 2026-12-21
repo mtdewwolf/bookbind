@@ -196,7 +196,7 @@ export function formatCount(count: number, word: string, plural?: string): strin
 }
 
 export function formatModelId(modelId: string): string {
-  if (modelId === "local:rules") return "Local rules (non-AI)";
+  if (modelId === "local:rules") return "Rule matching (non-AI)";
   const colon = modelId.indexOf(":");
   if (colon < 0) return modelId;
   const provider = modelId.slice(0, colon);

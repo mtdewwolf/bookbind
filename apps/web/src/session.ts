@@ -6,6 +6,7 @@ import {
   type Command,
   type Notice,
   type Project,
+  portableJSON,
   type Query,
   type Receipt,
   type Snapshot,
@@ -14,6 +15,7 @@ import { manuscriptFile } from "@bookbind/core/publishing";
 import { browserSocket } from "./browser";
 
 interface DesktopBridge extends Bridge {
+  remoteHost: string | null;
   onClose: (handle: () => Promise<boolean>) => () => void;
   save: (projectId: string, format: "archive" | "markdown") => Promise<boolean>;
 }
@@ -35,6 +37,7 @@ type State = {
   projects: Project[];
   book: Snapshot | null;
   catalog: Catalog;
+  catalogStatus: "loading" | "ready" | "error";
   progress: Record<string, string>;
   error: string | null;
 };
@@ -46,6 +49,7 @@ export class Session {
     online: true,
     projects: [],
     book: null,
+    catalogStatus: "loading",
     catalog: { models: [], providers: [] },
     progress: {},
     error: null,
@@ -109,9 +113,10 @@ export class Session {
   models() {
     if (this.catalogPending) return;
     this.catalogPending = true;
+    this.set({ catalogStatus: "loading" });
     read({ method: "catalog" })
-      .then((catalog) => this.set({ catalog }))
-      .catch(() => {})
+      .then((catalog) => this.set({ catalog, catalogStatus: "ready" }))
+      .catch(() => this.set({ catalogStatus: "error" }))
       .finally(() => {
         this.catalogPending = false;
       });
@@ -163,7 +168,7 @@ export class Session {
     if (window.bookbind) return window.bookbind.save(this.selected, format);
     const content =
       format === "archive"
-        ? JSON.stringify(await read({ method: "export", projectId: this.selected }), null, 2)
+        ? portableJSON(await read({ method: "export", projectId: this.selected }))
         : manuscriptFile(this.state.book);
     const url = URL.createObjectURL(
       new Blob([content], { type: format === "archive" ? "application/json" : "text/markdown" }),

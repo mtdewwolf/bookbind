@@ -24,6 +24,8 @@ import "./Conversation.css";
 
 export type ConversationProps = {
   book: Snapshot;
+  remote?: boolean;
+  catalogStatus?: "loading" | "ready" | "error";
   thread: Thread | undefined;
   catalog: Catalog;
   progress: Record<string, string>;
@@ -36,6 +38,8 @@ export type ConversationProps = {
 };
 
 export function Conversation({
+  remote = false,
+  catalogStatus = "ready",
   book,
   thread,
   catalog,
@@ -68,8 +72,13 @@ export function Conversation({
     [thread, threadId, pendingModels, catalog],
   );
   const notice = useMemo(
-    () => m.describeContextNotice(thread, activeModelId, selectedModel, catalog),
-    [thread, activeModelId, selectedModel, catalog],
+    () =>
+      catalogStatus === "loading"
+        ? { tone: "unselected", text: "Checking available models…", showSettings: false }
+        : catalogStatus === "error"
+          ? { tone: "unavailable", text: "Model discovery failed.", showSettings: true }
+          : m.describeContextNotice(thread, activeModelId, selectedModel, catalog, remote),
+    [thread, activeModelId, selectedModel, catalog, remote, catalogStatus],
   );
   const timeline = useMemo(() => m.buildThreadTimeline(book, threadId), [book, threadId]);
   const timelineCount = timeline.length;
@@ -101,7 +110,16 @@ export function Conversation({
       });
   };
 
-  const canSend = Boolean(thread && selectedModel && draft.trim() && !isSubmitting);
+  const running = book.runs.some((run) => run.threadId === threadId && run.status === "running");
+  const canSend = Boolean(
+    thread &&
+      selectedModel &&
+      draft.trim() &&
+      !isSubmitting &&
+      !running &&
+      thread.modelId === activeModelId &&
+      catalogStatus === "ready",
+  );
 
   const submitIdea = () => {
     if (!thread || !selectedModel || !draft.trim()) return;
@@ -139,15 +157,15 @@ export function Conversation({
       {proposals.length > 0 && (
         <div className="conversation-section">
           <span className="conversation-label">
-            {proposals.length === 1 ? "Proposed canon" : `Proposed canon · ${proposals.length}`}
+            {proposals.some((item) => item.status === "proposed") ? "Canon proposals" : "Story bible"}
           </span>
           <ul className="conversation-list">
             {proposals.map((item) => {
               const busy = busyKeys.has(`canon:${item.id}`);
               const facts = m.keyedFacts(item.facts);
               const quote = item.quote.trim();
-              const approve = item.status !== "approved" && item.status !== "locked";
-              const dismiss = item.status !== "deprecated" && item.status !== "locked";
+              const approve = item.status === "proposed" || item.status === "idea";
+              const dismiss = approve;
               return (
                 <li key={item.id}>
                   <article
@@ -203,7 +221,7 @@ export function Conversation({
                         data-variant="ghost"
                         onClick={() => onCanon(item.id)}
                       >
-                        Review
+                        {approve ? "Review" : "Open in story bible"}
                       </button>
                     </div>
                   </article>
@@ -235,7 +253,7 @@ export function Conversation({
                     <div className="conversation-diff">
                       <del>{item.diagnostic.actual}</del>
                       <ArrowRight size={13} aria-hidden="true" />
-                      <strong>{item.replacement}</strong>
+                      <ins>{item.replacement}</ins>
                     </div>
                     <p className="conversation-desc">{item.rationale}</p>
                     <div className="conversation-actions">
@@ -286,19 +304,21 @@ export function Conversation({
             </span>
             {entry.run && (
               <span className="conversation-meta-model">
-                {m.formatModelBadge(entry.run.modelId, catalog)}
+                {m.formatModelBadge(entry.run.modelId, catalog, remote)}
               </span>
             )}
             <span className="conversation-time">{m.formatTime(entry.createdAt)}</span>
           </div>
-          {entry.kind === "agent-message" && <p className="conversation-body">{entry.message.text}</p>}
+          {entry.kind === "agent-message" && !entry.changes.length && (
+            <p className="conversation-body">{entry.message.text}</p>
+          )}
           {renderAttachments(entry.proposals, entry.changes)}
         </section>
       );
     }
 
     const { run, sourceMessage, proposals, changes } = entry;
-    const modelText = m.formatModelBadge(run.modelId, catalog);
+    const modelText = m.formatModelBadge(run.modelId, catalog, remote);
     if (run.status === "running") {
       const cancelling = busyKeys.has(`cancel:${run.id}`);
       return (
@@ -318,7 +338,7 @@ export function Conversation({
                 )
               }
             >
-              {cancelling ? "Cancelling…" : "Cancel"}
+              {cancelling ? "Canceling…" : "Cancel"}
             </button>
           </div>
           <div className="conversation-meta">
@@ -452,10 +472,10 @@ export function Conversation({
               className="conversation-empty-icon"
               aria-hidden="true"
             />
-            <h2>{thread ? "Unstructured ideas" : "Start a creative thread"}</h2>
+            <h2>{thread ? "What’s on your mind?" : "Start a creative thread"}</h2>
             <p>
               {thread
-                ? "Write raw fragments, character traits, or plot turns below. Your notes stay intact and only surface proposals for your decision."
+                ? "Share a fragment, a character, or a question. Your original note stays here. You choose what becomes canon."
                 : "Keep rough notes, character sketches, and questions here. Nothing enters canon or your manuscript until you approve it."}
             </p>
             {!thread && (
@@ -513,16 +533,22 @@ export function Conversation({
               onChange={(e) => onModelChange(e.target.value)}
             >
               <option value="" disabled>
-                {catalog.models.length === 0 ? "No models available" : "Select a model…"}
+                {catalogStatus === "loading"
+                  ? "Checking models…"
+                  : catalog.models.length === 0
+                    ? "No models available"
+                    : "Select a model…"}
               </option>
               {isUnavailable && activeModelId && (
                 <option value={activeModelId} disabled>
-                  {activeModelId} (Unavailable)
+                  {catalogStatus === "loading"
+                    ? "Checking models…"
+                    : `${m.formatModelBadge(activeModelId, catalog, remote)} (Unavailable)`}
                 </option>
               )}
               {catalog.models.map((item) => (
                 <option key={item.id} value={item.id}>
-                  {m.formatModelOptionLabel(item)}
+                  {m.formatModelOptionLabel(item, remote)}
                 </option>
               ))}
             </select>

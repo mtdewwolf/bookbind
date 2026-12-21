@@ -285,8 +285,8 @@
 }
 
 .bible-visibility-note[data-tone="active"] {
-  border-left: 2px solid var(--primary);
-  background-color: color-mix(in srgb, var(--accent) 45%, var(--panel));
+  border-left: 2px solid var(--outline);
+  background-color: var(--panel);
 }
 
 .bible-visibility-note[data-tone="question"] {

@@ -26,17 +26,19 @@ export function NewBook({ onDone }: { onDone?: () => void }) {
       className="stack"
       onSubmit={(e) => {
         e.preventDefault();
-        if (title.trim())
-          run(async () => {
-            await session.dispatch({ type: "project.create", title, format });
-            onDone?.();
+        run(async () => {
+          await session.dispatch({
+            type: "project.create",
+            title: title.trim() || "Untitled book",
+            format,
           });
+          onDone?.();
+        });
       }}
     >
       <label className="field">
         Working title
         <input
-          required
           type="text"
           autoComplete="off"
           maxLength={140}
@@ -63,7 +65,7 @@ export function NewBook({ onDone }: { onDone?: () => void }) {
           <ChevronDown size={16} />
         </span>
       </label>
-      <Button className="main-action" type="submit" disabled={busy || !title.trim()}>
+      <Button className="main-action" type="submit" disabled={busy}>
         Create book <ArrowRight size={17} />
       </Button>
     </form>
@@ -221,11 +223,7 @@ export function Preferences({
         {catalog.providers.map((info) => (
           <div className="provider-line" key={info.provider}>
             <strong>
-              {
-                { codex: "Codex", gemini: "Gemini", opencode: "OpenCode", local: "Offline" }[
-                  info.provider
-                ]
-              }
+              {{ codex: "Codex", gemini: "Gemini", opencode: "OpenCode", local: "Rules" }[info.provider]}
             </strong>
             <span>{info.detail}</span>
           </div>

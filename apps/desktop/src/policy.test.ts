@@ -38,3 +38,16 @@ test("remote hosts must use authenticated WSS without URL credentials", () => {
   ])
     expect(() => remoteEndpoint(url)).toThrow();
 });
+
+test("only the latest flush can authorize a close", async () => {
+  const { CloseRequest } = await import("./policy");
+  const close = new CloseRequest();
+  const one = close.begin();
+  expect(close.begin()).toBeNull();
+  expect(close.complete(one)).toBe(true);
+  const two = close.begin();
+  expect(two).not.toBe(one);
+  expect(close.complete(one)).toBe(false);
+  expect(close.complete(two)).toBe(true);
+  expect(close.complete(two)).toBe(false);
+});

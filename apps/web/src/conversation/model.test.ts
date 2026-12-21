@@ -355,7 +355,7 @@ describe("model selection and context disclosure", () => {
 
   test("marks local:rules explicitly offline and non-AI, and discloses external context for AI providers", () => {
     expect(formatModelOptionLabel({ id: "local:rules", provider: "local", name: "Local rules" })).toBe(
-      "Local rules — Offline, non-AI",
+      "Offline rules (non-AI)",
     );
     expect(formatModelOptionLabel({ id: "codex:gpt-5.4", provider: "codex", name: "GPT-5.4" })).toBe(
       "Codex · GPT-5.4",
@@ -367,7 +367,7 @@ describe("model selection and context disclosure", () => {
         name: "Gemini 2.5 Pro",
       }),
     ).toBe("Gemini 2.5 Pro");
-    expect(formatModelBadge("local:rules", CATALOG)).toBe("Local rules (non-AI)");
+    expect(formatModelBadge("local:rules", CATALOG)).toBe("Offline rules (non-AI)");
 
     const localResolved = resolveSelectedModel(
       { ...unsetThread, modelId: "local:rules" },
@@ -453,9 +453,9 @@ describe("Conversation component markup", () => {
     expect(html).toContain('aria-label="New thread"');
     expect(html).toContain('value="codex:gpt-5.4"');
     expect(html).toContain('value="local:rules"');
-    expect(html).toContain("Offline, non-AI");
+    expect(html).toContain("Offline rules (non-AI)");
     expect(html).toContain("never selected automatically");
-    expect(html).toContain("Unstructured ideas");
+    expect(html).toContain("What’s on your mind?");
     expect(html.match(/aria-label="New thread"/g)?.length).toBe(1);
   });
 
@@ -621,4 +621,20 @@ describe("Conversation component markup", () => {
     expect(html).toContain("Edit note");
     expect(html).toContain("Codex receives your note");
   });
+});
+
+test("remote rules never promise on-device privacy", () => {
+  const rules = CATALOG.models.find((m) => m.id === "local:rules");
+  if (!rules) throw Error("Missing rules");
+  const thread: Thread = {
+    id: crypto.randomUUID(),
+    createdAt: 1,
+    title: "Voice",
+    parentId: null,
+    modelId: rules.id,
+  };
+  const remote = describeContextNotice(thread, rules.id, rules, CATALOG, true);
+  expect(remote.text).toContain("remote server");
+  expect(remote.text).not.toContain("this device");
+  expect(formatModelOptionLabel(rules, true)).not.toContain("Offline");
 });

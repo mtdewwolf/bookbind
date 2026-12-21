@@ -117,6 +117,7 @@ export function Write(props: WriterProps) {
               </div>
               <input
                 aria-label="Edit scene title"
+                placeholder="Untitled scene"
                 value={scene.title}
                 maxLength={140}
                 onBlur={() => {
@@ -199,7 +200,7 @@ export function Write(props: WriterProps) {
             ) : (
               <p className="hint">
                 {canon.length
-                  ? "No conflicts found in explicit statements of eye color, hair color or age."
+                  ? "No conflicts found in eye color, hair color or age. Select an underlined word or press Alt+Enter to inspect a match."
                   : "Approve a character with an eye color, hair color or age to check the scene as you write."}
               </p>
             )}
@@ -256,7 +257,11 @@ function Issue({
         item.diagnostic.entityId === issue.entityId &&
         item.diagnostic.from === issue.from,
     );
-  const location = drafts.value(scene).doc.text.slice(0, issue.from).split("\n");
+  const paragraph = drafts
+    .value(scene)
+    .doc.text.slice(0, issue.to)
+    .split("\n")
+    .filter((line) => line.trim()).length;
   const commit = (why?: string) =>
     run(async () => {
       const text = drafts.value(scene).doc.text;
@@ -284,14 +289,15 @@ function Issue({
   return (
     <div className="issue">
       <p className="hint">
-        {issue.severity === "error" ? "Error" : "Warning"} · Paragraph {location.length}, character{" "}
-        {(location.at(-1)?.length ?? 0) + 1} · {Math.round(issue.confidence * 100)}% match confidence
+        {issue.severity === "error" ? "Error" : "Warning"} · Paragraph {paragraph} ·{" "}
+        {Math.round(issue.confidence * 100)}% match confidence
       </p>
       <h3>{issue.message}</h3>
       <blockquote>{issue.evidence}</blockquote>
       <div className="row-between">
         <button type="button" className="text-link" onClick={() => onEntry(issue.entityId)}>
-          {canon?.name} · {canon?.status} v{issue.version} <ArrowRight size={13} />
+          {canon?.name} · {canon?.status === "locked" ? "Locked" : "Approved"} v{issue.version}{" "}
+          <ArrowRight size={13} />
         </button>
         <span className="hint">{issue.resolution}</span>
       </div>

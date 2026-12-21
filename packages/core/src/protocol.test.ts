@@ -29,3 +29,31 @@ test("reconnect delays include jitter but cap below ten seconds", () => {
   expect(retryDelayMs(0, 0)).toBeLessThan(retryDelayMs(0, 0.99));
   expect(retryDelayMs(100, 0.99)).toBeLessThan(10000);
 });
+
+test("archive exports fit the entire import request, including its framing", async () => {
+  const { portableJSON, MAX_FRAME } = await import("./protocol");
+  const value = {
+    schema: "bookbind/1" as const,
+    book: {
+      project: {
+        id: crypto.randomUUID(),
+        title: "Three",
+        format: "Novel" as const,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      threads: [],
+      messages: [],
+      canon: [],
+      runs: [],
+      changes: [],
+      exceptions: [],
+      voice: { preferences: "", sample: "" },
+    },
+    revisions: [],
+  };
+  const compact = portableJSON(value);
+  expect(compact).toEqual(JSON.stringify(value));
+  expect(() => portableJSON(value, compact.length + 2)).toThrow(/backup/i);
+  expect(compact.length).toBeLessThan(MAX_FRAME);
+});

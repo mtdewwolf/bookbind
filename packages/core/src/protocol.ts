@@ -209,3 +209,18 @@ export interface Bridge {
   listen: (handler: (event: Notice) => void) => () => void;
 }
 export const MAX_FRAME = 16 * 1024 * 1024;
+
+// Every UI export must also fit the import command. Larger projects can use
+// the standalone library command with the server stopped.
+export function portableJSON(value: Archive, maxBytes = MAX_FRAME) {
+  const compact = JSON.stringify(value);
+  const frame: Request = {
+    requestId: "0".repeat(36),
+    query: { method: "dispatch", command: { type: "project.import", archive: value } },
+  };
+  if (new TextEncoder().encode(JSON.stringify(frame)).length > maxBytes)
+    throw new Error(
+      "This backup exceeds the desktop transfer limit. Use the standalone library command.",
+    );
+  return compact;
+}

@@ -72,7 +72,10 @@ export function extract(text: string): Discovery {
 const offline: Catalog = {
   models: [{ id: "local:rules", name: "Offline rules", provider: "local" }],
   providers: [
-    { provider: "local", detail: "On-device pattern matching for named characters. No AI or network." },
+    {
+      provider: "local",
+      detail: "Pattern matching for named characters on the library server. No AI service.",
+    },
   ],
 };
 export class Providers implements Provider {

@@ -49,17 +49,8 @@ export function isLocalModel(model: Pick<Model, "id" | "provider">): boolean {
   return model.provider === "local" || model.id === "local:rules";
 }
 
-export function formatModelOptionLabel(model: Model): string {
-  if (isLocalModel(model)) {
-    const lower = model.name.toLowerCase();
-    if (lower.includes("non-ai") && lower.includes("offline")) {
-      return model.name;
-    }
-    if (lower.includes("non-ai")) {
-      return `${model.name} (Offline)`;
-    }
-    return `${model.name} — Offline, non-AI`;
-  }
+export function formatModelOptionLabel(model: Model, remote = false): string {
+  if (isLocalModel(model)) return remote ? "Server rules (non-AI)" : "Offline rules (non-AI)";
   const prefix = providerLabel(model.provider);
   if (model.name.toLowerCase().startsWith(prefix.toLowerCase())) {
     return model.name;
@@ -67,12 +58,12 @@ export function formatModelOptionLabel(model: Model): string {
   return `${prefix} · ${model.name}`;
 }
 
-export function formatModelBadge(modelId: string, catalog: Catalog): string {
+export function formatModelBadge(modelId: string, catalog: Catalog, remote = false): string {
+  if (modelId === "local:rules") return remote ? "Server rules (non-AI)" : "Offline rules (non-AI)";
   const match = catalog.models.find((entry) => entry.id === modelId);
   if (match) {
     return isLocalModel(match) ? `${match.name} (non-AI)` : match.name;
   }
-  if (modelId === "local:rules") return "Local rules (non-AI)";
   const colon = modelId.indexOf(":");
   return colon >= 0 ? modelId.slice(colon + 1) : modelId;
 }
@@ -99,6 +90,7 @@ export function describeContextNotice(
   activeModelId: string,
   selectedModel: Model | undefined,
   catalog: Catalog,
+  remote = false,
 ): ContextNotice {
   const hasExternalModels = catalog.models.some((entry) => !isLocalModel(entry));
   if (!thread) {
@@ -113,21 +105,23 @@ export function describeContextNotice(
       tone: "unselected",
       text: hasExternalModels
         ? "Choose a model before sending. Paid AI models are never selected automatically."
-        : "Choose offline rules below or connect an AI provider in settings.",
+        : "Choose rule-based matching or connect an AI provider in settings.",
       showSettings: !hasExternalModels,
     };
   }
   if (!selectedModel) {
     return {
       tone: "unavailable",
-      text: `Saved model (${activeModelId}) is unavailable. Pick another model or check settings.`,
+      text: `${formatModelBadge(activeModelId, catalog, remote)} is unavailable. Pick another model or check settings.`,
       showSettings: true,
     };
   }
   if (isLocalModel(selectedModel)) {
     return {
       tone: "local",
-      text: "Offline non-AI rules. Runs locally; nothing leaves this device.",
+      text: remote
+        ? "Non-AI matching runs on the remote server that stores this book."
+        : "Offline non-AI matching runs on this device.",
       showSettings: false,
     };
   }
@@ -194,7 +188,7 @@ export function formatRunStatus(status: Run["status"]): string {
     case "running":
       return "In progress";
     case "cancelled":
-      return "Cancelled";
+      return "Canceled";
     case "interrupted":
       return "Interrupted";
     case "failed":

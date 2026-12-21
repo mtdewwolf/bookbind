@@ -25,3 +25,17 @@ export function remoteEndpoint(raw: string) {
   }
   return url.href;
 }
+
+export class CloseRequest {
+  private pending: string | null = null;
+  begin() {
+    if (this.pending) return null;
+    this.pending = crypto.randomUUID();
+    return this.pending;
+  }
+  complete(token: unknown) {
+    if (!this.pending || this.pending !== token) return false;
+    this.pending = null;
+    return true;
+  }
+}

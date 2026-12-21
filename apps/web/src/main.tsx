@@ -21,6 +21,12 @@ function App() {
   }, [data.book]);
   return (
     <TooltipProvider delayDuration={350}>
+      {window.bookbind?.remoteHost && (
+        <div className="remote-notice" role="status">
+          Remote library · Your projects and notes are stored and processed on{" "}
+          {window.bookbind.remoteHost}.
+        </div>
+      )}
       {data.loading || (!data.online && !data.book) ? (
         <div className="opening">
           <Brand />
@@ -32,6 +38,7 @@ function App() {
           book={data.book}
           projects={data.projects}
           catalog={data.catalog}
+          catalogStatus={data.catalogStatus}
           progress={data.progress}
           online={data.online}
         />

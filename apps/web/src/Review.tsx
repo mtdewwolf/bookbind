@@ -3,6 +3,7 @@ import { diffLines, diffSentences, diffWordsWithSpace } from "diff";
 import { ArrowRight, Check, FileDiff, GitBranch, History, RotateCcw, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { countLabel, dateLabel, Modal, useAction } from "./common";
+import { formatCanonStatus, formatModelBadge } from "./conversation/model";
 import { read, session } from "./session";
 import { Button } from "./ui/button";
 
@@ -119,7 +120,7 @@ export function Review({
       onClose={onClose}
       description={
         base
-          ? `${base.title} · ${source?.modelId} · ${dateLabel(change.createdAt)}`
+          ? `${base.title} · ${source ? formatModelBadge(source.modelId, session.snapshot().catalog, Boolean(window.bookbind?.remoteHost)) : "Continuity"} · ${dateLabel(change.createdAt)}`
           : "Loading the original revision…"
       }
     >
@@ -145,7 +146,7 @@ export function Review({
       )}
       <section className="reason">
         <strong>
-          {entry?.name} · {entry?.status} canon v{diag.version}
+          {entry?.name} · {entry ? formatCanonStatus(entry.status) : "Previous"} canon v{diag.version}
         </strong>
         <p>{change.rationale}</p>
       </section>
@@ -184,8 +185,8 @@ function Compare({ previous, current }: { previous: Scene; current: Scene }) {
   const diff = useMemo(() => {
     if (mode === "text" || previous.id === current.id) return;
     const options = { timeout: 125, maxEditLength: 1500 };
-    const before = previous.doc.text,
-      after = current.doc.text;
+    const before = current.doc.text,
+      after = previous.doc.text;
     const changes =
       mode === "words"
         ? diffWordsWithSpace(before, after, options)
@@ -221,7 +222,7 @@ function Compare({ previous, current }: { previous: Scene; current: Scene }) {
           {mode === "text"
             ? "Saved version"
             : diff
-              ? "From this version to the current draft. Formatting is hidden."
+              ? "What restoring this version will change. Formatting is hidden."
               : "Large change. Showing the saved text."}
         </p>
       )}

@@ -312,6 +312,7 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
   const [statusFilter, setStatusFilter] = useState<m.StatusFilter>("all");
   const [kindFilter, setKindFilter] = useState<Canon["kind"] | "all">("all");
   const [compareMap, setCompareMap] = useState<Record<string, { from: number; to: number }>>({});
+  const [expanded, setExpanded] = useState<string>();
   const [showUnchangedDiff, setShowUnchangedDiff] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
@@ -816,12 +817,13 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
             <Button
               type="button"
               variant="ghost"
-              size="icon-sm"
+              size="sm"
               aria-label="New story bible entry"
               title="New entry"
               onClick={openCreate}
             >
               <Plus size={15} aria-hidden="true" />
+              New entry
             </Button>
           </div>
         </header>
@@ -1317,7 +1319,17 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
 
             {/* Field-level version comparison */}
             {comparePair && (
-              <section className="bible-section" aria-label="Version comparison">
+              <details
+                className="bible-section"
+                aria-label="Version comparison"
+                open={expanded === selectedEntry.id}
+                onToggle={(event) =>
+                  setExpanded(event.currentTarget.open ? selectedEntry.id : undefined)
+                }
+              >
+                <summary className="bible-section-label" style={{ cursor: "pointer" }}>
+                  Compare versions
+                </summary>
                 <div className="bible-section-head">
                   <h2 className="bible-section-label">
                     <GitCompareArrows
@@ -1325,7 +1337,7 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
                       style={{ display: "inline", verticalAlign: "-1px", marginRight: "0.3125rem" }}
                       aria-hidden="true"
                     />
-                    Compare versions
+                    Changes
                   </h2>
                   <button
                     type="button"
@@ -1399,7 +1411,7 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
                 </div>
 
                 <VersionDiffView comparison={comparePair.comparison} showUnchanged={showUnchangedDiff} />
-              </section>
+              </details>
             )}
 
             {/* Revision history */}
@@ -1441,15 +1453,16 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
                           <button
                             type="button"
                             className="bible-link-btn"
-                            onClick={() =>
+                            onClick={() => {
+                              setExpanded(selectedEntry.id);
                               setCompareMap((prev) => ({
                                 ...prev,
                                 [selectedEntry.id]: {
                                   from: item.version,
                                   to: selectedEntry.version,
                                 },
-                              }))
-                            }
+                              }));
+                            }}
                           >
                             Compare
                           </button>

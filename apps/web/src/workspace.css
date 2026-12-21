@@ -250,7 +250,7 @@
   overflow-wrap: anywhere;
 }
 .writing-area {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
 }
 .writer .manuscript-toolbar {
@@ -280,7 +280,7 @@
 }
 .scene-heading input:focus-visible {
   outline: none;
-  box-shadow: 0 1px var(--outline);
+  box-shadow: 0 2px var(--primary);
 }
 .writer .manuscript-content {
   font-size: 19px;
@@ -292,8 +292,8 @@
   margin: 0 0 0.78em;
 }
 .checks {
-  flex: 0 1 auto;
-  max-height: 51%;
+  flex: 0 0 auto;
+  max-height: 52%;
   border-top: 1px solid var(--border);
   overflow: auto;
   background: var(--panel);
@@ -502,5 +502,27 @@
   }
   .check-line:has(.paging) .save-state {
     display: none;
+  }
+}
+.writer .manuscript-content p:has(> br:only-child) {
+  margin-bottom: 0;
+  min-height: 0.7em;
+  line-height: 0.7;
+}
+@media (max-width: 755px) {
+  .studio[data-chat="true"] #conversation,
+  .studio[data-chat="false"] #page {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .studio .conversation-btn,
+  .studio .conversation-icon-btn,
+  .studio .manuscript-toolbar-button {
+    min-height: 36px;
+  }
+  .studio .conversation-textarea {
+    font-size: 16px;
   }
 }

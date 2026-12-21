@@ -411,8 +411,8 @@ function isGuarded(text: string, nameStart: number, valueFrom: number, matchEnd:
 // ---------------------------------------------------------------------------
 
 const KEY_LABEL: Record<"eyes" | "hair" | "age", string> = {
-  eyes: "eye colour",
-  hair: "hair colour",
+  eyes: "eye color",
+  hair: "hair color",
   age: "age",
 };
 
@@ -474,8 +474,8 @@ export function diagnose(text: string, entities: readonly Canon[]): Diagnostic[]
             actual,
             expected,
             evidence: evidenceFor(text, from),
-            message: `${entity.name} — canon ${KEY_LABEL[fact.key]} is "${expected}", but the text says "${actual}".`,
-            resolution: `Replace "${actual}" with "${expected}".`,
+            message: `${entity.name} — canon ${KEY_LABEL[fact.key]} is “${expected}”, but the text says “${actual}”.`,
+            resolution: `Replace “${actual}” with “${expected}”.`,
             severity,
             confidence: round(pattern.confidence),
           });
