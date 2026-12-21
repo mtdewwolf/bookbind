@@ -13,8 +13,16 @@ export type CanonDecisionStatus = Extract<Command, { type: "canon.decide" }>["st
 export type StatusFilter = "all" | "review" | "approved" | "idea" | "dismissed";
 export type TrackedFactKey = Exclude<Fact["key"], "detail">;
 
-export const TRACKED_FACT_KEYS: readonly TrackedFactKey[] = ["eyes", "hair", "age"];
-export const FACT_KEYS: readonly Fact["key"][] = ["eyes", "hair", "age", "detail"];
+export const TRACKED_FACT_KEYS: readonly TrackedFactKey[] = [
+  "eyes",
+  "hair",
+  "age",
+  "location",
+  "possession",
+  "injury",
+  "knowledge",
+];
+export const FACT_KEYS: readonly Fact["key"][] = [...TRACKED_FACT_KEYS, "detail"];
 export const MAX_NAME_LENGTH = 140;
 export const MAX_DESCRIPTION_LENGTH = 1200;
 export const MAX_FACT_VALUE_LENGTH = 200;
@@ -250,7 +258,7 @@ export function describeVisibility(status: Canon["status"]): VisibilityNotice {
       tone: "active",
       headline: "Active in continuity checks & creative threads",
       detail:
-        "Visible to on-device continuity checks (eyes, hair, age) and shared as read-only context with the thread model you choose, including external AI providers. Agents can never edit or approve canon.",
+        "Visible to on-device continuity checks (eyes, hair, age, location, possession, injury, knowledge) and shared as read-only context with the thread model you choose, including external AI providers. Agents can never edit or approve canon.",
     };
   }
   if (status === "disputed") {
@@ -797,6 +805,14 @@ export function factPlaceholder(key: Fact["key"]): string {
       return "e.g. auburn";
     case "age":
       return "e.g. 34";
+    case "location":
+      return "e.g. North Tower";
+    case "possession":
+      return "e.g. brass key";
+    case "injury":
+      return "e.g. broken right wrist";
+    case "knowledge":
+      return "e.g. unaware of the cipher";
     case "detail":
       return "Short distinguishing detail…";
   }

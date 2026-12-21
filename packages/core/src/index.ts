@@ -39,8 +39,18 @@ export const entityKinds = [
 export const statuses = ["idea", "proposed", "approved", "locked", "disputed", "deprecated"] as const;
 export const id = z.uuid();
 export const title = z.string().trim().min(1).max(140);
+export const trackedFactKeys = [
+  "eyes",
+  "hair",
+  "age",
+  "location",
+  "possession",
+  "injury",
+  "knowledge",
+] as const;
+export const factKeys = [...trackedFactKeys, "detail"] as const;
 export const fact = z.strictObject({
-  key: z.enum(["eyes", "hair", "age", "detail"]),
+  key: z.enum(factKeys),
   value: z.string().trim().min(1).max(200),
 });
 export const concept = z.strictObject({
@@ -92,7 +102,7 @@ export type Fact = z.infer<typeof fact>;
 export const diagnostic = z.strictObject({
   entityId: id,
   version: z.int().positive(),
-  key: z.enum(["eyes", "hair", "age"]),
+  key: z.enum(trackedFactKeys),
   from: z.int().nonnegative(),
   to: z.int().positive(),
   actual: z.string().min(1).max(200),

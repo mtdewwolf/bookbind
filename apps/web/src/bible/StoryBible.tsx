@@ -213,7 +213,10 @@ function FactEditor({
     onChange(facts.filter((item) => item.id !== id));
   };
 
-  const quickKeys: Fact["key"][] = kind === "character" ? ["eyes", "hair", "age", "detail"] : ["detail"];
+  const quickKeys: Fact["key"][] =
+    kind === "character"
+      ? ["eyes", "hair", "age", "location", "possession", "injury", "knowledge", "detail"]
+      : ["detail"];
 
   return (
     <div className="bible-fact-editor">

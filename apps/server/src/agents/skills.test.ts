@@ -273,7 +273,16 @@ describe("Bstack skill registry and metadata", () => {
     const factProps = (
       proposalProps?.facts?.items as Record<string, Record<string, Record<string, unknown>>>
     )?.properties;
-    expect(factProps?.key?.enum).toEqual(["eyes", "hair", "age", "detail"]);
+    expect(factProps?.key?.enum).toEqual([
+      "eyes",
+      "hair",
+      "age",
+      "location",
+      "possession",
+      "injury",
+      "knowledge",
+      "detail",
+    ]);
 
     // Mutating returned schema must not affect subsequent calls
     (discoverPrompt.schema as Record<string, unknown>).$schema = "mutated";
