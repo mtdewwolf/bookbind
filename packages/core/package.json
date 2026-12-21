@@ -9,6 +9,7 @@
     "./graph": "./src/graph.ts",
     "./import": "./src/import.ts",
     "./layout": "./src/layout.ts",
+    "./lineage": "./src/lineage.ts",
     "./prose": "./src/prose.ts",
     "./protocol": "./src/protocol.ts",
     "./client": "./src/client.ts",

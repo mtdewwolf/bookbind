@@ -252,3 +252,17 @@ button.story-map-chip:hover {
 .story-map-status[data-issues="true"] {
   color: var(--primary);
 }
+
+.story-map-brief {
+  margin: 4px 0 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

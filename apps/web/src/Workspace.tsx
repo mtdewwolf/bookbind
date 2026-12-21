@@ -379,6 +379,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                 book={book}
                 onOpenScene={(id) => navigate("scene", id)}
                 onOpenEntry={(id) => navigate("bible", id)}
+                onOpenThread={selectThread}
               />
             ) : view === "storyboard" ? (
               <Storyboard book={book} onOpenScene={(id) => navigate("scene", id)} />

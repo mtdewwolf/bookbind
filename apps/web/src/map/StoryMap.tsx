@@ -1,7 +1,8 @@
 import { buildStoryMap } from "@bookbind/core/graph";
+import { buildThreadLineage, summarizeThreadContext } from "@bookbind/core/lineage";
 import type { Snapshot } from "@bookbind/core/protocol";
 import { analyzeTimelineContinuity } from "@bookbind/core/timeline";
-import { ArrowRight, BookCheck, CircleAlert, Network } from "lucide-react";
+import { ArrowRight, BookCheck, CircleAlert, GitBranch, Network } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Button } from "../ui/button";
 import "./StoryMap.css";
@@ -10,12 +11,19 @@ type Props = {
   book: Snapshot;
   onOpenScene: (sceneId: string) => void;
   onOpenEntry: (entityId: string) => void;
+  onOpenThread?: (threadId: string) => void;
 };
 
-export function StoryMap({ book, onOpenScene, onOpenEntry }: Props) {
+export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props) {
   const map = useMemo(() => buildStoryMap(book), [book]);
   const continuity = useMemo(() => analyzeTimelineContinuity(book), [book]);
+  const lineage = useMemo(() => buildThreadLineage(book), [book]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [briefThreadId, setBriefThreadId] = useState<string | null>(null);
+  const brief = useMemo(() => {
+    if (!briefThreadId || !book.threads.some((t) => t.id === briefThreadId)) return null;
+    return summarizeThreadContext(book, briefThreadId);
+  }, [book, briefThreadId]);
   const nodesById = useMemo(() => new Map(map.nodes.map((node) => [node.id, node])), [map.nodes]);
   const selected = (selectedId ? nodesById.get(selectedId) : undefined) ?? map.nodes[0];
 
@@ -264,6 +272,67 @@ export function StoryMap({ book, onOpenScene, onOpenEntry }: Props) {
             </ol>
           )}
         </div>
+
+        {lineage.nodes.length > 0 && (
+          <div className="story-map-section">
+            <div className="story-map-section-head">
+              <h3>Creative thread lineage</h3>
+              <span className="hint">Branch history, active skills, and compact resume briefs.</span>
+            </div>
+            <ul className="story-map-timeline">
+              {lineage.nodes.map((node) => (
+                <li
+                  className="story-map-scene"
+                  key={node.threadId}
+                  style={{ marginLeft: `${Math.min(node.depth, 4) * 18}px` }}
+                >
+                  <div className="story-map-scene-head">
+                    <div className="story-map-scene-title">
+                      {node.depth > 0 && <GitBranch size={14} />}
+                      <strong>{node.title}</strong>
+                      <span className="hint">
+                        {node.messageCount} {node.messageCount === 1 ? "message" : "messages"} ·{" "}
+                        {node.proposalCount} {node.proposalCount === 1 ? "proposal" : "proposals"}
+                      </span>
+                    </div>
+                    <div className="action-row">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setBriefThreadId((current) =>
+                            current === node.threadId ? null : node.threadId,
+                          )
+                        }
+                      >
+                        {briefThreadId === node.threadId ? "Hide brief" : "Context brief"}
+                      </Button>
+                      {onOpenThread && (
+                        <Button size="sm" variant="outline" onClick={() => onOpenThread(node.threadId)}>
+                          Open thread
+                          <ArrowRight size={14} />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {(node.skillsUsed.length > 0 || node.hasUnsentDraft) && (
+                    <div className="story-map-facts">
+                      {node.skillsUsed.map((skill) => (
+                        <span className="story-map-chip" key={skill}>
+                          {skill}
+                        </span>
+                      ))}
+                      {node.hasUnsentDraft && <span className="story-map-chip">unsent draft</span>}
+                    </div>
+                  )}
+                  {brief && brief.threadId === node.threadId && (
+                    <pre className="story-map-brief">{brief.markdown}</pre>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     </section>
   );
