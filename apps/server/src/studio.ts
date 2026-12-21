@@ -3,6 +3,7 @@ import { addAbortListener } from "node:events";
 import { currentCanon, established } from "@bookbind/core";
 import { type Spread, spreadSchemaVersion } from "@bookbind/core/layout";
 import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
+import { analyzeSeries } from "@bookbind/core/series";
 import { Providers } from "./agents/providers";
 import { formatEditorialReview, instructions, skills } from "./agents/skills";
 import type { Job, Provider } from "./agents/types";
@@ -306,6 +307,26 @@ export class Studio {
         return this.provider.catalog();
       case "snapshot":
         return this.library.snapshot(q.projectId);
+      case "series": {
+        const target = this.library.get(q.projectId);
+        const seriesName = target.project.series?.trim();
+        if (!seriesName) return null;
+        const normalized = seriesName.toLowerCase().replace(/\s+/g, " ");
+        const members = this.library
+          .list()
+          .filter(
+            (item) =>
+              item.series !== undefined &&
+              item.series !== null &&
+              item.series.trim().toLowerCase().replace(/\s+/g, " ") === normalized,
+          )
+          .slice(0, 50);
+        const inputs = members.map((item) => ({
+          book: this.library.snapshot(item.id),
+          volume: item.volume ?? null,
+        }));
+        return analyzeSeries(seriesName, inputs, q.projectId);
+      }
       case "revision":
         return this.library.revision(q.projectId, q.revisionId);
       case "export":
@@ -324,8 +345,18 @@ export class Studio {
       const now = Date.now();
       if (cmd.type === "project.create") {
         const id = uuid();
+        const series = cmd.series?.trim() || null;
+        const volume = series ? (cmd.volume ?? null) : null;
         db.save({
-          project: { id, title: cmd.title, format: cmd.format, createdAt: now, updatedAt: now },
+          project: {
+            id,
+            title: cmd.title,
+            format: cmd.format,
+            ...(series ? { series } : {}),
+            ...(volume ? { volume } : {}),
+            createdAt: now,
+            updatedAt: now,
+          },
           threads: [],
           messages: [],
           runs: [],
@@ -352,12 +383,22 @@ export class Studio {
           if (
             book.project.title !== cmd.base.title ||
             book.project.format !== cmd.base.format ||
+            (book.project.series ?? null) !== (cmd.base.series ?? null) ||
+            (book.project.volume ?? null) !== (cmd.base.volume ?? null) ||
             book.voice.sample !== cmd.base.voice.sample ||
             book.voice.preferences !== cmd.base.voice.preferences
           )
             throw new Rejected("Book settings have changed. Reopen settings to compare your edits.");
           book.project.title = cmd.title;
           book.project.format = cmd.format;
+          if (cmd.series) {
+            book.project.series = cmd.series;
+            if (cmd.volume) book.project.volume = cmd.volume;
+            else delete book.project.volume;
+          } else {
+            delete book.project.series;
+            delete book.project.volume;
+          }
           book.voice = cmd.voice;
           id = projectId;
           break;
@@ -418,6 +459,59 @@ export class Studio {
         case "canon.decide":
           id = editCanon(book, cmd);
           break;
+        case "canon.inherit": {
+          if (cmd.sourceProjectId === projectId)
+            throw new Rejected("Choose a canon entry from another volume in this series.");
+          const targetSeries = book.project.series?.trim().toLowerCase().replace(/\s+/g, " ");
+          if (!targetSeries) throw new Rejected("Assign this book to a series before inheriting canon.");
+          const sourceBook = db.get(cmd.sourceProjectId);
+          const sourceSeries = sourceBook.project.series?.trim().toLowerCase().replace(/\s+/g, " ");
+          if (sourceSeries !== targetSeries)
+            throw new Rejected("Canon can only be inherited from another book in the same series.");
+          const sourceEntry = requireValue(
+            currentCanon(sourceBook.canon).find(
+              (entry) =>
+                entry.id === cmd.sourceEntityId &&
+                entry.version === cmd.sourceVersion &&
+                established(entry),
+            ),
+            "This series canon entry changed or is no longer established.",
+          );
+          const normName = (name: string) =>
+            name.normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
+          if (
+            currentCanon(book.canon).some(
+              (entry) =>
+                entry.kind === sourceEntry.kind &&
+                established(entry) &&
+                normName(entry.name) === normName(sourceEntry.name),
+            )
+          ) {
+            throw new Rejected(
+              "An approved entry already uses this name. Compare the versions in the story bible.",
+            );
+          }
+          const inheritedId = uuid();
+          const quote = `Inherited from ${sourceBook.project.title} (v${sourceEntry.version})`.slice(
+            0,
+            600,
+          );
+          book.canon.push({
+            id: inheritedId,
+            version: 1,
+            kind: sourceEntry.kind,
+            name: sourceEntry.name,
+            description: sourceEntry.description,
+            facts: sourceEntry.facts.map((item) => ({ ...item })),
+            quote,
+            status: "approved",
+            origin: "author",
+            sourceId: null,
+            createdAt: now,
+          });
+          id = inheritedId;
+          break;
+        }
         case "spread.create": {
           const spreads = book.spreads ?? [];
           if (spreads.length >= 200) throw new Rejected("This book has reached the 200-spread limit.");

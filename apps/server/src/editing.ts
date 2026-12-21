@@ -4,7 +4,7 @@ import { applyReplacement, diagnose, matchExceptions } from "@bookbind/core/comp
 import type { Book, Change, Command, Scene } from "@bookbind/core/protocol";
 import { type Library, Rejected, requireValue } from "./library";
 
-type CanonAction = Extract<Command, { type: `canon.${string}` }>;
+type CanonAction = Extract<Command, { type: "canon.create" | "canon.edit" | "canon.decide" }>;
 type SceneAction = Extract<
   Command,
   { type: `scene.${string}` | `exception.${string}` | "change.decide" }

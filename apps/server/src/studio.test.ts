@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { currentCanon } from "@bookbind/core";
 import { diagnose } from "@bookbind/core/compiler";
 import type { Command, Scene } from "@bookbind/core/protocol";
+import { seriesReport } from "@bookbind/core/series";
 import { extract, Providers } from "./agents/providers";
 import type { Provider } from "./agents/types";
 import { Studio } from "./studio";
@@ -483,4 +484,128 @@ test("illustrated spreads persist, pass preflight, re-key on archive restore, an
 
   await send({ type: "spread.delete", projectId: context.projectId, spreadId });
   expect(read().spreads).toEqual([]);
+});
+
+test("series query detects cross-book continuity issues and canon.inherit imports established entries safely", async () => {
+  const { studio, send } = await setup();
+  const book1Id = (
+    await send({
+      type: "project.create",
+      title: "The Amber Bell",
+      format: "Novel",
+      series: "Lantern Cycle",
+      volume: 1,
+    })
+  ).id;
+  const book2Id = (
+    await send({
+      type: "project.create",
+      title: "The Iron Tide",
+      format: "Novel",
+      series: "Lantern Cycle",
+      volume: 2,
+    })
+  ).id;
+  const outsideId = (
+    await send({
+      type: "project.create",
+      title: "Standalone Story",
+      format: "Novel",
+      series: "Other World",
+      volume: 1,
+    })
+  ).id;
+
+  const miraId = (
+    await send({
+      type: "canon.create",
+      projectId: book1Id,
+      concept: {
+        kind: "character",
+        name: "Mira",
+        description: "Night courier with amber eyes.",
+        facts: [{ key: "eyes", value: "amber" }],
+        quote: "",
+      },
+    })
+  ).id;
+  await send({
+    type: "canon.decide",
+    projectId: book1Id,
+    entityId: miraId,
+    version: 1,
+    status: "approved",
+  });
+  await send({
+    type: "canon.decide",
+    projectId: book1Id,
+    entityId: miraId,
+    version: 2,
+    status: "locked",
+  });
+
+  await send({
+    type: "scene.create",
+    projectId: book2Id,
+    title: "Storm Harbor",
+    doc: { text: "Mira stood on the pier. Mira's eyes were green.", marks: [] },
+  });
+
+  const before = seriesReport
+    .nullable()
+    .parse(await studio.query({ method: "series", projectId: book2Id }, crypto.randomUUID()));
+  expect(before).not.toBeNull();
+  expect(before?.seriesName).toBe("Lantern Cycle");
+  expect(before?.volumes.map((v) => [v.title, v.volume])).toEqual([
+    ["The Amber Bell", 1],
+    ["The Iron Tide", 2],
+  ]);
+  expect(before?.inheritable.map((e) => e.name)).toEqual(["Mira"]);
+  expect(before?.crossBookIssues).toHaveLength(1);
+  expect(before?.crossBookIssues[0]?.diagnostic.actual).toBe("green");
+  expect(before?.crossBookIssues[0]?.diagnostic.expected).toBe("amber");
+
+  // Cross-series inheritance must fail closed.
+  await expect(
+    send({
+      type: "canon.inherit",
+      projectId: outsideId,
+      sourceProjectId: book1Id,
+      sourceEntityId: miraId,
+      sourceVersion: 3,
+    }),
+  ).rejects.toThrow(/same series/i);
+
+  // Explicit author inheritance copies Mira into Book 2 as an independent approved entry.
+  const inheritedId = (
+    await send({
+      type: "canon.inherit",
+      projectId: book2Id,
+      sourceProjectId: book1Id,
+      sourceEntityId: miraId,
+      sourceVersion: 3,
+    })
+  ).id;
+  expect(inheritedId).not.toBe(miraId);
+  const book2 = studio.library.snapshot(book2Id);
+  const inherited = book2.canon.find((c) => c.id === inheritedId);
+  expect(inherited?.status).toBe("approved");
+  expect(inherited?.quote).toContain("The Amber Bell");
+
+  // Re-inheriting the same name fails closed.
+  await expect(
+    send({
+      type: "canon.inherit",
+      projectId: book2Id,
+      sourceProjectId: book1Id,
+      sourceEntityId: miraId,
+      sourceVersion: 3,
+    }),
+  ).rejects.toThrow(/already uses this name/i);
+
+  // Once inherited, Mira is no longer listed as missing/inheritable.
+  const after = seriesReport
+    .nullable()
+    .parse(await studio.query({ method: "series", projectId: book2Id }, crypto.randomUUID()));
+  expect(after?.inheritable).toEqual([]);
 });

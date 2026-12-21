@@ -15,6 +15,7 @@
     "./protocol": "./src/protocol.ts",
     "./client": "./src/client.ts",
     "./publishing": "./src/publishing.ts",
+    "./series": "./src/series.ts",
     "./timeline": "./src/timeline.ts"
   },
   "dependencies": {

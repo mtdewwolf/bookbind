@@ -1,9 +1,12 @@
 import { buildStoryMap } from "@bookbind/core/graph";
 import { buildThreadLineage, summarizeThreadContext } from "@bookbind/core/lineage";
 import type { Snapshot } from "@bookbind/core/protocol";
+import type { SeriesReport } from "@bookbind/core/series";
 import { analyzeTimelineContinuity } from "@bookbind/core/timeline";
-import { ArrowRight, BookCheck, CircleAlert, GitBranch, Network } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ArrowRight, BookCheck, CircleAlert, GitBranch, Layers, Network, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useAction } from "../common";
+import { read, session } from "../session";
 import { Button } from "../ui/button";
 import "./StoryMap.css";
 
@@ -20,6 +23,27 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
   const lineage = useMemo(() => buildThreadLineage(book), [book]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [briefThreadId, setBriefThreadId] = useState<string | null>(null);
+  const [series, setSeries] = useState<SeriesReport | null>(null);
+  const { run, busy } = useAction();
+
+  useEffect(() => {
+    void book.sequence;
+    if (!book.project.series) {
+      setSeries(null);
+      return;
+    }
+    let active = true;
+    read({ method: "series", projectId: book.project.id })
+      .then((report) => {
+        if (active) setSeries(report);
+      })
+      .catch(() => {
+        if (active) setSeries(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [book.project.id, book.project.series, book.sequence]);
   const brief = useMemo(() => {
     if (!briefThreadId || !book.threads.some((t) => t.id === briefThreadId)) return null;
     return summarizeThreadContext(book, briefThreadId);
@@ -55,7 +79,169 @@ export function StoryMap({ book, onOpenScene, onOpenEntry, onOpenThread }: Props
               {continuity.issues.length === 1 ? "note" : "notes"}
             </span>
           )}
+          {series && (
+            <span>
+              <strong>{series.summary.volumeCount}</strong>{" "}
+              {series.summary.volumeCount === 1 ? "series volume" : "series volumes"}
+            </span>
+          )}
         </div>
+
+        {series && (
+          <div className="story-map-section">
+            <div className="story-map-section-head">
+              <h3>
+                <Layers size={15} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+                Series: {series.seriesName}
+              </h3>
+              <span className="hint">
+                {series.summary.volumeCount} {series.summary.volumeCount === 1 ? "volume" : "volumes"} ·{" "}
+                {series.summary.totalWords} words · {series.summary.sharedEntityCount} shared canon
+              </span>
+            </div>
+
+            <ul className="story-map-timeline">
+              {series.volumes.map((vol) => (
+                <li className="story-map-scene" key={vol.projectId}>
+                  <div className="story-map-scene-head">
+                    <div className="story-map-scene-title">
+                      {vol.volume !== null && <span className="story-map-chip">Vol. {vol.volume}</span>}
+                      <strong>{vol.title}</strong>
+                      <span className="hint">
+                        {vol.sceneCount} {vol.sceneCount === 1 ? "scene" : "scenes"} · {vol.wordCount}{" "}
+                        words · {vol.establishedCount} canon
+                      </span>
+                    </div>
+                    {vol.projectId !== book.project.id && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => run(() => session.open(vol.projectId))}
+                      >
+                        Open book
+                        <ArrowRight size={14} />
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {series.conflicts.length > 0 && (
+              <>
+                <div className="story-map-section-head">
+                  <h4>Cross-book canon conflicts ({series.conflicts.length})</h4>
+                  <span className="hint">Established facts disagree across volumes.</span>
+                </div>
+                <ul className="story-map-timeline">
+                  {series.conflicts.map((conflict) => (
+                    <li
+                      className="story-map-scene"
+                      key={`${conflict.kind}:${conflict.entityName}:${conflict.factKey}`}
+                    >
+                      <div className="story-map-scene-head">
+                        <div className="story-map-scene-title">
+                          <span className="story-map-chip">{conflict.severity}</span>
+                          <strong>{conflict.entityName}</strong>
+                          <span className="hint">{conflict.factKey}</span>
+                        </div>
+                      </div>
+                      <div className="story-map-facts">
+                        {conflict.volumes.map((v) => (
+                          <span className="story-map-chip" key={`${v.projectId}:${v.entityId}`}>
+                            {v.bookTitle}: {v.value} ({v.status})
+                          </span>
+                        ))}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+
+            {series.crossBookIssues.length > 0 && (
+              <>
+                <div className="story-map-section-head">
+                  <h4>Cross-book continuity ({series.crossBookIssues.length})</h4>
+                  <span className="hint">
+                    Scenes in this book that contradict established series canon.
+                  </span>
+                </div>
+                <ul className="story-map-timeline">
+                  {series.crossBookIssues.map((issue) => (
+                    <li
+                      className="story-map-scene"
+                      key={`${issue.sceneId}:${issue.diagnostic.entityId}:${issue.diagnostic.from}`}
+                    >
+                      <div className="story-map-scene-head">
+                        <div className="story-map-scene-title">
+                          <span className="story-map-chip">From {issue.sourceBookTitle}</span>
+                          <strong>{issue.entityName}</strong>
+                          <span className="hint">{issue.sceneTitle}</span>
+                        </div>
+                        <Button size="sm" variant="outline" onClick={() => onOpenScene(issue.sceneId)}>
+                          Open scene
+                          <ArrowRight size={14} />
+                        </Button>
+                      </div>
+                      <p className="story-map-excerpt">{issue.diagnostic.message}</p>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+
+            {series.inheritable.length > 0 && (
+              <>
+                <div className="story-map-section-head">
+                  <h4>Inheritable series canon ({series.inheritable.length})</h4>
+                  <span className="hint">
+                    Import established entries from other volumes into this book’s story bible.
+                  </span>
+                </div>
+                <ul className="story-map-timeline">
+                  {series.inheritable.map((entry) => (
+                    <li
+                      className="story-map-scene"
+                      key={`${entry.sourceProjectId}:${entry.entityId}:${entry.version}`}
+                    >
+                      <div className="story-map-scene-head">
+                        <div className="story-map-scene-title">
+                          <span className="story-map-chip">{entry.status}</span>
+                          <strong>{entry.name}</strong>
+                          <span className="hint">
+                            {entry.kind} · from {entry.sourceBookTitle}
+                          </span>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() =>
+                            run(() =>
+                              session.dispatch({
+                                type: "canon.inherit",
+                                projectId: book.project.id,
+                                sourceProjectId: entry.sourceProjectId,
+                                sourceEntityId: entry.entityId,
+                                sourceVersion: entry.version,
+                              }),
+                            )
+                          }
+                        >
+                          <Plus size={14} />
+                          Inherit canon
+                        </Button>
+                      </div>
+                      {entry.description && <p className="story-map-excerpt">{entry.description}</p>}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
 
         {continuity.issues.length > 0 && (
           <div className="story-map-section">

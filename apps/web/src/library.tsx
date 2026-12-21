@@ -24,17 +24,25 @@ import { Button } from "./ui/button";
 export function NewBook({ onDone }: { onDone?: () => void }) {
   const [format, setFormat] = useState<Format>("Novel");
   const [title, setTitle] = useState("");
+  const [series, setSeries] = useState("");
+  const [volume, setVolume] = useState("");
   const { run, busy } = useAction();
   return (
     <form
       className="stack"
       onSubmit={(e) => {
         e.preventDefault();
+        const trimmedSeries = series.trim() || null;
+        const parsedVolume = trimmedSeries && volume.trim() ? Number.parseInt(volume, 10) : null;
         run(async () => {
           await session.dispatch({
             type: "project.create",
             title: title.trim() || "Untitled book",
             format,
+            ...(trimmedSeries ? { series: trimmedSeries } : {}),
+            ...(parsedVolume && Number.isInteger(parsedVolume) && parsedVolume > 0 && parsedVolume <= 999
+              ? { volume: parsedVolume }
+              : {}),
           });
           onDone?.();
         });
@@ -69,6 +77,31 @@ export function NewBook({ onDone }: { onDone?: () => void }) {
           <ChevronDown size={16} />
         </span>
       </label>
+      <div className="metadata">
+        <label className="field">
+          Series or universe
+          <input
+            type="text"
+            autoComplete="off"
+            maxLength={140}
+            placeholder="Optional series"
+            value={series}
+            onChange={(e) => setSeries(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          Volume
+          <input
+            type="number"
+            min={1}
+            max={999}
+            placeholder="1"
+            disabled={!series.trim()}
+            value={volume}
+            onChange={(e) => setVolume(e.target.value)}
+          />
+        </label>
+      </div>
       <Button className="main-action" type="submit" disabled={busy}>
         Create book <ArrowRight size={17} />
       </Button>
@@ -155,6 +188,7 @@ export function Books({
             <span>
               <strong>{item.title}</strong>
               <small>
+                {item.series ? `${item.series}${item.volume ? ` · Vol. ${item.volume}` : ""} · ` : ""}
                 {item.format} · {dateLabel(item.updatedAt)}
               </small>
             </span>
@@ -267,11 +301,15 @@ export function Preferences({
   const [base] = useState(() => ({
     title: book.project.title,
     format: book.project.format,
+    series: book.project.series ?? null,
+    volume: book.project.volume ?? null,
     voice: book.voice,
   }));
   const [voice, setVoice] = useState(base.voice);
   const [title, setTitle] = useState(base.title);
   const [format, setFormat] = useState<Format>(base.format);
+  const [series, setSeries] = useState(base.series ?? "");
+  const [volume, setVolume] = useState(base.volume ? String(base.volume) : "");
   const { busy, run } = useAction();
   return (
     <Modal title="Book settings" onClose={onClose} wide>
@@ -299,12 +337,20 @@ export function Preferences({
         className="stack tight settings-voice"
         onSubmit={(e) => {
           e.preventDefault();
+          const trimmedSeries = series.trim() || null;
+          const parsedVolume = trimmedSeries && volume.trim() ? Number.parseInt(volume, 10) : null;
+          const nextVolume =
+            parsedVolume && Number.isInteger(parsedVolume) && parsedVolume > 0 && parsedVolume <= 999
+              ? parsedVolume
+              : null;
           run(async () => {
             await session.dispatch({
               type: "project.settings",
               projectId: book.project.id,
               title,
               format,
+              series: trimmedSeries,
+              volume: nextVolume,
               voice,
               base,
             });
@@ -330,6 +376,29 @@ export function Preferences({
                 </option>
               ))}
             </select>
+          </label>
+        </div>
+        <div className="metadata">
+          <label className="field">
+            Series or universe
+            <input
+              maxLength={140}
+              placeholder="Optional series"
+              value={series}
+              onChange={(e) => setSeries(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            Volume
+            <input
+              type="number"
+              min={1}
+              max={999}
+              placeholder="1"
+              disabled={!series.trim()}
+              value={volume}
+              onChange={(e) => setVolume(e.target.value)}
+            />
           </label>
         </div>
         <h3>Author DNA</h3>

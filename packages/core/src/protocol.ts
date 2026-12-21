@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { canon, concept, diagnostic, formats, id, manuscript, title } from "./index";
 import { readingDirections, spread, spreadKinds } from "./layout";
+import { seriesReport } from "./series";
 
 const timestamp = z.int().min(0).max(8.64e15);
 const shortText = z.string().max(4000);
@@ -19,6 +20,8 @@ export const project = z.strictObject({
   id,
   title,
   format: z.enum(formats),
+  series: title.nullable().optional(),
+  volume: z.int().positive().max(999).nullable().optional(),
   createdAt: timestamp,
   updatedAt: timestamp,
 });
@@ -119,9 +122,21 @@ const scope = { projectId: id };
 const entity = { ...scope, entityId: id, version: z.int().positive() };
 const current = { ...scope, sceneId: id, baseId: id };
 const finding = { ...current, entityId: id, version: z.int().positive(), from: z.int().nonnegative() };
-const settings = z.strictObject({ title, format: z.enum(formats), voice });
+const settings = z.strictObject({
+  title,
+  format: z.enum(formats),
+  series: title.nullable().optional(),
+  volume: z.int().positive().max(999).nullable().optional(),
+  voice,
+});
 export const command = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("project.create"), title, format: z.enum(formats) }),
+  z.strictObject({
+    type: z.literal("project.create"),
+    title,
+    format: z.enum(formats),
+    series: title.nullable().optional(),
+    volume: z.int().positive().max(999).nullable().optional(),
+  }),
   z.strictObject({ type: z.literal("project.import"), archive }),
   z.strictObject({ type: z.literal("project.settings"), ...scope, ...settings.shape, base: settings }),
   z.strictObject({
@@ -158,6 +173,13 @@ export const command = z.discriminatedUnion("type", [
     type: z.literal("canon.decide"),
     ...entity,
     status: z.enum(["approved", "locked", "disputed", "deprecated"]),
+  }),
+  z.strictObject({
+    type: z.literal("canon.inherit"),
+    ...scope,
+    sourceProjectId: id,
+    sourceEntityId: id,
+    sourceVersion: z.int().positive(),
   }),
   z.strictObject({ type: z.literal("scene.create"), ...scope, title, doc: manuscript.optional() }),
   z.strictObject({ type: z.literal("scene.save"), ...current, title, doc: manuscript }),
@@ -226,6 +248,7 @@ export const query = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("library") }),
   z.strictObject({ method: z.literal("catalog") }),
   z.strictObject({ method: z.literal("snapshot"), ...scope }),
+  z.strictObject({ method: z.literal("series"), ...scope }),
   z.strictObject({ method: z.literal("revision"), ...scope, revisionId: id }),
   z.strictObject({ method: z.literal("export"), ...scope }),
   z.strictObject({ method: z.literal("events"), after: z.int().nonnegative() }),
@@ -235,6 +258,7 @@ export const results = {
   library: z.array(project),
   catalog,
   snapshot,
+  series: seriesReport.nullable(),
   revision: scene,
   export: archive,
   events: z.array(event),
