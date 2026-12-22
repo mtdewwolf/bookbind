@@ -1,0 +1,13 @@
+{
+  "name": "@bookbind/server",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@bookbind/core": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2",
+    "ws": "8.23.4"
+  }
+}

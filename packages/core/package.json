@@ -1,0 +1,28 @@
+{
+  "name": "@bookbind/core",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./artwork": "./src/artwork.ts",
+    "./png": "./src/png.ts",
+    "./compiler": "./src/compiler.ts",
+    "./cbz": "./src/cbz.ts",
+    "./docx": "./src/docx.ts",
+    "./export": "./src/export.ts",
+    "./graph": "./src/graph.ts",
+    "./import": "./src/import.ts",
+    "./layout": "./src/layout.ts",
+    "./lineage": "./src/lineage.ts",
+    "./pdf": "./src/pdf.ts",
+    "./prose": "./src/prose.ts",
+    "./protocol": "./src/protocol.ts",
+    "./client": "./src/client.ts",
+    "./publishing": "./src/publishing.ts",
+    "./series": "./src/series.ts",
+    "./timeline": "./src/timeline.ts"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

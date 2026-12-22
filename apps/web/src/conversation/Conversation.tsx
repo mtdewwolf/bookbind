@@ -1,0 +1,957 @@
+import type { Canon } from "@bookbind/core";
+import { buildDelegationBatches, type DelegationBatch } from "@bookbind/core/lineage";
+import type {
+  Catalog,
+  Change,
+  Command,
+  CreativeSkill,
+  Receipt,
+  Snapshot,
+  Thread,
+} from "@bookbind/core/protocol";
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  ChevronDown,
+  CircleAlert,
+  CircleSlash,
+  Feather,
+  FileDiff,
+  GitBranch,
+  Globe,
+  Laptop,
+  Loader2,
+  Lock,
+  PenLine,
+  Plus,
+  RotateCcw,
+  Scale,
+  SlidersHorizontal,
+  Users,
+} from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Notes } from "../notes";
+import * as m from "./model.ts";
+import "./Conversation.css";
+
+export type ConversationProps = {
+  book: Snapshot;
+  notes?: Notes;
+  remote?: boolean;
+  catalogStatus?: "loading" | "ready" | "error";
+  thread: Thread | undefined;
+  catalog: Catalog;
+  progress: Record<string, string>;
+  dispatch: (command: Command) => Promise<Receipt>;
+  onNew: () => void;
+  onSelect: (id: string) => void;
+  onCanon: (id: string) => void;
+  onChangeReview: (id: string) => void;
+  onSettings: () => void;
+};
+
+export function Conversation({
+  notes: providedNotes,
+  remote = false,
+  catalogStatus = "ready",
+  book,
+  thread,
+  catalog,
+  progress,
+  dispatch,
+  onNew,
+  onSelect,
+  onCanon,
+  onChangeReview,
+  onSettings,
+}: ConversationProps) {
+  const [threadSelectId, ideaInputId, modelSelectId, roleSelectId] = [
+    useId(),
+    useId(),
+    useId(),
+    useId(),
+  ];
+  const [notes] = useState(() => providedNotes ?? new Notes(book.project.id, dispatch));
+  useSyncExternalStore(notes.subscribe, notes.snapshot, notes.snapshot);
+  const [pendingModels, setPendingModels] = useState<Record<string, string>>({});
+  const [role, setRole] = useState<CreativeSkill>("discover");
+  const [teamOpen, setTeamOpen] = useState(false);
+  const [teamRoles, setTeamRoles] = useState<CreativeSkill[]>([
+    "story-architect",
+    "worldbuild",
+    "character-forge",
+  ]);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const busyRef = useRef<Set<string>>(new Set());
+  const nearBottomRef = useRef(true);
+  const lastThreadIdRef = useRef(thread?.id);
+
+  const threadId = thread?.id;
+  const projectId = book.project.id;
+  const draft = thread ? notes.text(thread) : "";
+  const isSubmitting = threadId ? busyKeys.has(`submit:${threadId}`) : false;
+
+  const { activeModelId, selectedModel, isUnavailable } = useMemo(
+    () => m.resolveSelectedModel(thread, threadId ? pendingModels[threadId] : undefined, catalog),
+    [thread, threadId, pendingModels, catalog],
+  );
+  const notice = useMemo(
+    () =>
+      catalogStatus === "loading"
+        ? { tone: "unselected", text: "Checking available models…", showSettings: false }
+        : catalogStatus === "error"
+          ? { tone: "unavailable", text: "Model discovery failed.", showSettings: true }
+          : m.describeContextNotice(thread, activeModelId, selectedModel, catalog, remote),
+    [thread, activeModelId, selectedModel, catalog, remote, catalogStatus],
+  );
+  const timeline = useMemo(() => m.buildThreadTimeline(book, threadId), [book, threadId]);
+  const delegations = useMemo(
+    () => (threadId ? buildDelegationBatches(book, threadId) : []),
+    [book, threadId],
+  );
+  const parentThread = useMemo(
+    () => (thread?.parentId ? book.threads.find((t) => t.id === thread.parentId) : undefined),
+    [book.threads, thread?.parentId],
+  );
+  useEffect(() => {
+    void projectId;
+    void threadId;
+    setTeamOpen(false);
+  }, [projectId, threadId]);
+
+  const feed = useMemo(() => {
+    const msgIndex = new Map<string, number>();
+    book.messages.forEach((msg, index) => {
+      msgIndex.set(msg.id, index);
+    });
+    const items: Array<
+      | { kind: "entry"; createdAt: number; seq: number; entry: m.TimelineItem }
+      | { kind: "batch"; createdAt: number; seq: number; batch: DelegationBatch }
+    > = [];
+    timeline.forEach((entry, index) => {
+      const idForSeq =
+        entry.kind === "run-state" ? (entry.sourceMessage?.id ?? entry.run.inputId) : entry.message.id;
+      items.push({
+        kind: "entry",
+        createdAt: entry.createdAt,
+        seq: msgIndex.get(idForSeq) ?? index,
+        entry,
+      });
+    });
+    delegations.forEach((batch, index) => {
+      // A batch's forkAt is book.messages.length right before the batch was created,
+      // so subtracting 0.5 places it strictly after messages < forkAt and before >= forkAt.
+      items.push({
+        kind: "batch",
+        createdAt: batch.createdAt,
+        seq: batch.forkAt !== null ? batch.forkAt - 0.5 : book.messages.length + index,
+        batch,
+      });
+    });
+    items.sort((a, b) => a.createdAt - b.createdAt || a.seq - b.seq);
+    return items;
+  }, [book.messages, timeline, delegations]);
+  const timelineCount = feed.length;
+
+  useEffect(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    const switched = lastThreadIdRef.current !== threadId;
+    lastThreadIdRef.current = threadId;
+    if ((switched || nearBottomRef.current) && (timelineCount > 0 || switched)) {
+      el.scrollTop = el.scrollHeight;
+      nearBottomRef.current = true;
+    }
+  }, [threadId, timelineCount]);
+
+  const runBusy = (key: string, work: () => Promise<unknown>) => {
+    if (busyRef.current.has(key)) return;
+    busyRef.current.add(key);
+    setBusyKeys((prev) => new Set(prev).add(key));
+    void work()
+      .catch(() => {})
+      .finally(() => {
+        busyRef.current.delete(key);
+        setBusyKeys((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      });
+  };
+
+  const running = book.runs.some((run) => run.threadId === threadId && run.status === "running");
+  const activeRunCount = book.runs.filter((run) => run.status === "running").length;
+  const canSend = Boolean(
+    thread &&
+      selectedModel &&
+      draft.trim() &&
+      !isSubmitting &&
+      !running &&
+      thread.modelId === activeModelId &&
+      catalogStatus === "ready",
+  );
+  const canDelegate = Boolean(
+    thread &&
+      selectedModel &&
+      draft.trim() &&
+      !isSubmitting &&
+      teamRoles.length >= 2 &&
+      teamRoles.length <= 4 &&
+      activeRunCount + teamRoles.length <= 4 &&
+      thread.modelId === activeModelId &&
+      catalogStatus === "ready",
+  );
+
+  const toggleTeamRole = (skill: CreativeSkill) => {
+    setTeamRoles((prev) => {
+      if (prev.includes(skill)) return prev.filter((item) => item !== skill);
+      if (prev.length >= 4) return prev;
+      return [...prev, skill];
+    });
+  };
+
+  const submitIdea = () => {
+    if (teamOpen) {
+      if (!canDelegate || !thread || !selectedModel || !draft.trim()) return;
+      const { id } = thread;
+      const text = draft;
+      const roles = [...teamRoles];
+      nearBottomRef.current = true;
+      runBusy(`submit:${id}`, async () => {
+        if (!(await notes.flush())) return;
+        await dispatch({
+          type: "thread.delegate",
+          projectId,
+          parentThreadId: id,
+          modelId: selectedModel.id,
+          roles,
+          text,
+        });
+        setTeamOpen(false);
+      });
+      return;
+    }
+    if (!canSend || !thread || !selectedModel || !draft.trim()) return;
+    const { id } = thread;
+    const text = draft;
+    nearBottomRef.current = true;
+    runBusy(`submit:${id}`, async () => {
+      if (!(await notes.flush())) return;
+      await dispatch({
+        type: "idea.submit",
+        projectId,
+        threadId: id,
+        modelId: selectedModel.id,
+        ...(role !== "discover" ? { skill: role } : {}),
+        text,
+      });
+    });
+  };
+
+  const onModelChange = (nextModelId: string) => {
+    if (!thread || !nextModelId) return;
+    const { id } = thread;
+    setPendingModels((prev) => ({ ...prev, [id]: nextModelId }));
+    void dispatch({ type: "thread.model", projectId, threadId: id, modelId: nextModelId })
+      .catch(() => {})
+      .finally(() =>
+        setPendingModels((prev) => {
+          if (prev[id] !== nextModelId) return prev;
+          const { [id]: _, ...rest } = prev;
+          return rest;
+        }),
+      );
+  };
+
+  const decideCanon = (item: Canon, status: "approved" | "deprecated") =>
+    runBusy(`canon:${item.id}`, () =>
+      dispatch({ type: "canon.decide", projectId, entityId: item.id, version: item.version, status }),
+    );
+
+  const renderAttachments = (proposals: Canon[], changes: Change[]) => (
+    <>
+      {proposals.length > 0 && (
+        <div className="conversation-section">
+          <span className="conversation-label">
+            {proposals.some((item) => item.status === "proposed") ? "Canon proposals" : "Story bible"}
+          </span>
+          <ul className="conversation-list">
+            {proposals.map((item) => {
+              const busy = busyKeys.has(`canon:${item.id}`);
+              const facts = m.keyedFacts(item.facts);
+              const quote = item.quote.trim();
+              const approve = item.status === "proposed" || item.status === "idea";
+              const dismiss = approve;
+              return (
+                <li key={item.id}>
+                  <article
+                    className="conversation-card"
+                    data-status={item.status}
+                    aria-label={item.name}
+                  >
+                    <div className="conversation-card-head">
+                      <span className="conversation-card-title">{item.name}</span>
+                      <span className="conversation-card-kind">{m.formatEntityKind(item.kind)}</span>
+                      <span className="conversation-status" data-tone={item.status}>
+                        {item.status === "locked" && <Lock size={10} aria-hidden="true" />}
+                        {m.formatCanonStatus(item.status)}
+                      </span>
+                    </div>
+                    <p className="conversation-desc">{item.description}</p>
+                    {facts.length > 0 && (
+                      <ul className="conversation-facts">
+                        {facts.map((f) => (
+                          <li key={f.id} className="conversation-fact">
+                            {f.label && <span className="conversation-fact-key">{f.label}:</span>}
+                            {f.value}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {quote && <blockquote className="conversation-quote">“{quote}”</blockquote>}
+                    <div className="conversation-actions">
+                      {approve && (
+                        <button
+                          type="button"
+                          className="conversation-btn"
+                          data-variant="primary"
+                          disabled={busy}
+                          onClick={() => decideCanon(item, "approved")}
+                        >
+                          Approve
+                        </button>
+                      )}
+                      {dismiss && (
+                        <button
+                          type="button"
+                          className="conversation-btn"
+                          disabled={busy}
+                          onClick={() => decideCanon(item, "deprecated")}
+                        >
+                          Dismiss
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="ghost"
+                        onClick={() => onCanon(item.id)}
+                      >
+                        {approve ? "Review" : "Open in story bible"}
+                      </button>
+                    </div>
+                  </article>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {changes.length > 0 && (
+        <div className="conversation-section">
+          <span className="conversation-label">
+            {changes.length === 1
+              ? "Proposed scene change"
+              : `Proposed scene changes · ${changes.length}`}
+          </span>
+          <ul className="conversation-list">
+            {changes.map((item) => {
+              const title = m.sceneTitleForChange(book, item);
+              return (
+                <li key={item.id}>
+                  <article className="conversation-card" aria-label={title}>
+                    <div className="conversation-card-head">
+                      <span className="conversation-card-title">{title}</span>
+                      <span className="conversation-status" data-tone={item.status}>
+                        {m.formatChangeStatus(item.status)}
+                      </span>
+                    </div>
+                    <div className="conversation-diff">
+                      <del>{item.diagnostic.actual}</del>
+                      <ArrowRight size={13} aria-hidden="true" />
+                      <ins>{item.replacement}</ins>
+                    </div>
+                    <p className="conversation-desc">{item.rationale}</p>
+                    <div className="conversation-actions">
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        onClick={() => onChangeReview(item.id)}
+                      >
+                        <FileDiff size={13} aria-hidden="true" />
+                        View diff
+                      </button>
+                    </div>
+                  </article>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+
+  const renderEntry = (entry: m.TimelineItem) => {
+    if (entry.kind === "author-message") {
+      return (
+        <section key={entry.id} className="conversation-entry conversation-author">
+          <div className="conversation-meta">
+            <span className="conversation-role">
+              <PenLine size={12} className="conversation-role-icon" aria-hidden="true" />
+              Author
+            </span>
+            <span className="conversation-time">{m.formatTime(entry.createdAt)}</span>
+          </div>
+          <p className="conversation-body">{entry.message.text}</p>
+        </section>
+      );
+    }
+
+    if (entry.kind === "agent-message" || entry.run.status === "completed") {
+      const isCheck = entry.run?.skill === "continuity-check";
+      const RoleIcon = isCheck ? Scale : BookOpen;
+      return (
+        <section key={entry.id} className="conversation-entry conversation-agent">
+          <div className="conversation-meta">
+            <span className="conversation-role">
+              <RoleIcon size={13} className="conversation-role-icon" aria-hidden="true" />
+              {m.formatSkillRole(entry.run?.skill)}
+            </span>
+            {entry.run && (
+              <span className="conversation-meta-model">
+                {m.formatModelBadge(entry.run.modelId, catalog, remote)}
+              </span>
+            )}
+            <span className="conversation-time">{m.formatTime(entry.createdAt)}</span>
+          </div>
+          {entry.kind === "agent-message" && !entry.changes.length && (
+            <p className="conversation-body">{entry.message.text}</p>
+          )}
+          {renderAttachments(entry.proposals, entry.changes)}
+        </section>
+      );
+    }
+
+    const { run, sourceMessage, proposals, changes } = entry;
+    const modelText = m.formatModelBadge(run.modelId, catalog, remote);
+    if (run.status === "running") {
+      const cancelling = busyKeys.has(`cancel:${run.id}`);
+      return (
+        <section key={entry.id} className="conversation-run" data-status="running" aria-live="polite">
+          <div className="conversation-run-row">
+            <span className="conversation-run-stage">
+              <Loader2 size={14} className="conversation-spin" aria-hidden="true" />
+              <span>{m.resolveActivityStage(run, progress)}</span>
+            </span>
+            <button
+              type="button"
+              className="conversation-btn"
+              disabled={cancelling}
+              onClick={() =>
+                runBusy(`cancel:${run.id}`, () =>
+                  dispatch({ type: "run.cancel", projectId, runId: run.id }),
+                )
+              }
+            >
+              {cancelling ? "Canceling…" : "Cancel"}
+            </button>
+          </div>
+          <div className="conversation-meta">
+            <span>
+              {run.skill === "continuity-check" ? "Continuity check" : m.formatSkillRole(run.skill)}
+            </span>
+            <span className="conversation-meta-model">{modelText}</span>
+          </div>
+        </section>
+      );
+    }
+
+    const retrying = busyKeys.has(`retry:${run.id}`);
+    const StatusIcon = run.status === "cancelled" ? CircleSlash : CircleAlert;
+    return (
+      <section key={entry.id} className="conversation-run" data-status={run.status}>
+        <div className="conversation-meta">
+          <span className="conversation-role">
+            <StatusIcon size={13} className="conversation-run-icon" aria-hidden="true" />
+            {m.formatRunStatus(run.status)}
+          </span>
+          <span className="conversation-meta-model">{modelText}</span>
+          <span className="conversation-time">{m.formatTime(run.finishedAt ?? run.createdAt)}</span>
+        </div>
+        <p className="conversation-run-copy">{m.resolveRunFailureCopy(run)}</p>
+        <div className="conversation-actions">
+          {m.isCreativeSkill(run.skill) && sourceMessage && (
+            <>
+              <button
+                type="button"
+                className="conversation-btn"
+                disabled={!selectedModel || retrying}
+                title={selectedModel ? undefined : "Select a model below to retry"}
+                onClick={() => {
+                  if (!thread || !selectedModel || !m.isCreativeSkill(run.skill)) return;
+                  nearBottomRef.current = true;
+                  const retrySkill = run.skill;
+                  runBusy(`retry:${run.id}`, () =>
+                    dispatch({
+                      type: "idea.submit",
+                      projectId,
+                      threadId: thread.id,
+                      modelId: selectedModel.id,
+                      ...(retrySkill !== "discover" ? { skill: retrySkill } : {}),
+                      text: sourceMessage.text,
+                    }),
+                  );
+                }}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                {retrying ? "Retrying…" : "Retry"}
+              </button>
+              <button
+                type="button"
+                className="conversation-btn"
+                data-variant="ghost"
+                onClick={() => {
+                  if (!thread) return;
+                  notes.edit(thread, sourceMessage.text);
+                  textareaRef.current?.focus();
+                }}
+              >
+                Edit note
+              </button>
+            </>
+          )}
+          {run.status === "failed" && (
+            <button type="button" className="conversation-btn" data-variant="ghost" onClick={onSettings}>
+              Provider settings
+            </button>
+          )}
+        </div>
+        {renderAttachments(proposals, changes)}
+      </section>
+    );
+  };
+
+  const renderDelegationBatch = (batch: DelegationBatch) => {
+    const cancellingBatch = busyKeys.has(`cancel-batch:${batch.batchId}`);
+    return (
+      <section
+        key={`batch:${batch.batchId}`}
+        className="conversation-entry conversation-delegation"
+        aria-label={`Delegated team batch (${batch.branches.length} partners)`}
+        aria-live={batch.status === "running" ? "polite" : undefined}
+      >
+        <div className="conversation-meta">
+          <span className="conversation-role">
+            <GitBranch size={13} className="conversation-role-icon" aria-hidden="true" />
+            Delegated team · {batch.branches.length} partners
+          </span>
+          <span className="conversation-status" data-tone={batch.status}>
+            {batch.status === "running"
+              ? "Running"
+              : batch.status === "completed"
+                ? "Completed"
+                : batch.status === "partial"
+                  ? "Partial"
+                  : batch.status === "failed"
+                    ? "Failed"
+                    : batch.status === "interrupted"
+                      ? "Interrupted"
+                      : "Canceled"}
+          </span>
+          <span className="conversation-time">{m.formatTime(batch.createdAt)}</span>
+        </div>
+        {batch.prompt && <blockquote className="conversation-quote">“{batch.prompt}”</blockquote>}
+        <ul className="conversation-delegation-list">
+          {batch.branches.map((branch) => {
+            const isRunning = branch.runStatus === "running";
+            const cancelling = branch.runId ? busyKeys.has(`cancel:${branch.runId}`) : false;
+            const stage =
+              isRunning && branch.runId
+                ? (progress[branch.runId] ??
+                  m.resolveActivityStage(
+                    {
+                      id: branch.runId,
+                      threadId: branch.threadId,
+                      modelId: branch.modelId ?? "",
+                      skill: branch.role,
+                      createdAt: branch.createdAt,
+                      status: "running",
+                      error: null,
+                      finishedAt: null,
+                      inputId: branch.runId,
+                    },
+                    progress,
+                  ))
+                : null;
+            return (
+              <li key={branch.threadId} className="conversation-card">
+                <div className="conversation-card-head">
+                  <span className="conversation-card-title">{m.formatSkillRole(branch.role)}</span>
+                  {branch.proposalCount > 0 && (
+                    <span className="conversation-card-kind">
+                      {branch.proposalCount} {branch.proposalCount === 1 ? "proposal" : "proposals"}
+                    </span>
+                  )}
+                  <span className="conversation-status" data-tone={branch.runStatus ?? "completed"}>
+                    {isRunning && <Loader2 size={10} className="conversation-spin" aria-hidden="true" />}
+                    {branch.runStatus ? m.formatRunStatus(branch.runStatus) : "Ready"}
+                  </span>
+                </div>
+                {stage && <p className="conversation-desc">{stage}</p>}
+                {!stage && branch.runStatus === "failed" && branch.error && (
+                  <p className="conversation-desc">{branch.error}</p>
+                )}
+                {!stage && !(branch.runStatus === "failed" && branch.error) && branch.replyExcerpt && (
+                  <p className="conversation-desc">{branch.replyExcerpt}</p>
+                )}
+                {!stage && !branch.replyExcerpt && branch.runStatus !== "failed" && branch.error && (
+                  <p className="conversation-desc">{branch.error}</p>
+                )}
+                <div className="conversation-actions">
+                  <button
+                    type="button"
+                    className="conversation-btn"
+                    aria-label={`Open ${m.formatSkillRole(branch.role)} branch`}
+                    onClick={() => onSelect(branch.threadId)}
+                  >
+                    Open branch
+                    <ArrowRight size={12} aria-hidden="true" />
+                  </button>
+                  {isRunning && branch.runId && (
+                    <button
+                      type="button"
+                      className="conversation-btn"
+                      data-variant="ghost"
+                      disabled={cancelling}
+                      onClick={() => {
+                        const runId = branch.runId;
+                        if (!runId) return;
+                        runBusy(`cancel:${runId}`, () =>
+                          dispatch({ type: "run.cancel", projectId, runId }),
+                        );
+                      }}
+                    >
+                      {cancelling ? "Canceling…" : "Cancel"}
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {batch.activeRunIds.length > 0 && (
+          <div className="conversation-actions">
+            <button
+              type="button"
+              className="conversation-btn"
+              disabled={cancellingBatch}
+              onClick={() =>
+                runBusy(`cancel-batch:${batch.batchId}`, () =>
+                  Promise.all(
+                    batch.activeRunIds.map((runId) =>
+                      dispatch({ type: "run.cancel", projectId, runId }),
+                    ),
+                  ),
+                )
+              }
+            >
+              {cancellingBatch ? "Canceling…" : "Cancel active branches"}
+            </button>
+          </div>
+        )}
+      </section>
+    );
+  };
+
+  return (
+    <aside className="conversation-pane" aria-label="Creative thread">
+      <header className="conversation-header">
+        <label className="conversation-sr-only" htmlFor={threadSelectId}>
+          Thread
+        </label>
+        <div className="conversation-select-box">
+          <select
+            id={threadSelectId}
+            className="conversation-select conversation-thread-select"
+            value={thread?.id ?? ""}
+            disabled={book.threads.length === 0}
+            onChange={(e) => e.target.value && onSelect(e.target.value)}
+          >
+            {book.threads.length === 0 ? (
+              <option value="">No threads yet</option>
+            ) : (
+              <>
+                {!thread && (
+                  <option value="" disabled>
+                    Select a thread…
+                  </option>
+                )}
+                {book.threads.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+          <ChevronDown size={14} className="conversation-chevron" aria-hidden="true" />
+        </div>
+        <button
+          type="button"
+          className="conversation-icon-btn"
+          aria-label="New thread"
+          title="New thread"
+          onClick={onNew}
+        >
+          <Plus size={15} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </header>
+
+      {parentThread && (
+        <div className="conversation-lineage-bar">
+          <button
+            type="button"
+            className="conversation-lineage-back"
+            onClick={() => onSelect(parentThread.id)}
+          >
+            <ArrowLeft size={13} aria-hidden="true" />
+            <span>Back to {parentThread.title}</span>
+          </button>
+          {thread?.delegated && (
+            <span className="conversation-card-kind">
+              {m.formatSkillRole(thread.delegated.role)} branch
+            </span>
+          )}
+        </div>
+      )}
+
+      <div
+        ref={transcriptRef}
+        className="conversation-transcript"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        }}
+      >
+        {!thread || timelineCount === 0 ? (
+          <div className="conversation-empty">
+            <Feather
+              size={18}
+              strokeWidth={1.75}
+              className="conversation-empty-icon"
+              aria-hidden="true"
+            />
+            <h2>{thread ? "What’s on your mind?" : "Start a creative thread"}</h2>
+            <p>
+              {thread
+                ? "Share a fragment, a character, or a question. Your original note stays here. You choose what becomes canon."
+                : "Keep rough notes, character sketches, and questions here. Nothing enters canon or your manuscript until you approve it."}
+            </p>
+            {!thread && (
+              <button type="button" className="conversation-btn" onClick={onNew}>
+                Create thread
+              </button>
+            )}
+          </div>
+        ) : (
+          feed.map((item) =>
+            item.kind === "entry" ? renderEntry(item.entry) : renderDelegationBatch(item.batch),
+          )
+        )}
+      </div>
+
+      <form
+        className="conversation-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submitIdea();
+        }}
+      >
+        <label className="conversation-sr-only" htmlFor={ideaInputId}>
+          Story idea
+        </label>
+        <div className="conversation-role-row">
+          <label className="conversation-role-label" htmlFor={roleSelectId}>
+            Partner
+          </label>
+          <div className="conversation-select-box conversation-role-box">
+            <select
+              id={roleSelectId}
+              aria-label="Creative partner"
+              className="conversation-select conversation-role-select"
+              value={role}
+              disabled={!thread || isSubmitting || teamOpen}
+              onChange={(e) => setRole(e.target.value as CreativeSkill)}
+            >
+              {m.CREATIVE_ROLES.map((item) => (
+                <option key={item.skill} value={item.skill}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={13} className="conversation-chevron" aria-hidden="true" />
+          </div>
+          <button
+            type="button"
+            className="conversation-btn conversation-team-toggle"
+            data-active={teamOpen}
+            aria-pressed={teamOpen}
+            disabled={!thread || isSubmitting}
+            title="Delegate this prompt to multiple partners in parallel branches"
+            onClick={() => setTeamOpen((open) => !open)}
+          >
+            <Users size={13} aria-hidden="true" />
+            Team
+          </button>
+          {thread && draft && notes.failed !== thread.id && (
+            <span className="note-status">
+              {notes.pending(thread.id) ? "Saving draft…" : "Draft saved · unsent"}
+            </span>
+          )}
+        </div>
+        {teamOpen && (
+          <fieldset className="conversation-team-panel">
+            <legend className="conversation-sr-only">Parallel creative partners</legend>
+            <div className="conversation-team-pills">
+              {m.CREATIVE_ROLES.map((item) => {
+                const picked = teamRoles.includes(item.skill);
+                const maxed = !picked && teamRoles.length >= 4;
+                return (
+                  <button
+                    key={item.skill}
+                    type="button"
+                    className="conversation-team-pill"
+                    aria-pressed={picked}
+                    disabled={maxed || isSubmitting}
+                    onClick={() => toggleTeamRole(item.skill)}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="conversation-team-hint">
+              {teamRoles.length < 2
+                ? "Select at least 2 partners to run in parallel child branches."
+                : activeRunCount + teamRoles.length > 4
+                  ? `Only ${Math.max(0, 4 - activeRunCount)} of 4 parallel run slots are free right now.`
+                  : `${teamRoles.length} parallel child branches will branch from this thread.`}
+            </span>
+          </fieldset>
+        )}
+        {thread && notes.failed === thread.id && (
+          <div className="note-status">
+            Your draft is still here.
+            <button
+              type="button"
+              className="conversation-link"
+              onClick={() =>
+                runBusy("recover", async () => {
+                  const id = await notes.recover(thread);
+                  if (id) onSelect(id);
+                })
+              }
+            >
+              Save in a new thread
+            </button>
+          </div>
+        )}
+        <textarea
+          ref={textareaRef}
+          id={ideaInputId}
+          className="conversation-textarea"
+          rows={3}
+          maxLength={32000}
+          placeholder={
+            thread
+              ? "Write an idea, character note, or scene fragment…"
+              : "Create or select a thread to write…"
+          }
+          value={draft}
+          disabled={!thread || isSubmitting}
+          onChange={(e) => thread && notes.edit(thread, e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              e.preventDefault();
+              if (teamOpen ? canDelegate : canSend) submitIdea();
+            }
+          }}
+        />
+        <div className="conversation-controls">
+          <label className="conversation-sr-only" htmlFor={modelSelectId}>
+            Model
+          </label>
+          <div className="conversation-select-box conversation-model-box">
+            <select
+              id={modelSelectId}
+              className="conversation-select conversation-model-select"
+              value={activeModelId}
+              disabled={!thread || isSubmitting}
+              onChange={(e) => onModelChange(e.target.value)}
+            >
+              <option value="" disabled>
+                {catalogStatus === "loading"
+                  ? "Checking models…"
+                  : catalog.models.length === 0
+                    ? "No models available"
+                    : "Select a model…"}
+              </option>
+              {isUnavailable && activeModelId && (
+                <option value={activeModelId} disabled>
+                  {catalogStatus === "loading"
+                    ? "Checking models…"
+                    : `${m.formatModelBadge(activeModelId, catalog, remote)} (Unavailable)`}
+                </option>
+              )}
+              {catalog.models.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {m.formatModelOptionLabel(item, remote)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} className="conversation-chevron" aria-hidden="true" />
+          </div>
+          <button
+            type="button"
+            className="conversation-icon-btn"
+            aria-label="Provider settings"
+            title="Provider settings"
+            onClick={onSettings}
+          >
+            <SlidersHorizontal size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="submit"
+            className="conversation-btn conversation-send"
+            data-variant="primary"
+            disabled={teamOpen ? !canDelegate : !canSend}
+          >
+            {teamOpen ? `Delegate (${teamRoles.length})` : "Send idea"}
+          </button>
+        </div>
+        <div className="conversation-disclosure">
+          {notice.tone === "external" && (
+            <Globe size={13} className="conversation-disclosure-icon" aria-hidden="true" />
+          )}
+          {notice.tone === "local" && (
+            <Laptop size={13} className="conversation-disclosure-icon" aria-hidden="true" />
+          )}
+          <span>
+            {notice.text}
+            {notice.showSettings && (
+              <button type="button" className="conversation-link" onClick={onSettings}>
+                Open settings
+              </button>
+            )}
+          </span>
+        </div>
+      </form>
+    </aside>
+  );
+}
