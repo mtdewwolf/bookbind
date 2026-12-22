@@ -3,7 +3,7 @@ import { addAbortListener } from "node:events";
 import { currentCanon, established } from "@bookbind/core";
 import { decodeBase64Bytes, inspectRaster, MAX_ARTWORK_BYTES } from "@bookbind/core/artwork";
 import { type Spread, spreadSchemaVersion } from "@bookbind/core/layout";
-import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
+import type { Book, Command, CreativeSkill, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
 import { analyzeSeries, type SeriesReport } from "@bookbind/core/series";
 import { Providers } from "./agents/providers";
 import { formatEditorialReview, instructions, skills } from "./agents/skills";
@@ -139,6 +139,25 @@ function buildStarterSpread(
     characterStates: [],
     readingOrder: panels.map((panel) => ({ targetType: "panel", targetId: panel.id })),
   };
+}
+
+const DELEGATION_ROLE_LABELS: Record<CreativeSkill, string> = {
+  discover: "Story partner",
+  "story-architect": "Story architect",
+  worldbuild: "Worldbuilder",
+  "character-forge": "Character dev",
+  "reader-simulation": "Beta reader",
+};
+
+function delegatedThreadTitle(role: CreativeSkill, prompt: string): string {
+  const prefix = `${DELEGATION_ROLE_LABELS[role]} · `;
+  const collapsed = prompt.replace(/\s+/g, " ").trim();
+  const budget = Math.min(64, 140 - prefix.length);
+  if (collapsed.length <= budget) return `${prefix}${collapsed}`;
+  let end = budget - 1;
+  const code = collapsed.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end--;
+  return `${prefix}${collapsed.slice(0, end).trimEnd()}…`;
 }
 
 function threadOf(book: Book, id: string) {
@@ -480,6 +499,67 @@ export class Studio {
           const job = begin(db, book, cmd);
           id = job.run.id;
           after = () => this.start(job);
+          break;
+        }
+        case "thread.delegate": {
+          const available = 4 - this.active.size;
+          if (cmd.roles.length > available)
+            throw new Rejected(
+              `Not enough run slots for ${cmd.roles.length} parallel partners (${Math.max(0, available)} of 4 available across open books). Wait for active runs to finish or select fewer partners.`,
+            );
+          const parent = threadOf(book, cmd.parentThreadId);
+          if (parent.modelId !== cmd.modelId)
+            throw new Rejected("Confirm your selected model before sending.");
+          if (book.threads.length + cmd.roles.length > 200)
+            throw new Rejected("This book has reached the 200-thread limit.");
+          const batchId = uuid();
+          const forkAt = book.messages.length;
+          if (parent.note?.text === cmd.text) delete parent.note;
+          const pending: Array<{ run: Run; skill: CreativeSkill }> = [];
+          for (const role of cmd.roles) {
+            const childId = uuid();
+            const runId = uuid();
+            const inputId = uuid();
+            book.threads.push({
+              id: childId,
+              title: delegatedThreadTitle(role, cmd.text),
+              createdAt: now,
+              modelId: cmd.modelId,
+              parentId: parent.id,
+              forkAt,
+              delegated: { batchId, role },
+            });
+            const run: Run = {
+              id: runId,
+              threadId: childId,
+              modelId: cmd.modelId,
+              skill: role,
+              inputId,
+              status: "running",
+              createdAt: now,
+              error: null,
+              finishedAt: null,
+            };
+            book.messages.push({
+              id: inputId,
+              threadId: childId,
+              text: cmd.text,
+              createdAt: now,
+              role: "author",
+              runId,
+            });
+            book.runs.push(run);
+            pending.push({ run, skill: role });
+          }
+          const jobs: Job[] = pending.map(({ run, skill }) => ({
+            book: structuredClone(book),
+            run: structuredClone(run),
+            task: { skill, text: cmd.text },
+          }));
+          id = batchId;
+          after = () => {
+            for (const job of jobs) this.start(job);
+          };
           break;
         }
         case "run.cancel": {

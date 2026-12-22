@@ -6,10 +6,10 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
 
 - **Project (`project`):** Immutable UUID, working title (1–140 chars), book `format` (15 supported formats), `createdAt`, `updatedAt`, plus `voice` (`preferences`, `sample`).
 - **Thread (`thread`), Message (`message`), Run (`run`):**
-  - Persistent creative conversation threads supporting parent/child branching (`parentId`, `forkAt` message index) and crash-recoverable unsent drafts (`note: { id, text }`).
+  - Persistent creative conversation threads supporting parent/child branching (`parentId`, `forkAt` message index), parallel multi-agent delegation batches (`delegated: { batchId, role }` via `thread.delegate`), and crash-recoverable unsent drafts (`note: { id, text }`).
   - Explicit `modelId` (`null` until chosen by the author).
   - Runs track `skill` (`discover` | `continuity-check` | `prose-refine` | `dialogue-review` | `story-architect` | `worldbuild` | `character-forge` | `reader-simulation`), `modelId`, `status` (`running` | `cancelled` | `failed` | `interrupted` | `completed`), `inputId`, timestamps, and sanitized error messages.
-  - `packages/core/src/lineage.ts` builds deterministic cycle-safe branch trees (`buildThreadLineage`) and portable context compaction briefs (`summarizeThreadContext`) capturing ancestor titles, established canon, open questions, recent author decisions, and cross-scene continuity issue counts.
+  - `packages/core/src/lineage.ts` builds deterministic cycle-safe branch trees (`buildThreadLineage`), parallel delegation batch summaries (`buildDelegationBatches`), and portable context compaction briefs (`summarizeThreadContext`) capturing ancestor titles, established canon, open questions, recent author decisions, and cross-scene continuity issue counts.
 - **Canon (`canon`):**
   - 17 entity kinds (`character`, `location`, `relationship`, `organization`, `object`, `species`, `technology`, `magic`, `language`, `event`, `knowledge`, `state`, `plot`, `rule`, `theme`, `decision`, `conflict`).
   - Versioned append-only records (`id`, contiguous `version >= 1`, `origin: "author" | "agent"`, `sourceId` provenance, `quote`, structured `facts`).

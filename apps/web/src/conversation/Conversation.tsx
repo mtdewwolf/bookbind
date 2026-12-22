@@ -1,4 +1,5 @@
 import type { Canon } from "@bookbind/core";
+import { buildDelegationBatches, type DelegationBatch } from "@bookbind/core/lineage";
 import type {
   Catalog,
   Change,
@@ -9,6 +10,7 @@ import type {
   Thread,
 } from "@bookbind/core/protocol";
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   ChevronDown,
@@ -16,6 +18,7 @@ import {
   CircleSlash,
   Feather,
   FileDiff,
+  GitBranch,
   Globe,
   Laptop,
   Loader2,
@@ -25,6 +28,7 @@ import {
   RotateCcw,
   Scale,
   SlidersHorizontal,
+  Users,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Notes } from "../notes";
@@ -72,6 +76,12 @@ export function Conversation({
   useSyncExternalStore(notes.subscribe, notes.snapshot, notes.snapshot);
   const [pendingModels, setPendingModels] = useState<Record<string, string>>({});
   const [role, setRole] = useState<CreativeSkill>("discover");
+  const [teamOpen, setTeamOpen] = useState(false);
+  const [teamRoles, setTeamRoles] = useState<CreativeSkill[]>([
+    "story-architect",
+    "worldbuild",
+    "character-forge",
+  ]);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
 
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -99,7 +109,53 @@ export function Conversation({
     [thread, activeModelId, selectedModel, catalog, remote, catalogStatus],
   );
   const timeline = useMemo(() => m.buildThreadTimeline(book, threadId), [book, threadId]);
-  const timelineCount = timeline.length;
+  const delegations = useMemo(
+    () => (threadId ? buildDelegationBatches(book, threadId) : []),
+    [book, threadId],
+  );
+  const parentThread = useMemo(
+    () => (thread?.parentId ? book.threads.find((t) => t.id === thread.parentId) : undefined),
+    [book.threads, thread?.parentId],
+  );
+  useEffect(() => {
+    void projectId;
+    void threadId;
+    setTeamOpen(false);
+  }, [projectId, threadId]);
+
+  const feed = useMemo(() => {
+    const msgIndex = new Map<string, number>();
+    book.messages.forEach((msg, index) => {
+      msgIndex.set(msg.id, index);
+    });
+    const items: Array<
+      | { kind: "entry"; createdAt: number; seq: number; entry: m.TimelineItem }
+      | { kind: "batch"; createdAt: number; seq: number; batch: DelegationBatch }
+    > = [];
+    timeline.forEach((entry, index) => {
+      const idForSeq =
+        entry.kind === "run-state" ? (entry.sourceMessage?.id ?? entry.run.inputId) : entry.message.id;
+      items.push({
+        kind: "entry",
+        createdAt: entry.createdAt,
+        seq: msgIndex.get(idForSeq) ?? index,
+        entry,
+      });
+    });
+    delegations.forEach((batch, index) => {
+      // A batch's forkAt is book.messages.length right before the batch was created,
+      // so subtracting 0.5 places it strictly after messages < forkAt and before >= forkAt.
+      items.push({
+        kind: "batch",
+        createdAt: batch.createdAt,
+        seq: batch.forkAt !== null ? batch.forkAt - 0.5 : book.messages.length + index,
+        batch,
+      });
+    });
+    items.sort((a, b) => a.createdAt - b.createdAt || a.seq - b.seq);
+    return items;
+  }, [book.messages, timeline, delegations]);
+  const timelineCount = feed.length;
 
   useEffect(() => {
     const el = transcriptRef.current;
@@ -129,6 +185,7 @@ export function Conversation({
   };
 
   const running = book.runs.some((run) => run.threadId === threadId && run.status === "running");
+  const activeRunCount = book.runs.filter((run) => run.status === "running").length;
   const canSend = Boolean(
     thread &&
       selectedModel &&
@@ -138,8 +195,47 @@ export function Conversation({
       thread.modelId === activeModelId &&
       catalogStatus === "ready",
   );
+  const canDelegate = Boolean(
+    thread &&
+      selectedModel &&
+      draft.trim() &&
+      !isSubmitting &&
+      teamRoles.length >= 2 &&
+      teamRoles.length <= 4 &&
+      activeRunCount + teamRoles.length <= 4 &&
+      thread.modelId === activeModelId &&
+      catalogStatus === "ready",
+  );
+
+  const toggleTeamRole = (skill: CreativeSkill) => {
+    setTeamRoles((prev) => {
+      if (prev.includes(skill)) return prev.filter((item) => item !== skill);
+      if (prev.length >= 4) return prev;
+      return [...prev, skill];
+    });
+  };
 
   const submitIdea = () => {
+    if (teamOpen) {
+      if (!canDelegate || !thread || !selectedModel || !draft.trim()) return;
+      const { id } = thread;
+      const text = draft;
+      const roles = [...teamRoles];
+      nearBottomRef.current = true;
+      runBusy(`submit:${id}`, async () => {
+        if (!(await notes.flush())) return;
+        await dispatch({
+          type: "thread.delegate",
+          projectId,
+          parentThreadId: id,
+          modelId: selectedModel.id,
+          roles,
+          text,
+        });
+        setTeamOpen(false);
+      });
+      return;
+    }
     if (!canSend || !thread || !selectedModel || !draft.trim()) return;
     const { id } = thread;
     const text = draft;
@@ -441,6 +537,138 @@ export function Conversation({
     );
   };
 
+  const renderDelegationBatch = (batch: DelegationBatch) => {
+    const cancellingBatch = busyKeys.has(`cancel-batch:${batch.batchId}`);
+    return (
+      <section
+        key={`batch:${batch.batchId}`}
+        className="conversation-entry conversation-delegation"
+        aria-label={`Delegated team batch (${batch.branches.length} partners)`}
+        aria-live={batch.status === "running" ? "polite" : undefined}
+      >
+        <div className="conversation-meta">
+          <span className="conversation-role">
+            <GitBranch size={13} className="conversation-role-icon" aria-hidden="true" />
+            Delegated team · {batch.branches.length} partners
+          </span>
+          <span className="conversation-status" data-tone={batch.status}>
+            {batch.status === "running"
+              ? "Running"
+              : batch.status === "completed"
+                ? "Completed"
+                : batch.status === "partial"
+                  ? "Partial"
+                  : batch.status === "failed"
+                    ? "Failed"
+                    : batch.status === "interrupted"
+                      ? "Interrupted"
+                      : "Canceled"}
+          </span>
+          <span className="conversation-time">{m.formatTime(batch.createdAt)}</span>
+        </div>
+        {batch.prompt && <blockquote className="conversation-quote">“{batch.prompt}”</blockquote>}
+        <ul className="conversation-delegation-list">
+          {batch.branches.map((branch) => {
+            const isRunning = branch.runStatus === "running";
+            const cancelling = branch.runId ? busyKeys.has(`cancel:${branch.runId}`) : false;
+            const stage =
+              isRunning && branch.runId
+                ? (progress[branch.runId] ??
+                  m.resolveActivityStage(
+                    {
+                      id: branch.runId,
+                      threadId: branch.threadId,
+                      modelId: branch.modelId ?? "",
+                      skill: branch.role,
+                      createdAt: branch.createdAt,
+                      status: "running",
+                      error: null,
+                      finishedAt: null,
+                      inputId: branch.runId,
+                    },
+                    progress,
+                  ))
+                : null;
+            return (
+              <li key={branch.threadId} className="conversation-card">
+                <div className="conversation-card-head">
+                  <span className="conversation-card-title">{m.formatSkillRole(branch.role)}</span>
+                  {branch.proposalCount > 0 && (
+                    <span className="conversation-card-kind">
+                      {branch.proposalCount} {branch.proposalCount === 1 ? "proposal" : "proposals"}
+                    </span>
+                  )}
+                  <span className="conversation-status" data-tone={branch.runStatus ?? "completed"}>
+                    {isRunning && <Loader2 size={10} className="conversation-spin" aria-hidden="true" />}
+                    {branch.runStatus ? m.formatRunStatus(branch.runStatus) : "Ready"}
+                  </span>
+                </div>
+                {stage && <p className="conversation-desc">{stage}</p>}
+                {!stage && branch.runStatus === "failed" && branch.error && (
+                  <p className="conversation-desc">{branch.error}</p>
+                )}
+                {!stage && !(branch.runStatus === "failed" && branch.error) && branch.replyExcerpt && (
+                  <p className="conversation-desc">{branch.replyExcerpt}</p>
+                )}
+                {!stage && !branch.replyExcerpt && branch.runStatus !== "failed" && branch.error && (
+                  <p className="conversation-desc">{branch.error}</p>
+                )}
+                <div className="conversation-actions">
+                  <button
+                    type="button"
+                    className="conversation-btn"
+                    aria-label={`Open ${m.formatSkillRole(branch.role)} branch`}
+                    onClick={() => onSelect(branch.threadId)}
+                  >
+                    Open branch
+                    <ArrowRight size={12} aria-hidden="true" />
+                  </button>
+                  {isRunning && branch.runId && (
+                    <button
+                      type="button"
+                      className="conversation-btn"
+                      data-variant="ghost"
+                      disabled={cancelling}
+                      onClick={() => {
+                        const runId = branch.runId;
+                        if (!runId) return;
+                        runBusy(`cancel:${runId}`, () =>
+                          dispatch({ type: "run.cancel", projectId, runId }),
+                        );
+                      }}
+                    >
+                      {cancelling ? "Canceling…" : "Cancel"}
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {batch.activeRunIds.length > 0 && (
+          <div className="conversation-actions">
+            <button
+              type="button"
+              className="conversation-btn"
+              disabled={cancellingBatch}
+              onClick={() =>
+                runBusy(`cancel-batch:${batch.batchId}`, () =>
+                  Promise.all(
+                    batch.activeRunIds.map((runId) =>
+                      dispatch({ type: "run.cancel", projectId, runId }),
+                    ),
+                  ),
+                )
+              }
+            >
+              {cancellingBatch ? "Canceling…" : "Cancel active branches"}
+            </button>
+          </div>
+        )}
+      </section>
+    );
+  };
+
   return (
     <aside className="conversation-pane" aria-label="Creative thread">
       <header className="conversation-header">
@@ -485,6 +713,24 @@ export function Conversation({
         </button>
       </header>
 
+      {parentThread && (
+        <div className="conversation-lineage-bar">
+          <button
+            type="button"
+            className="conversation-lineage-back"
+            onClick={() => onSelect(parentThread.id)}
+          >
+            <ArrowLeft size={13} aria-hidden="true" />
+            <span>Back to {parentThread.title}</span>
+          </button>
+          {thread?.delegated && (
+            <span className="conversation-card-kind">
+              {m.formatSkillRole(thread.delegated.role)} branch
+            </span>
+          )}
+        </div>
+      )}
+
       <div
         ref={transcriptRef}
         className="conversation-transcript"
@@ -514,7 +760,9 @@ export function Conversation({
             )}
           </div>
         ) : (
-          timeline.map(renderEntry)
+          feed.map((item) =>
+            item.kind === "entry" ? renderEntry(item.entry) : renderDelegationBatch(item.batch),
+          )
         )}
       </div>
 
@@ -538,7 +786,7 @@ export function Conversation({
               aria-label="Creative partner"
               className="conversation-select conversation-role-select"
               value={role}
-              disabled={!thread || isSubmitting}
+              disabled={!thread || isSubmitting || teamOpen}
               onChange={(e) => setRole(e.target.value as CreativeSkill)}
             >
               {m.CREATIVE_ROLES.map((item) => (
@@ -549,12 +797,54 @@ export function Conversation({
             </select>
             <ChevronDown size={13} className="conversation-chevron" aria-hidden="true" />
           </div>
+          <button
+            type="button"
+            className="conversation-btn conversation-team-toggle"
+            data-active={teamOpen}
+            aria-pressed={teamOpen}
+            disabled={!thread || isSubmitting}
+            title="Delegate this prompt to multiple partners in parallel branches"
+            onClick={() => setTeamOpen((open) => !open)}
+          >
+            <Users size={13} aria-hidden="true" />
+            Team
+          </button>
           {thread && draft && notes.failed !== thread.id && (
             <span className="note-status">
               {notes.pending(thread.id) ? "Saving draft…" : "Draft saved · unsent"}
             </span>
           )}
         </div>
+        {teamOpen && (
+          <fieldset className="conversation-team-panel">
+            <legend className="conversation-sr-only">Parallel creative partners</legend>
+            <div className="conversation-team-pills">
+              {m.CREATIVE_ROLES.map((item) => {
+                const picked = teamRoles.includes(item.skill);
+                const maxed = !picked && teamRoles.length >= 4;
+                return (
+                  <button
+                    key={item.skill}
+                    type="button"
+                    className="conversation-team-pill"
+                    aria-pressed={picked}
+                    disabled={maxed || isSubmitting}
+                    onClick={() => toggleTeamRole(item.skill)}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="conversation-team-hint">
+              {teamRoles.length < 2
+                ? "Select at least 2 partners to run in parallel child branches."
+                : activeRunCount + teamRoles.length > 4
+                  ? `Only ${Math.max(0, 4 - activeRunCount)} of 4 parallel run slots are free right now.`
+                  : `${teamRoles.length} parallel child branches will branch from this thread.`}
+            </span>
+          </fieldset>
+        )}
         {thread && notes.failed === thread.id && (
           <div className="note-status">
             Your draft is still here.
@@ -589,7 +879,7 @@ export function Conversation({
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();
-              if (canSend) submitIdea();
+              if (teamOpen ? canDelegate : canSend) submitIdea();
             }
           }}
         />
@@ -640,9 +930,9 @@ export function Conversation({
             type="submit"
             className="conversation-btn conversation-send"
             data-variant="primary"
-            disabled={!canSend}
+            disabled={teamOpen ? !canDelegate : !canSend}
           >
-            Send idea
+            {teamOpen ? `Delegate (${teamRoles.length})` : "Send idea"}
           </button>
         </div>
         <div className="conversation-disclosure">

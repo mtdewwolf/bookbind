@@ -42,6 +42,18 @@ export const project = z.strictObject({
   createdAt: timestamp,
   updatedAt: timestamp,
 });
+export const creativeSkills = [
+  "discover",
+  "story-architect",
+  "worldbuild",
+  "character-forge",
+  "reader-simulation",
+] as const;
+export type CreativeSkill = (typeof creativeSkills)[number];
+export const threadDelegation = z.strictObject({
+  batchId: id,
+  role: z.enum(creativeSkills),
+});
 export const thread = z.strictObject({
   id,
   title,
@@ -50,6 +62,7 @@ export const thread = z.strictObject({
   forkAt: z.int().nonnegative().optional(),
   note: z.strictObject({ id, text: z.string().max(32000) }).optional(),
   parentId: id.nullable(),
+  delegated: threadDelegation.optional(),
 });
 export const message = z.strictObject({
   id,
@@ -59,14 +72,6 @@ export const message = z.strictObject({
   createdAt: timestamp,
   runId: id,
 });
-export const creativeSkills = [
-  "discover",
-  "story-architect",
-  "worldbuild",
-  "character-forge",
-  "reader-simulation",
-] as const;
-export type CreativeSkill = (typeof creativeSkills)[number];
 export const run = z.strictObject({
   id,
   threadId: id,
@@ -203,6 +208,24 @@ export const command = z.discriminatedUnion("type", [
     threadId: id,
     modelId,
     skill: z.enum(creativeSkills).optional(),
+    text: z
+      .string()
+      .min(1)
+      .max(32000)
+      .refine((text) => text.trim().length > 0),
+  }),
+  z.strictObject({
+    type: z.literal("thread.delegate"),
+    ...scope,
+    parentThreadId: id,
+    modelId,
+    roles: z
+      .array(z.enum(creativeSkills))
+      .min(2)
+      .max(4)
+      .refine((items) => new Set(items).size === items.length, {
+        message: "Choose distinct creative partners for parallel delegation.",
+      }),
     text: z
       .string()
       .min(1)

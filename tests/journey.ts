@@ -174,12 +174,24 @@ export async function review(page: Page, name: string, reject: boolean) {
       .locator(".conversation-agent")
       .getByText(/Offline prose scan/i)
       .waitFor();
+    await button(page, "Team").click();
+    await label(page, "Story idea").fill("How do the disappearing streets affect the harbor clocks?");
+    await button(page, "Delegate (3)").click();
+    const batch = page.locator(".conversation-delegation").first();
+    await batch.getByText("Delegated team · 3 partners").waitFor();
+    await batch.getByText("Completed", { exact: true }).first().waitFor();
+    await batch.getByRole("button", { name: /Open Story architect branch/ }).click();
+    await page.getByRole("button", { name: /Back to The disappearing streets/ }).click();
+    await batch.getByText("Delegated team · 3 partners").waitFor();
   }
   await button(page, "Prose craft").click();
   await button(page, "Story map").click();
   const storyMap = page.getByRole("region", { name: "Story map" });
   await storyMap.getByText("Scene timeline").waitFor();
   await storyMap.getByText(sceneName).waitFor();
+  if (reject) {
+    await storyMap.getByText("delegated · Story architect").waitFor();
+  }
   await storyMap.getByRole("button", { name: "Context brief", exact: true }).first().click();
   await storyMap
     .locator(".story-map-brief")

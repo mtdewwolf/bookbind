@@ -6,6 +6,7 @@ import { analyzeTimelineContinuity } from "@bookbind/core/timeline";
 import { ArrowRight, BookCheck, CircleAlert, GitBranch, Layers, Network, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useAction } from "../common";
+import { formatSkillRole } from "../conversation/model";
 import { read, session } from "../session";
 import { Button } from "../ui/button";
 import "./StoryMap.css";
@@ -659,8 +660,13 @@ export function StoryMap({
                       )}
                     </div>
                   </div>
-                  {(node.skillsUsed.length > 0 || node.hasUnsentDraft) && (
+                  {(node.delegated || node.skillsUsed.length > 0 || node.hasUnsentDraft) && (
                     <div className="story-map-facts">
+                      {node.delegated && (
+                        <span className="story-map-chip">
+                          delegated · {formatSkillRole(node.delegated.role)}
+                        </span>
+                      )}
                       {node.skillsUsed.map((skill) => (
                         <span className="story-map-chip" key={skill}>
                           {skill}

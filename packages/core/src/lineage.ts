@@ -2,7 +2,14 @@ import { z } from "zod";
 import { diagnose, matchExceptions } from "./compiler";
 import type { Canon } from "./index";
 import { currentCanon, entityKinds, established, id, title } from "./index";
-import type { Message, Run, Snapshot, Thread } from "./protocol";
+import {
+  creativeSkills,
+  type Message,
+  type Run,
+  type Snapshot,
+  type Thread,
+  threadDelegation,
+} from "./protocol";
 
 // ---------------------------------------------------------------------------
 // Thread Lineage Tree & Context Compaction Summary engine.
@@ -18,6 +25,7 @@ export const threadBranchNode = z.strictObject({
   title,
   depth: z.int().nonnegative(),
   modelId: z.string().nullable(),
+  delegated: threadDelegation.optional(),
   messageCount: z.int().nonnegative(),
   runCount: z.int().nonnegative(),
   skillsUsed: z.array(z.string().max(40)).max(12),
@@ -26,6 +34,34 @@ export const threadBranchNode = z.strictObject({
   lastActivityAt: z.int().nonnegative(),
 });
 export type ThreadBranchNode = z.infer<typeof threadBranchNode>;
+
+export const delegationBranch = z.strictObject({
+  threadId: id,
+  title,
+  role: z.enum(creativeSkills),
+  modelId: z.string().nullable(),
+  runId: id.nullable(),
+  runStatus: z.enum(["running", "cancelled", "failed", "interrupted", "completed"]).nullable(),
+  replyExcerpt: z.string().max(280).nullable(),
+  error: z.string().max(500).nullable(),
+  proposalCount: z.int().nonnegative(),
+  createdAt: z.int().nonnegative(),
+  finishedAt: z.int().nonnegative().nullable(),
+});
+export type DelegationBranch = z.infer<typeof delegationBranch>;
+
+export const delegationBatch = z.strictObject({
+  batchId: id,
+  parentThreadId: id,
+  forkAt: z.int().nonnegative().nullable(),
+  createdAt: z.int().nonnegative(),
+  prompt: z.string().max(280),
+  status: z.enum(["running", "completed", "partial", "cancelled", "failed", "interrupted"]),
+  branches: z.array(delegationBranch).min(1).max(16),
+  totalProposals: z.int().nonnegative(),
+  activeRunIds: z.array(id).max(16),
+});
+export type DelegationBatch = z.infer<typeof delegationBatch>;
 
 export const threadLineage = z.strictObject({
   nodes: z.array(threadBranchNode),
@@ -157,6 +193,7 @@ export function buildThreadLineage(book: Snapshot): ThreadLineage {
       title: thread.title,
       depth,
       modelId: thread.modelId,
+      ...(thread.delegated ? { delegated: thread.delegated } : {}),
       messageCount: messages.length,
       runCount: runs.length,
       skillsUsed,
@@ -206,6 +243,134 @@ export function buildThreadLineage(book: Snapshot): ThreadLineage {
     roots: rootIds,
     totalBranches: nodes.length,
   });
+}
+
+// ---------------------------------------------------------------------------
+// buildDelegationBatches
+// ---------------------------------------------------------------------------
+
+function aggregateBatchStatus(
+  statuses: readonly DelegationBranch["runStatus"][],
+): DelegationBatch["status"] {
+  if (statuses.some((status) => status === "running")) return "running";
+  if (statuses.length > 0 && statuses.every((status) => status === "completed")) return "completed";
+  if (statuses.some((status) => status === "completed")) return "partial";
+  if (statuses.some((status) => status === "failed")) return "failed";
+  if (statuses.some((status) => status === "interrupted")) return "interrupted";
+  if (statuses.some((status) => status === "cancelled")) return "cancelled";
+  return "completed";
+}
+
+/**
+ * Groups delegated child threads into deterministic parallel delegation
+ * batches, optionally scoped to a single parent thread.
+ */
+export function buildDelegationBatches(book: Snapshot, parentThreadId?: string): DelegationBatch[] {
+  const messagesByThread = new Map<string, Message[]>();
+  const messageThreadById = new Map<string, string>();
+  for (const message of book.messages) {
+    messageThreadById.set(message.id, message.threadId);
+    const list = messagesByThread.get(message.threadId);
+    if (list) list.push(message);
+    else messagesByThread.set(message.threadId, [message]);
+  }
+
+  const runsByThread = new Map<string, Run[]>();
+  for (const run of book.runs) {
+    const list = runsByThread.get(run.threadId);
+    if (list) list.push(run);
+    else runsByThread.set(run.threadId, [run]);
+  }
+
+  const proposalCounts = new Map<string, number>();
+  for (const entry of book.canon) {
+    if (entry.version !== 1 || entry.sourceId === null) continue;
+    const threadId = messageThreadById.get(entry.sourceId);
+    if (threadId === undefined) continue;
+    proposalCounts.set(threadId, (proposalCounts.get(threadId) ?? 0) + 1);
+  }
+
+  const threadsById = new Map(book.threads.map((item) => [item.id, item]));
+  const grouped = new Map<string, { parentThreadId: string; children: Thread[] }>();
+
+  for (const thread of book.threads) {
+    if (!thread.delegated || !thread.parentId) continue;
+    if (thread.parentId === thread.id || !threadsById.has(thread.parentId)) continue;
+    if (parentThreadId !== undefined && thread.parentId !== parentThreadId) continue;
+    const key = `${thread.parentId}:${thread.delegated.batchId}`;
+    const existing = grouped.get(key);
+    if (existing) existing.children.push(thread);
+    else grouped.set(key, { parentThreadId: thread.parentId, children: [thread] });
+  }
+
+  const batches: DelegationBatch[] = [];
+  for (const { parentThreadId: ownerId, children } of grouped.values()) {
+    const first = children[0];
+    if (!first?.delegated) continue;
+    const branches: DelegationBranch[] = [];
+    const activeRunIds: string[] = [];
+    let prompt = "";
+    let createdAt = first.createdAt;
+    let totalProposals = 0;
+
+    for (const child of children.slice(0, 16)) {
+      if (!child.delegated) continue;
+      if (child.createdAt < createdAt) createdAt = child.createdAt;
+      const messages = messagesByThread.get(child.id) ?? [];
+      const runs = [...(runsByThread.get(child.id) ?? [])].sort((a, b) => a.createdAt - b.createdAt);
+      // Track the latest run so retries and follow-up turns update live status,
+      // error, active cancellation, and reply excerpt on the parent batch card.
+      const latestRun = runs[runs.length - 1] ?? null;
+      const authorMsg = messages.find((msg) => msg.role === "author");
+      if (!prompt && authorMsg) prompt = clampText(authorMsg.text, 280);
+      const latestReplyForRun = latestRun
+        ? messages.find((msg) => msg.role === "agent" && msg.runId === latestRun.id)
+        : undefined;
+      let latestAgentMsg: Message | undefined;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.role === "agent") {
+          latestAgentMsg = messages[i];
+          break;
+        }
+      }
+      const replyMsg = latestReplyForRun ?? latestAgentMsg;
+      const proposals = proposalCounts.get(child.id) ?? 0;
+      totalProposals += proposals;
+      for (const run of runs) {
+        if (run.status === "running" && activeRunIds.length < 16) activeRunIds.push(run.id);
+      }
+      branches.push({
+        threadId: child.id,
+        title: child.title,
+        role: child.delegated.role,
+        modelId: latestRun?.modelId ?? child.modelId,
+        runId: latestRun?.id ?? null,
+        runStatus: latestRun?.status ?? null,
+        replyExcerpt: replyMsg ? clampText(replyMsg.text, 280) : null,
+        error: latestRun?.error ?? null,
+        proposalCount: proposals,
+        createdAt: child.createdAt,
+        finishedAt: latestRun?.finishedAt ?? null,
+      });
+    }
+
+    if (branches.length === 0) continue;
+    batches.push(
+      delegationBatch.parse({
+        batchId: first.delegated.batchId,
+        parentThreadId: ownerId,
+        forkAt: first.forkAt ?? null,
+        createdAt,
+        prompt,
+        status: aggregateBatchStatus(branches.map((branch) => branch.runStatus)),
+        branches,
+        totalProposals,
+        activeRunIds,
+      }),
+    );
+  }
+
+  return batches;
 }
 
 // ---------------------------------------------------------------------------

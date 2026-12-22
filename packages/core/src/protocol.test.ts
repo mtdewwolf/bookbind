@@ -57,3 +57,35 @@ test("archive exports fit the entire import request, including its framing", asy
   expect(() => portableJSON(value, compact.length + 2)).toThrow(/backup/i);
   expect(compact.length).toBeLessThan(MAX_FRAME);
 });
+
+test("thread.delegate requires 2 to 4 distinct specialist roles and non-blank text", () => {
+  const base = {
+    type: "thread.delegate" as const,
+    projectId: crypto.randomUUID(),
+    parentThreadId: crypto.randomUUID(),
+    modelId: "local:rules",
+    roles: ["story-architect", "worldbuild"] as const,
+    text: "Mira hears the harbor bell stop at dusk.",
+  };
+  expect(command.safeParse(base).success).toBe(true);
+  expect(
+    command.safeParse({
+      ...base,
+      roles: ["story-architect", "worldbuild", "character-forge", "reader-simulation"],
+    }).success,
+  ).toBe(true);
+
+  for (const bad of [
+    { ...base, roles: ["story-architect"] },
+    {
+      ...base,
+      roles: ["discover", "story-architect", "worldbuild", "character-forge", "reader-simulation"],
+    },
+    { ...base, roles: ["worldbuild", "worldbuild"] },
+    { ...base, roles: ["worldbuild", "unknown-skill"] },
+    { ...base, text: "   \n\t  " },
+    { ...base, extra: true },
+  ]) {
+    expect(command.safeParse(bad).success).toBe(false);
+  }
+});

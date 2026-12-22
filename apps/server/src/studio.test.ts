@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { currentCanon } from "@bookbind/core";
 import { encodeBase64Bytes } from "@bookbind/core/artwork";
 import { bookCbz } from "@bookbind/core/cbz";
@@ -926,4 +929,286 @@ test("binary raster artwork attaches atomically, round-trips through archives, a
       },
     }),
   ).rejects.toThrow(/not stored/i);
+});
+
+test("thread.delegate launches parallel specialist child branches, enforces run caps, and round-trips archives", async () => {
+  const { studio, send } = await setup();
+  const projectId = (await send({ type: "project.create", title: "Delegated", format: "Novel" })).id;
+  const parentId = (await send({ type: "thread.create", projectId, title: "Main brain dump" })).id;
+  await send({ type: "thread.model", projectId, threadId: parentId, modelId: "local:rules" });
+
+  // Confirm model mismatch is rejected before creating any child threads.
+  await expect(
+    send({
+      type: "thread.delegate",
+      projectId,
+      parentThreadId: parentId,
+      modelId: "codex:gpt-6.3-astra",
+      roles: ["story-architect", "worldbuild"],
+      text: "Mira guards the sunken bell tower.",
+    }),
+  ).rejects.toThrow(/confirm your selected model/i);
+
+  const batchId = (
+    await send({
+      type: "thread.delegate",
+      projectId,
+      parentThreadId: parentId,
+      modelId: "local:rules",
+      roles: ["story-architect", "worldbuild", "reader-simulation"],
+      text: "Mira has amber eyes and guards the sunken bell tower.",
+    })
+  ).id;
+  await studio.idle();
+
+  const snap = studio.library.snapshot(projectId);
+  const children = snap.threads.filter((t) => t.delegated?.batchId === batchId);
+  expect(children).toHaveLength(3);
+  expect(children.map((t) => t.delegated?.role)).toEqual([
+    "story-architect",
+    "worldbuild",
+    "reader-simulation",
+  ]);
+  for (const child of children) {
+    expect(child.parentId).toBe(parentId);
+    expect(child.forkAt).toBe(0);
+    const childRuns = snap.runs.filter((r) => r.threadId === child.id);
+    expect(childRuns).toHaveLength(1);
+    expect(childRuns[0]?.status).toBe("completed");
+    const replies = snap.messages.filter((m) => m.threadId === child.id && m.role === "agent");
+    expect(replies).toHaveLength(1);
+  }
+  // Reader simulation never emits canon proposals; other roles remain proposed (never auto-approved).
+  const readerChild = children.find((c) => c.delegated?.role === "reader-simulation");
+  const readerInput = snap.messages.find((m) => m.threadId === readerChild?.id && m.role === "author");
+  expect(snap.canon.some((c) => c.sourceId === readerInput?.id)).toBe(false);
+  expect(snap.canon.every((c) => c.status === "proposed")).toBe(true);
+
+  // Archive export and restore preserves the delegated tree cleanly.
+  const exported = studio.library.export(projectId);
+  const restoredId = (await send({ type: "project.import", archive: exported })).id;
+  const restored = studio.library.snapshot(restoredId);
+  expect(restored.threads.filter((t) => t.delegated?.batchId === batchId)).toHaveLength(3);
+});
+
+test("thread.delegate enforces remaining active run slots and allows cancelling one sibling independently", async () => {
+  const gates = new Map<string, ReturnType<typeof Promise.withResolvers<unknown>>>();
+  const slowProvider = {
+    async catalog() {
+      return {
+        models: [{ id: "local:rules", provider: "local" as const, name: "Offline rules" }],
+        providers: [{ provider: "local" as const, detail: "ok" }],
+      };
+    },
+    async generate(_model: unknown, job: { run: { id: string } }, _inst: unknown, signal: AbortSignal) {
+      const gate = Promise.withResolvers<unknown>();
+      gates.set(job.run.id, gate);
+      signal.addEventListener("abort", () => gate.reject(new Error("aborted")), { once: true });
+      return gate.promise;
+    },
+  };
+  const { studio, send } = await setup(slowProvider);
+  const projectId = (await send({ type: "project.create", title: "Concurrent", format: "Novel" })).id;
+  const parentId = (await send({ type: "thread.create", projectId, title: "Root" })).id;
+  await send({ type: "thread.model", projectId, threadId: parentId, modelId: "local:rules" });
+
+  // Launch 3 parallel branches (3 of 4 slots taken).
+  const batchId = (
+    await send({
+      type: "thread.delegate",
+      projectId,
+      parentThreadId: parentId,
+      modelId: "local:rules",
+      roles: ["story-architect", "worldbuild", "character-forge"],
+      text: "Explore the drowned clockworks.",
+    })
+  ).id;
+
+  // Trying to launch 2 more branches while 3 are active exceeds the 4-run cap.
+  await expect(
+    send({
+      type: "thread.delegate",
+      projectId,
+      parentThreadId: parentId,
+      modelId: "local:rules",
+      roles: ["discover", "reader-simulation"],
+      text: "Second batch.",
+    }),
+  ).rejects.toThrow(/not enough run slots/i);
+
+  const runningRuns = studio.library.snapshot(projectId).runs.filter((r) => r.status === "running");
+  expect(runningRuns).toHaveLength(3);
+  const [firstRun, secondRun, thirdRun] = runningRuns;
+  if (!firstRun || !secondRun || !thirdRun) throw new Error("missing runs");
+
+  // Cancel only the first sibling; resolve the other two cleanly.
+  await send({ type: "run.cancel", projectId, runId: firstRun.id });
+  for (const run of [secondRun, thirdRun]) {
+    gates.get(run.id)?.resolve({
+      reply: `Finished ${run.skill}`,
+      question: "What next?",
+      proposals: [],
+    });
+  }
+  await studio.idle();
+
+  const finalRuns = studio.library.snapshot(projectId).runs;
+  expect(finalRuns.find((r) => r.id === firstRun.id)?.status).toBe("cancelled");
+  expect(finalRuns.find((r) => r.id === secondRun.id)?.status).toBe("completed");
+  expect(finalRuns.find((r) => r.id === thirdRun.id)?.status).toBe("completed");
+  expect(
+    studio.library.snapshot(projectId).threads.filter((t) => t.delegated?.batchId === batchId),
+  ).toHaveLength(3);
+});
+
+test("thread.delegate isolates sibling context, keeps reader-simulation spoiler-free, enforces 200-thread cap, and recovers after restart", async () => {
+  // 1. Context isolation + spoiler-free reader simulation.
+  const seenPrompts = new Map<string, string>();
+  const spyProvider: Provider = {
+    async catalog() {
+      return { providers: [], models: [{ id: modelId, name: "Rules", provider: "local" }] };
+    },
+    async generate(_model, job, prompt, signal, progress) {
+      seenPrompts.set(job.task.skill, prompt.data);
+      return engine.generate(_model, job, prompt, signal, progress);
+    },
+  };
+  const { studio, send, context } = await setup(spyProvider);
+  const { projectId, threadId: parentId } = context;
+
+  await send({
+    type: "canon.create",
+    projectId,
+    concept: {
+      kind: "character",
+      name: "Secret Warden",
+      description: "Guards the hidden cellar vault.",
+      facts: [{ key: "eyes", value: "violet" }],
+      quote: "Secret Warden",
+    },
+  });
+  const warden = studio.library.snapshot(projectId).canon[0];
+  if (!warden) throw new Error("missing canon");
+  await send({
+    type: "canon.decide",
+    projectId,
+    entityId: warden.id,
+    version: warden.version,
+    status: "approved",
+  });
+  await send({
+    type: "idea.submit",
+    projectId,
+    threadId: parentId,
+    modelId,
+    text: "Parent opening clue before delegation.",
+  });
+  await studio.idle();
+
+  const batchId1 = (
+    await send({
+      type: "thread.delegate",
+      projectId,
+      parentThreadId: parentId,
+      modelId,
+      roles: ["story-architect", "worldbuild", "reader-simulation"],
+      text: "Inspect the frozen dock scene.",
+    })
+  ).id;
+  await studio.idle();
+
+  const architectData = seenPrompts.get("story-architect") ?? "";
+  const readerData = seenPrompts.get("reader-simulation") ?? "";
+  expect(architectData).toContain("Parent opening clue before delegation.");
+  expect(architectData).toContain("Secret Warden");
+  expect(readerData).not.toContain("Secret Warden");
+  expect(readerData).not.toContain("Parent opening clue before delegation.");
+
+  // Follow-up turns on sibling branches remain isolated from each other.
+  const siblings = studio.library
+    .snapshot(projectId)
+    .threads.filter((t) => t.delegated?.batchId === batchId1);
+  const archChild = siblings.find((t) => t.delegated?.role === "story-architect");
+  const worldChild = siblings.find((t) => t.delegated?.role === "worldbuild");
+  if (!archChild || !worldChild) throw new Error("missing delegated children");
+  await send({
+    type: "idea.submit",
+    projectId,
+    threadId: archChild.id,
+    modelId,
+    skill: "story-architect",
+    text: "Architect-only twist about the iron lighthouse.",
+  });
+  await studio.idle();
+  await send({
+    type: "idea.submit",
+    projectId,
+    threadId: worldChild.id,
+    modelId,
+    skill: "worldbuild",
+    text: "Worldbuilder follow-up on sea salt.",
+  });
+  await studio.idle();
+  expect(seenPrompts.get("worldbuild") ?? "").toContain("Parent opening clue before delegation.");
+  expect(seenPrompts.get("worldbuild") ?? "").not.toContain(
+    "Architect-only twist about the iron lighthouse.",
+  );
+
+  // 2. 200-thread cap rejects a delegation batch atomically before creating any child threads.
+  for (let i = studio.library.snapshot(projectId).threads.length; i < 199; i++) {
+    await send({ type: "thread.create", projectId, title: `Thread ${i}` });
+  }
+  expect(studio.library.snapshot(projectId).threads).toHaveLength(199);
+  await expect(
+    send({
+      type: "thread.delegate",
+      projectId,
+      parentThreadId: parentId,
+      modelId,
+      roles: ["story-architect", "worldbuild"],
+      text: "Would exceed 200 threads.",
+    }),
+  ).rejects.toThrow(/200-thread limit/i);
+  expect(studio.library.snapshot(projectId).threads).toHaveLength(199);
+
+  // 3. Cold-start SQLite restart marks in-flight delegated runs as interrupted.
+  const dir = mkdtempSync(join(tmpdir(), "bookbind-delegate-crash-"));
+  const dbPath = join(dir, "studio.sqlite");
+  try {
+    const hanging: Provider = {
+      async catalog() {
+        return { providers: [], models: [{ id: modelId, name: "Rules", provider: "local" }] };
+      },
+      async generate() {
+        return new Promise(() => {});
+      },
+    };
+    const before = new Studio(dbPath, hanging);
+    const pId = (await before.dispatch({ type: "project.create", title: "Crash", format: "Novel" })).id;
+    const tId = (await before.dispatch({ type: "thread.create", projectId: pId, title: "Root" })).id;
+    await before.dispatch({ type: "thread.model", projectId: pId, threadId: tId, modelId });
+    const batchId = (
+      await before.dispatch({
+        type: "thread.delegate",
+        projectId: pId,
+        parentThreadId: tId,
+        modelId,
+        roles: ["story-architect", "worldbuild"],
+        text: "Mid-flight before crash.",
+      })
+    ).id;
+    expect(before.library.snapshot(pId).runs.every((r) => r.status === "running")).toBe(true);
+    before.close();
+
+    const after = new Studio(dbPath, engine);
+    studios.push(after);
+    const recovered = after.library.snapshot(pId);
+    const recoveredChildren = recovered.threads.filter((t) => t.delegated?.batchId === batchId);
+    expect(recoveredChildren).toHaveLength(2);
+    expect(recovered.runs).toHaveLength(2);
+    expect(recovered.runs.every((r) => r.status === "interrupted")).toBe(true);
+    expect(recovered.messages.filter((m) => m.role === "author")).toHaveLength(2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

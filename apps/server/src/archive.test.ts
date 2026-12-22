@@ -1104,4 +1104,241 @@ describe("restoreCopy", () => {
       },
     ]);
   });
+
+  test("validates delegated thread batch metadata on restore", () => {
+    const batchId = uuid();
+    const good = backup();
+    const root = at(good.book.threads, 0);
+    good.book.threads.push(
+      {
+        id: uuid(),
+        title: "Story architect · Harbor",
+        createdAt: 900,
+        modelId: "local:rules",
+        parentId: root.id,
+        forkAt: 0,
+        delegated: { batchId, role: "story-architect" },
+      },
+      {
+        id: uuid(),
+        title: "Worldbuilder · Harbor",
+        createdAt: 901,
+        modelId: "local:rules",
+        parentId: root.id,
+        forkAt: 0,
+        delegated: { batchId, role: "worldbuild" },
+      },
+    );
+    const restored = restoreCopy(good);
+    expect(restored.book.threads.filter((t) => t.delegated?.batchId === batchId)).toHaveLength(2);
+
+    rejectsAll([
+      // Root thread with delegated metadata (missing parentId)
+      (input) => {
+        at(input.book.threads, 0).delegated = { batchId, role: "story-architect" };
+      },
+      // Duplicate role inside the same delegation batch
+      (input) => {
+        const parent = at(input.book.threads, 0);
+        input.book.threads.push(
+          {
+            id: uuid(),
+            title: "Child A",
+            createdAt: 900,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId, role: "worldbuild" },
+          },
+          {
+            id: uuid(),
+            title: "Child B",
+            createdAt: 901,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId, role: "worldbuild" },
+          },
+        );
+      },
+      // Same batchId spanning two different parent threads
+      (input) => {
+        const parentA = at(input.book.threads, 0);
+        const parentB = at(input.book.threads, 1);
+        input.book.threads.push(
+          {
+            id: uuid(),
+            title: "Child A",
+            createdAt: 900,
+            modelId: "local:rules",
+            parentId: parentA.id,
+            forkAt: 0,
+            delegated: { batchId, role: "story-architect" },
+          },
+          {
+            id: uuid(),
+            title: "Child B",
+            createdAt: 901,
+            modelId: "local:rules",
+            parentId: parentB.id,
+            forkAt: 0,
+            delegated: { batchId, role: "worldbuild" },
+          },
+        );
+      },
+      // Single-branch delegation batch (fewer than 2 partners)
+      (input) => {
+        const parent = at(input.book.threads, 0);
+        input.book.threads.push({
+          id: uuid(),
+          title: "Solo child",
+          createdAt: 900,
+          modelId: "local:rules",
+          parentId: parent.id,
+          forkAt: 0,
+          delegated: { batchId, role: "story-architect" },
+        });
+      },
+      // Five-branch delegation batch (more than 4 partners)
+      (input) => {
+        const parent = at(input.book.threads, 0);
+        const roles = [
+          "discover",
+          "story-architect",
+          "worldbuild",
+          "character-forge",
+          "reader-simulation",
+        ] as const;
+        roles.forEach((role, offset) => {
+          input.book.threads.push({
+            id: uuid(),
+            title: `Child ${offset}`,
+            createdAt: 900 + offset,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId, role },
+          });
+        });
+      },
+      // Delegated branch missing required forkAt boundary
+      (input) => {
+        const parent = at(input.book.threads, 0);
+        input.book.threads.push(
+          {
+            id: uuid(),
+            title: "Child A",
+            createdAt: 900,
+            modelId: "local:rules",
+            parentId: parent.id,
+            delegated: { batchId, role: "story-architect" },
+          },
+          {
+            id: uuid(),
+            title: "Child B",
+            createdAt: 901,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId, role: "worldbuild" },
+          },
+        );
+      },
+      // Siblings in the same delegation batch disagreeing on forkAt
+      (input) => {
+        const parent = at(input.book.threads, 0);
+        input.book.threads.push(
+          {
+            id: uuid(),
+            title: "Child A",
+            createdAt: 900,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId, role: "story-architect" },
+          },
+          {
+            id: uuid(),
+            title: "Child B",
+            createdAt: 901,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 1,
+            delegated: { batchId, role: "worldbuild" },
+          },
+        );
+      },
+      // batchId colliding with an existing thread id
+      (input) => {
+        const parent = at(input.book.threads, 0);
+        input.book.threads.push(
+          {
+            id: uuid(),
+            title: "Child A",
+            createdAt: 900,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId: parent.id, role: "story-architect" },
+          },
+          {
+            id: uuid(),
+            title: "Child B",
+            createdAt: 901,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId: parent.id, role: "worldbuild" },
+          },
+        );
+      },
+      // First run skill on a delegated branch disagrees with its delegated role
+      (input) => {
+        const parent = at(input.book.threads, 0);
+        const childAId = uuid();
+        const childBId = uuid();
+        const runId = uuid();
+        const inputId = uuid();
+        input.book.threads.push(
+          {
+            id: childAId,
+            title: "Child A",
+            createdAt: 900,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId, role: "story-architect" },
+          },
+          {
+            id: childBId,
+            title: "Child B",
+            createdAt: 901,
+            modelId: "local:rules",
+            parentId: parent.id,
+            forkAt: 0,
+            delegated: { batchId, role: "worldbuild" },
+          },
+        );
+        input.book.messages.push({
+          id: inputId,
+          threadId: childAId,
+          runId,
+          role: "author",
+          text: "Prompt",
+          createdAt: 900,
+        });
+        input.book.runs.push({
+          id: runId,
+          threadId: childAId,
+          modelId: "local:rules",
+          skill: "worldbuild",
+          status: "completed",
+          inputId,
+          error: null,
+          createdAt: 900,
+          finishedAt: 905,
+        });
+      },
+    ]);
+  });
 });

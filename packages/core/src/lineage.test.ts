@@ -3,8 +3,10 @@ import { diagnose } from "./compiler";
 import type { Canon, Diagnostic } from "./index";
 import { established, wordCount } from "./index";
 import {
+  buildDelegationBatches,
   buildThreadLineage,
   compactionBrief,
+  delegationBatch,
   summarizeThreadContext,
   threadBranchNode,
   threadLineage,
@@ -879,4 +881,246 @@ test("handles deep thread chains iteratively without stack overflow and caps anc
   expect(brief.ancestorTitles).toHaveLength(16);
   expect(brief.ancestorTitles[0]).toBe(`Branch ${depth - 17}`);
   expect(brief.ancestorTitles[15]).toBe(`Branch ${depth - 2}`);
+});
+
+test("buildDelegationBatches groups parallel child branches and computes aggregate status and proposals", () => {
+  const parent = makeThread({ title: "Main plot", createdAt: 100 });
+  const batchId = uuid();
+  const childA = makeThread({
+    title: "Story architect · Harbor",
+    parentId: parent.id,
+    forkAt: 0,
+    createdAt: 200,
+    delegated: { batchId, role: "story-architect" },
+  });
+  const childB = makeThread({
+    title: "Worldbuilder · Harbor",
+    parentId: parent.id,
+    forkAt: 0,
+    createdAt: 201,
+    delegated: { batchId, role: "worldbuild" },
+  });
+  const childC = makeThread({
+    title: "Beta reader · Harbor",
+    parentId: parent.id,
+    forkAt: 0,
+    createdAt: 202,
+    delegated: { batchId, role: "reader-simulation" },
+  });
+  const inputA = uuid();
+  const inputB = uuid();
+  const inputC = uuid();
+  const runA = makeRun({
+    threadId: childA.id,
+    skill: "story-architect",
+    status: "completed",
+    inputId: inputA,
+    createdAt: 200,
+    finishedAt: 250,
+  });
+  const runB = makeRun({
+    threadId: childB.id,
+    skill: "worldbuild",
+    status: "running",
+    inputId: inputB,
+    createdAt: 201,
+  });
+  const runC = makeRun({
+    threadId: childC.id,
+    skill: "reader-simulation",
+    status: "failed",
+    error: "Timed out.",
+    inputId: inputC,
+    createdAt: 202,
+    finishedAt: 260,
+  });
+  const book = makeSnapshot({
+    threads: [parent, childA, childB, childC],
+    runs: [runA, runB, runC],
+    messages: [
+      makeMessage({
+        id: inputA,
+        threadId: childA.id,
+        runId: runA.id,
+        role: "author",
+        text: "Why do the harbor clocks stop at dusk?",
+        createdAt: 200,
+      }),
+      makeMessage({
+        threadId: childA.id,
+        runId: runA.id,
+        role: "agent",
+        text: "Tie the clocks to the tide bell.",
+        createdAt: 250,
+      }),
+      makeMessage({
+        id: inputB,
+        threadId: childB.id,
+        runId: runB.id,
+        role: "author",
+        text: "Why do the harbor clocks stop at dusk?",
+        createdAt: 201,
+      }),
+      makeMessage({
+        id: inputC,
+        threadId: childC.id,
+        runId: runC.id,
+        role: "author",
+        text: "Why do the harbor clocks stop at dusk?",
+        createdAt: 202,
+      }),
+    ],
+    canon: [makeCanon({ sourceId: inputA, origin: "agent", status: "proposed", name: "Tide Bell" })],
+  });
+
+  const lineage = buildThreadLineage(book);
+  expect(lineage.nodes.find((n) => n.threadId === childA.id)?.delegated).toEqual({
+    batchId,
+    role: "story-architect",
+  });
+
+  const batches = buildDelegationBatches(book, parent.id);
+  expect(batches).toHaveLength(1);
+  const batch = batches[0];
+  if (!batch) throw new Error("missing batch");
+  expect(delegationBatch.safeParse(batch).success).toBe(true);
+  expect(batch.status).toBe("running");
+  expect(batch.prompt).toBe("Why do the harbor clocks stop at dusk?");
+  expect(batch.totalProposals).toBe(1);
+  expect(batch.activeRunIds).toEqual([runB.id]);
+  expect(batch.branches.map((b) => [b.role, b.runStatus, b.proposalCount])).toEqual([
+    ["story-architect", "completed", 1],
+    ["worldbuild", "running", 0],
+    ["reader-simulation", "failed", 0],
+  ]);
+
+  // Once the running branch finishes with a failure/cancel while another succeeded, aggregate is "partial".
+  runB.status = "cancelled";
+  const partial = buildDelegationBatches(book, parent.id)[0];
+  expect(partial?.status).toBe("partial");
+  expect(partial?.activeRunIds).toEqual([]);
+  expect(partial?.forkAt).toBe(0);
+});
+
+test("buildDelegationBatches tracks latest run and reply after retrying a failed delegated branch", () => {
+  const parent = makeThread({ title: "Main plot", createdAt: 100 });
+  const batchId = uuid();
+  const childA = makeThread({
+    title: "Story architect · Harbor",
+    parentId: parent.id,
+    forkAt: 2,
+    createdAt: 200,
+    delegated: { batchId, role: "story-architect" },
+  });
+  const childB = makeThread({
+    title: "Worldbuilder · Harbor",
+    parentId: parent.id,
+    forkAt: 2,
+    createdAt: 201,
+    delegated: { batchId, role: "worldbuild" },
+  });
+  const inputA = uuid();
+  const inputB1 = uuid();
+  const inputB2 = uuid();
+  const runA = makeRun({
+    threadId: childA.id,
+    skill: "story-architect",
+    status: "completed",
+    inputId: inputA,
+    createdAt: 200,
+    finishedAt: 220,
+  });
+  const failedRunB = makeRun({
+    threadId: childB.id,
+    skill: "worldbuild",
+    status: "failed",
+    error: "Upstream timeout.",
+    inputId: inputB1,
+    createdAt: 201,
+    finishedAt: 230,
+  });
+  const retryRunB = makeRun({
+    threadId: childB.id,
+    skill: "worldbuild",
+    status: "running",
+    error: null,
+    inputId: inputB2,
+    createdAt: 300,
+    finishedAt: null,
+  });
+
+  const book = makeSnapshot({
+    threads: [parent, childA, childB],
+    runs: [runA, failedRunB, retryRunB],
+    messages: [
+      makeMessage({
+        id: inputA,
+        threadId: childA.id,
+        runId: runA.id,
+        role: "author",
+        text: "Why did the lantern piers freeze?",
+        createdAt: 200,
+      }),
+      makeMessage({
+        threadId: childA.id,
+        runId: runA.id,
+        role: "agent",
+        text: "Make the frost a debt marker.",
+        createdAt: 220,
+      }),
+      makeMessage({
+        id: inputB1,
+        threadId: childB.id,
+        runId: failedRunB.id,
+        role: "author",
+        text: "Why did the lantern piers freeze?",
+        createdAt: 201,
+      }),
+      makeMessage({
+        id: inputB2,
+        threadId: childB.id,
+        runId: retryRunB.id,
+        role: "author",
+        text: "Retry the worldbuilding notes.",
+        createdAt: 300,
+      }),
+    ],
+  });
+
+  const runningBatch = buildDelegationBatches(book, parent.id)[0];
+  expect(runningBatch?.status).toBe("running");
+  expect(runningBatch?.forkAt).toBe(2);
+  expect(runningBatch?.activeRunIds).toEqual([retryRunB.id]);
+  const runningBranch = runningBatch?.branches.find((b) => b.threadId === childB.id);
+  expect(runningBranch).toMatchObject({
+    runId: retryRunB.id,
+    runStatus: "running",
+    error: null,
+    replyExcerpt: null,
+  });
+
+  // Completing the retry run promotes the branch and batch to "completed" with the new excerpt.
+  retryRunB.status = "completed";
+  retryRunB.finishedAt = 340;
+  book.messages.push(
+    makeMessage({
+      threadId: childB.id,
+      runId: retryRunB.id,
+      role: "agent",
+      text: "Salt-glass pilings trap winter tides beneath the dock.",
+      createdAt: 340,
+    }),
+  );
+
+  const doneBatch = buildDelegationBatches(book, parent.id)[0];
+  expect(doneBatch?.status).toBe("completed");
+  expect(doneBatch?.activeRunIds).toEqual([]);
+  const doneBranch = doneBatch?.branches.find((b) => b.threadId === childB.id);
+  expect(doneBranch).toMatchObject({
+    runId: retryRunB.id,
+    runStatus: "completed",
+    error: null,
+    finishedAt: 340,
+    replyExcerpt: "Salt-glass pilings trap winter tides beneath the dock.",
+  });
 });

@@ -159,6 +159,10 @@ function verify(input: Archive): void {
   };
 
   const threads = new Map<string, Thread>();
+  const delegationBatches = new Map<
+    string,
+    { parentId: string; forkAt: number; roles: Set<string>; index: number }
+  >();
   book.threads.forEach((thread, index) => {
     unique("thread", index, thread.id);
     // A parent always precedes its children, so the array is the creation order and cannot cycle.
@@ -166,8 +170,34 @@ function verify(input: Archive): void {
       throw new Rejected(`Archive thread ${index} does not follow its parent.`);
     if (thread.forkAt !== undefined && (!thread.parentId || thread.forkAt > book.messages.length))
       throw new Rejected("Invalid thread branch boundary.");
+    if (thread.delegated) {
+      if (!thread.parentId || thread.forkAt === undefined)
+        throw new Rejected(`Archive thread ${index} has invalid delegation metadata.`);
+      const batch = delegationBatches.get(thread.delegated.batchId);
+      if (batch) {
+        if (
+          batch.parentId !== thread.parentId ||
+          batch.forkAt !== thread.forkAt ||
+          batch.roles.has(thread.delegated.role)
+        )
+          throw new Rejected(`Archive thread ${index} has inconsistent delegation batch metadata.`);
+        batch.roles.add(thread.delegated.role);
+      } else {
+        unique("delegation batch", index, thread.delegated.batchId);
+        delegationBatches.set(thread.delegated.batchId, {
+          parentId: thread.parentId,
+          forkAt: thread.forkAt,
+          roles: new Set([thread.delegated.role]),
+          index,
+        });
+      }
+    }
     threads.set(thread.id, thread);
   });
+  for (const batch of delegationBatches.values()) {
+    if (batch.roles.size < 2 || batch.roles.size > 4)
+      throw new Rejected(`Archive thread ${batch.index} has an invalid delegation batch size.`);
+  }
 
   const messages = new Map<string, Message>();
   book.messages.forEach((message, index) => {
@@ -177,15 +207,25 @@ function verify(input: Archive): void {
     messages.set(message.id, message);
   });
   const runs = new Map<string, Run>();
+  const earliestRunByThread = new Map<string, { run: Run; index: number }>();
   book.runs.forEach((run, index) => {
     unique("run", index, run.id);
     const author = messages.get(run.inputId);
-    if (!threads.has(run.threadId)) throw new Rejected(`Archive run ${index} names an unknown thread.`);
+    const owner = threads.get(run.threadId);
+    if (!owner) throw new Rejected(`Archive run ${index} names an unknown thread.`);
     const authored =
       author?.role === "author" && author.threadId === run.threadId && author.runId === run.id;
     if (!authored) throw new Rejected(`Archive run ${index} has no author input.`);
+    const existing = earliestRunByThread.get(run.threadId);
+    if (!existing || run.createdAt < existing.run.createdAt)
+      earliestRunByThread.set(run.threadId, { run, index });
     runs.set(run.id, run);
   });
+  for (const [threadId, { run, index }] of earliestRunByThread) {
+    const owner = threads.get(threadId);
+    if (owner?.delegated && run.skill !== owner.delegated.role)
+      throw new Rejected(`Archive run ${index} disagrees with its delegated branch role.`);
+  }
   book.messages.forEach((message, index) => {
     const run = runs.get(message.runId);
     const linked =
