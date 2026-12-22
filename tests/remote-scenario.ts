@@ -525,15 +525,17 @@ async function configScenario() {
     );
   }
 
-  const insecureToken = privateFile(join(work, "insecure-token"), accessToken());
-  chmodSync(insecureToken, 0o644);
-  const failed = await runStandaloneToExit({
-    BOOKBIND_HOME: join(work, "insecure-home"),
-    BOOKBIND_TOKEN_FILE: insecureToken,
-    BOOKBIND_PORT: "0",
-  });
-  assert.notEqual(failed.code, 0);
-  assert.match(failed.stderr, /Token file must be private\./);
+  if (process.platform !== "win32") {
+    const insecureToken = privateFile(join(work, "insecure-token"), accessToken());
+    chmodSync(insecureToken, 0o644);
+    const failed = await runStandaloneToExit({
+      BOOKBIND_HOME: join(work, "insecure-home"),
+      BOOKBIND_TOKEN_FILE: insecureToken,
+      BOOKBIND_PORT: "0",
+    });
+    assert.notEqual(failed.code, 0);
+    assert.match(failed.stderr, /Token file must be private\./);
+  }
 }
 
 const mode = process.argv[2];
