@@ -63,17 +63,26 @@ function parseStoredRecord(raw: unknown): StoredRecord {
 
 export class CredentialStore {
   private readonly filePath: string;
-  private readonly posix: boolean;
   constructor(
     private readonly home: string,
     private readonly storage: SafeStorageAdapter,
     private readonly platform: NodeJS.Platform = process.platform,
+    private readonly posix: boolean = process.platform !== "win32",
   ) {
     this.filePath = join(home, "credentials.v1.json");
-    this.posix = platform !== "win32";
   }
 
   private async readRecord(): Promise<StoredRecord | null> {
+    if (!this.posix) {
+      try {
+        const pre = await lstat(this.filePath);
+        if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1)
+          throw new Error("Refusing to read a linked or non-regular credential file.");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+    }
     const flags = constants.O_RDONLY | (this.posix && constants.O_NOFOLLOW ? constants.O_NOFOLLOW : 0);
     let handle: Awaited<ReturnType<typeof open>>;
     try {

@@ -140,6 +140,12 @@ function writeExclusive(target: string, data: string) {
 // Opens the backup with O_NOFOLLOW and reads from the same file descriptor
 // after fstat, preventing symlink swap TOCTOU and bounding bytes read.
 function readBackupFile(backup: string): string {
+  try {
+    if (lstatSync(backup).isSymbolicLink()) fail("Refusing to read a backup through a symbolic link.");
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) fail("The backup file does not exist.");
+    throw error;
+  }
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   let fd: number;
   try {

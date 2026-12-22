@@ -1201,13 +1201,16 @@ test("thread.delegate isolates sibling context, keeps reader-simulation spoiler-
     before.close();
 
     const after = new Studio(dbPath, engine);
-    studios.push(after);
-    const recovered = after.library.snapshot(pId);
-    const recoveredChildren = recovered.threads.filter((t) => t.delegated?.batchId === batchId);
-    expect(recoveredChildren).toHaveLength(2);
-    expect(recovered.runs).toHaveLength(2);
-    expect(recovered.runs.every((r) => r.status === "interrupted")).toBe(true);
-    expect(recovered.messages.filter((m) => m.role === "author")).toHaveLength(2);
+    try {
+      const recovered = after.library.snapshot(pId);
+      const recoveredChildren = recovered.threads.filter((t) => t.delegated?.batchId === batchId);
+      expect(recoveredChildren).toHaveLength(2);
+      expect(recovered.runs).toHaveLength(2);
+      expect(recovered.runs.every((r) => r.status === "interrupted")).toBe(true);
+      expect(recovered.messages.filter((m) => m.role === "author")).toHaveLength(2);
+    } finally {
+      after.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

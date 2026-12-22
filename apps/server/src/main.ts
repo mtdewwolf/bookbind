@@ -24,7 +24,8 @@ function standaloneToken() {
   const path = process.env.BOOKBIND_TOKEN_FILE || join(home, "access-token");
   if (!existsSync(path))
     writeFileSync(path, randomBytes(32).toString("base64url"), { mode: 0o600, flag: "wx" });
-  if ((statSync(path).mode & 0o077) !== 0) throw new Error("Token file must be private.");
+  if (process.platform !== "win32" && (statSync(path).mode & 0o077) !== 0)
+    throw new Error("Token file must be private.");
   return readFileSync(path, "utf8").trim();
 }
 function start(token: string, geminiKey?: string) {

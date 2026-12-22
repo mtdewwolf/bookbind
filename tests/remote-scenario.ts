@@ -499,10 +499,12 @@ async function configScenario() {
     }
   };
 
-  assert.match(
-    startError("wss://127.0.0.1:1/rpc", openToken).message,
-    /Set BOOKBIND_TOKEN_FILE to a private file readable only by your account\./,
-  );
+  if (process.platform !== "win32") {
+    assert.match(
+      startError("wss://127.0.0.1:1/rpc", openToken).message,
+      /Set BOOKBIND_TOKEN_FILE to a private file readable only by your account\./,
+    );
+  }
   assert.match(
     startError("wss://127.0.0.1:1/rpc", undefined).message,
     /Set BOOKBIND_TOKEN_FILE to a private file readable only by your account\./,
