@@ -9,7 +9,7 @@ const api: Bridge & {
   onClose: (flush: () => Promise<boolean>) => () => void;
   save: (
     projectId: string,
-    format: "archive" | "markdown" | "html" | "epub" | "docx",
+    format: "archive" | "markdown" | "html" | "epub" | "docx" | "pdf" | "cbz",
   ) => Promise<boolean>;
 } = {
   remoteHost: process.argv.find((arg) => arg.startsWith(hostFlag))?.slice(hostFlag.length) ?? null,

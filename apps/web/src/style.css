@@ -400,6 +400,13 @@ small {
 .book-row[aria-current="true"] {
   background: var(--muted);
 }
+.book-row[aria-disabled="true"] {
+  opacity: 0.62;
+  cursor: default;
+}
+.book-row[aria-disabled="true"]:hover {
+  background: transparent;
+}
 .book-row > svg {
   color: var(--primary);
   flex-shrink: 0;

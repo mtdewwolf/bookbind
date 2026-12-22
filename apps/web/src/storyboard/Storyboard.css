@@ -189,3 +189,33 @@
   background: var(--background);
   font-size: 13px;
 }
+
+.storyboard-item-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.storyboard-proof-warn,
+.storyboard-item-warn {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--primary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.storyboard-proof-warn {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border));
+  background: var(--accent);
+}
+
+.storyboard-proof-warn svg,
+.storyboard-item-warn svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}

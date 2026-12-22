@@ -1,9 +1,11 @@
 import { mkdirSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { id } from "@bookbind/core";
+import { bookCbz, cbzUnsupported } from "@bookbind/core/cbz";
 import { bookDocx } from "@bookbind/core/docx";
 import { bookEpub, bookHtml } from "@bookbind/core/export";
+import { bookPdf } from "@bookbind/core/pdf";
 import { archive, portableJSON, type Query, request, snapshot } from "@bookbind/core/protocol";
 import { manuscriptFile } from "@bookbind/core/publishing";
 import {
@@ -19,6 +21,7 @@ import {
 } from "electron";
 import { Backend } from "./backend";
 import { assetFile, CloseRequest, isStudio, remoteEndpoint, studio } from "./policy";
+import { savePublication } from "./save";
 
 app.setName("Bookbind");
 app.enableSandbox();
@@ -128,7 +131,9 @@ async function main() {
         format !== "markdown" &&
         format !== "html" &&
         format !== "epub" &&
-        format !== "docx")
+        format !== "docx" &&
+        format !== "pdf" &&
+        format !== "cbz")
     )
       throw new Error("Invalid export.");
     const query: Query = {
@@ -153,9 +158,19 @@ async function main() {
       } else if (format === "epub") {
         content = bookEpub(snap);
         ext = "epub";
-      } else {
+      } else if (format === "docx") {
         content = bookDocx(snap);
         ext = "docx";
+      } else if (format === "pdf") {
+        content = bookPdf(snap);
+        ext = "pdf";
+      } else {
+        // Refuse before the dialog so the author never picks a name for a file
+        // that cannot honestly be drawn.
+        const reason = cbzUnsupported(snap);
+        if (reason) throw new Error(reason);
+        content = bookCbz(snap);
+        ext = "cbz";
       }
     }
     const { canceled, filePath } = await dialog.showSaveDialog(win, {
@@ -163,7 +178,11 @@ async function main() {
       filters: [{ name: "Bookbind", extensions: [ext] }],
     });
     if (canceled || !filePath) return false;
-    await writeFile(filePath, content, { mode: 0o600 });
+    await savePublication(filePath, ext, content, {
+      home,
+      resources: process.resourcesPath,
+      token: process.env.BOOKBIND_TOKEN_FILE,
+    });
     return true;
   });
   const closing = new CloseRequest();

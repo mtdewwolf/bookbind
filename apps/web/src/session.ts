@@ -1,6 +1,8 @@
+import { bookCbz, cbzUnsupported } from "@bookbind/core/cbz";
 import { Connection, call } from "@bookbind/core/client";
 import { bookDocx } from "@bookbind/core/docx";
 import { bookEpub, bookHtml } from "@bookbind/core/export";
+import { bookPdf } from "@bookbind/core/pdf";
 import {
   archive,
   type Bridge,
@@ -16,7 +18,7 @@ import {
 import { manuscriptFile } from "@bookbind/core/publishing";
 import { browserSocket } from "./browser";
 
-export type ExportFormat = "archive" | "markdown" | "html" | "epub" | "docx";
+export type ExportFormat = "archive" | "markdown" | "html" | "epub" | "docx" | "pdf" | "cbz";
 
 interface DesktopBridge extends Bridge {
   remoteHost: string | null;
@@ -216,6 +218,17 @@ export class Session {
       content = new Uint8Array(epub);
       type = "application/epub+zip";
       ext = "epub";
+    } else if (format === "pdf") {
+      content = new Uint8Array(bookPdf(this.state.book));
+      type = "application/pdf";
+      ext = "pdf";
+    } else if (format === "cbz") {
+      // Match the desktop path: refuse before the browser asks for a name.
+      const reason = cbzUnsupported(this.state.book);
+      if (reason) throw new Error(reason);
+      content = new Uint8Array(bookCbz(this.state.book));
+      type = "application/vnd.comicbook+zip";
+      ext = "cbz";
     } else {
       const docx = bookDocx(this.state.book);
       content = new Uint8Array(docx);

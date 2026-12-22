@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { _electron, chromium, type ElectronApplication, type Page } from "playwright";
@@ -67,6 +67,19 @@ const browserRun = async (home: string) => {
     assert.equal(docxBytes[0], 0x50);
     assert.equal(docxBytes[1], 0x4b);
     assert(docxBytes.toString("latin1").includes("word/document.xml"));
+    await dialog(page).waitFor({ state: "hidden" });
+    await button(page, "Export and backup").click();
+    const pdfPending = page.waitForEvent("download");
+    await button(page, /Export print PDF/).click();
+    const pdfBytes = await readFile(await (await pdfPending).path());
+    assert.equal(pdfBytes.subarray(0, 8).toString("latin1"), "%PDF-1.4");
+    await dialog(page).waitFor({ state: "hidden" });
+    await button(page, "Export and backup").click();
+    const cbzPending = page.waitForEvent("download");
+    await button(page, /Export comic proof/).click();
+    const cbzBytes = await readFile(await (await cbzPending).path());
+    assert.equal(cbzBytes.readUInt32LE(0), 0x04034b50);
+    assert(cbzBytes.toString("latin1").includes("ComicInfo.xml"));
     await dialog(page).waitFor({ state: "hidden" });
     await button(page, "Export and backup").click();
     const pending = page.waitForEvent("download");
@@ -171,12 +184,74 @@ async function checkDesktop(app: ElectronApplication, page: Page) {
   );
 }
 
+/**
+ * Drives the real native save: renderer, preload, main process, server query,
+ * publisher and atomic writer all run as shipped. Only the OS file dialog is
+ * replaced, because no desktop session is available to click it.
+ */
+async function nativeSave(app: ElectronApplication, page: Page, home: string) {
+  const out = await mkdtemp(join(tmpdir(), "bookbind-exports-"));
+  try {
+    const pick = (file: string) =>
+      app.evaluate(({ dialog }, filePath: string) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+      }, file);
+    const save = (format: string, projectId: string) =>
+      page.evaluate(
+        ([id, kind]) => {
+          const bridge = window.bookbind;
+          if (!bridge) throw new Error("The desktop bridge is missing.");
+          return bridge.save(id, kind as Parameters<typeof bridge.save>[1]).then(
+            () => "saved",
+            (error: Error) => error.message,
+          );
+        },
+        [projectId, format] as const,
+      );
+    const projectId = await page.evaluate(async () => {
+      const bridge = window.bookbind;
+      if (!bridge) return null;
+      const reply = await bridge.request({
+        requestId: crypto.randomUUID(),
+        query: { method: "library" },
+      });
+      return reply.ok ? (reply.result as { id: string }[])[0]?.id : null;
+    });
+    assert(projectId, "the restored book must be listed in the library");
+
+    await pick(join(out, "Bookbind.pdf"));
+    assert.equal(await save("pdf", projectId), "saved");
+    const pdf = await readFile(join(out, "Bookbind.pdf"));
+    assert.equal(pdf.subarray(0, 8).toString("latin1"), "%PDF-1.4");
+    await pick(join(out, "Bookbind.cbz"));
+    assert.equal(await save("cbz", projectId), "saved");
+    const cbz = await readFile(join(out, "Bookbind.cbz"));
+    assert.equal(cbz.readUInt32LE(0), 0x04034b50);
+    assert(cbz.toString("latin1").includes("ComicInfo.xml"));
+
+    // Published files are private (0600 on POSIX) and leave no temporary file behind.
+    assert.deepEqual((await readdir(out)).sort(), ["Bookbind.cbz", "Bookbind.pdf"]);
+    for (const name of await readdir(out))
+      assert.equal((await stat(join(out, name))).mode & 0o777, 0o600, `${name} is 0600`);
+
+    // The renderer cannot aim a save at Bookbind's private files or invent a format.
+    await pick(join(home, "Bookbind.pdf"));
+    assert.match(await save("pdf", projectId), /outside Bookbind's private files/);
+    await assert.rejects(access(join(home, "Bookbind.pdf")));
+    assert.match(await save("exe", projectId), /Invalid export/);
+    console.log("Native PDF and CBZ saves, private file modes and protected paths passed");
+  } finally {
+    await rm(out, { recursive: true, force: true });
+  }
+}
+
 async function desktopRun(home: string) {
   const mode = model === "local:rules" ? "desktop" : "live";
   const start = await launch(home);
   try {
     await journey(start.page, model, mode);
     await checkDesktop(start.app, start.page);
+    await nativeSave(start.app, start.page, home);
     assert.deepEqual(start.errors, []);
     // Close in the debounce window. Only the IPC flush can make this draft durable.
     await label(start.page, "Story idea").fill("The tower only appears at ebb tide.");

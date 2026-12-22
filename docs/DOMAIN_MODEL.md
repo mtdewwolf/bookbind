@@ -37,7 +37,7 @@ All cross-boundary types are defined with Zod 4 `z.strictObject` schemas in `pac
 
 ## Portable archive (`bookbind/1`)
 
-`archive` (`{ schema: "bookbind/1", book, revisions }`) exports a complete book and all scene revisions. `apps/server/src/archive.ts` verifies linear-time structural integrity (unique IDs, valid parent/fork order, contiguous canon versions, exact base-text and mark remapping for every accepted correction revision) and restores the archive as an independent copy with fresh IDs and `running` runs marked `interrupted`.
+`archive` (`{ schema: "bookbind/1", book, revisions }`) exports a complete book and all scene revisions. `apps/server/src/archive.ts` verifies linear-time structural integrity (unique IDs, valid parent/fork order, contiguous canon versions, consistent series citations, exact base-text and mark remapping for every accepted correction revision) and restores the archive as an independent copy with fresh IDs and `running` runs marked `interrupted`. A restored copy that belongs to a series is restored with `seriesPaused`, so an older backup cannot re-enter live series checks or supply canon to a sequel until the author includes it again in Book settings.
 
 ## Illustrated spread contract (`bookbind.spread/1`)
 

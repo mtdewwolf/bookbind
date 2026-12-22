@@ -34,3 +34,8 @@
 
 - **Decision:** Keep the WebSocket/IPC `MAX_FRAME` cap at 16 MiB to protect desktop responsiveness and memory, and provide `scripts/library.ts` (`list`, `export`, `restore`) for direct offline SQLite backups up to 256 MiB while Bookbind is stopped.
 - **Rejected alternative:** Removing WebSocket frame caps or streaming chunked backups over IPC in Milestone 1.
+
+## ADR-008: Pure-TypeScript deterministic PDF 1.4 and CBZ publishing
+
+- **Decision:** Generate print-ready PDF 1.4 (`@bookbind/core/pdf`) and comic proof `.cbz` (`@bookbind/core/cbz`, with embedded Source Sans glyph coverage and live fit checks shared with Storyboard) purely in TypeScript in both Electron main and the browser, publishing desktop exports atomically via `apps/desktop/src/save.ts`.
+- **Rejected alternative:** Printing via an offscreen BrowserWindow or shelling out to host font/PDF binaries, which would introduce host-font nondeterminism, extra sandbox/IPC attack surface, and platform packaging drift.

@@ -1,4 +1,5 @@
 import { type Format, formats } from "@bookbind/core";
+import { cbzUnsupported } from "@bookbind/core/cbz";
 import { preflightBook } from "@bookbind/core/export";
 import type { Catalog, Project, Snapshot } from "@bookbind/core/protocol";
 import {
@@ -9,13 +10,15 @@ import {
   CircleAlert,
   FileArchive,
   FileCode2,
+  FileImage,
   FileText,
+  FileType2,
   FolderOpen,
   HardDrive,
   Plus,
   RotateCcw,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import artwork from "./art/first-light.png";
 import { Brand, dateLabel, Modal, Theme, useAction } from "./common";
 import { type ExportFormat, session } from "./session";
@@ -214,6 +217,8 @@ export function Books({
 export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void }) {
   const { run, busy } = useAction();
   const preflight = useMemo(() => preflightBook(book), [book]);
+  const comicReason = useMemo(() => cbzUnsupported(book), [book]);
+  const comicReasonId = useId();
   const save = (format: ExportFormat) =>
     run(async () => {
       if (await session.save(format)) onClose();
@@ -267,6 +272,31 @@ export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void
           <span>
             <strong>Export Word document</strong>
             <small>Manuscript formatted with styles, headings and emphasis · DOCX</small>
+          </span>
+        </button>
+        <button type="button" className="book-row" disabled={busy} onClick={() => save("pdf")}>
+          <FileType2 />
+          <span>
+            <strong>Export print PDF</strong>
+            <small>Print-ready pages with title page and page numbers · PDF</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          className="book-row"
+          disabled={busy}
+          aria-disabled={busy || Boolean(comicReason)}
+          aria-describedby={comicReasonId}
+          onClick={() => {
+            if (!busy && !comicReason) save("cbz");
+          }}
+        >
+          <FileImage />
+          <span>
+            <strong>Export comic proof</strong>
+            <small id={comicReasonId}>
+              {comicReason ?? "Rendered spreads with speech balloons and a reading order · CBZ"}
+            </small>
           </span>
         </button>
         <button type="button" className="book-row" disabled={busy} onClick={() => save("html")}>

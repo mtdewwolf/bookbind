@@ -187,8 +187,30 @@ export async function review(page: Page, name: string, reject: boolean) {
   await button(page, "Create spread").click();
   await storyboard.getByText("Spread preflight passed").waitFor();
   await label(page, "Text").fill("Every envelope holds a street we lost.");
+  await storyboard.getByText(/Lettering will not fit on spread 1/).waitFor();
   await button(page, "Add lettering").click();
   await storyboard.getByText("Linked scenes & lettering (1)").waitFor();
+  await storyboard
+    .locator(".storyboard-item-warn")
+    .getByText(/Lettering will not fit on spread 1/)
+    .waitFor();
+  await button(page, "Export and backup").click();
+  const comicExport = dialog(page).getByRole("button", { name: /Export comic proof/ });
+  assert.equal(await comicExport.isDisabled(), true);
+  await dialog(page)
+    .getByText(/Lettering will not fit on spread 1/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await dialog(page).waitFor({ state: "hidden" });
+  await storyboard.getByRole("button", { name: "Remove", exact: true }).click();
+  await storyboard.getByText("Linked scenes & lettering (0)").waitFor();
+  await label(page, "Text").fill("Every envelope holds a street we lost.");
+  await storyboard.locator(".storyboard-proof-warn").waitFor();
+  await label(page, "Text").fill("Every envelope hides a street.");
+  await storyboard.locator(".storyboard-proof-warn").waitFor({ state: "detached" });
+  await button(page, "Add lettering").click();
+  await storyboard.getByText("Linked scenes & lettering (1)").waitFor();
+  assert.equal(await storyboard.locator(".storyboard-item-warn").count(), 0);
   await shoot(page, `${name}-storyboard`);
   await storyboard.getByRole("button", { name: "Open", exact: true }).click();
   await editor(page).waitFor();

@@ -1,4 +1,5 @@
 import { currentCanon, established } from "@bookbind/core";
+import { cbzLetteringIssue } from "@bookbind/core/cbz";
 import {
   type LetteringItem,
   letteringKinds,
@@ -43,6 +44,28 @@ function truncateLabel(text: string, max: number): string {
   const code = text.charCodeAt(end - 1);
   if (code >= 0xd800 && code <= 0xdbff) end--;
   return `${text.slice(0, end)}…`;
+}
+
+function nextLetteringBounds(active: Spread, targetPanel: Spread["panels"][number] | null) {
+  const { trim, safeMargin, gutter, pages } = active.page;
+  const maxW = 90;
+  const maxH = 28;
+  let x = targetPanel ? Math.max(safeMargin, targetPanel.bounds.x + 6) : safeMargin;
+  let y = targetPanel ? Math.max(safeMargin, targetPanel.bounds.y + 12) : safeMargin;
+  const width = targetPanel
+    ? Math.min(maxW, Math.max(36, targetPanel.bounds.width - 12))
+    : Math.min(maxW, trim.width - safeMargin * 2);
+  const height = Math.min(maxH, Math.max(18, trim.height - safeMargin * 2));
+  if (x + width > trim.width - safeMargin) x = Math.max(safeMargin, trim.width - safeMargin - width);
+  if (y + height > trim.height - safeMargin) y = Math.max(safeMargin, trim.height - safeMargin - height);
+  if (pages === "double" && gutter > 0) {
+    const gutterLeft = trim.width / 2 - gutter / 2;
+    const gutterRight = trim.width / 2 + gutter / 2;
+    if (x < gutterRight && x + width > gutterLeft) {
+      x = x < trim.width / 2 ? Math.max(safeMargin, gutterLeft - width - 2) : gutterRight + 2;
+    }
+  }
+  return { x, y, width, height };
 }
 
 export function Storyboard({ book, onOpenScene }: Props) {
@@ -192,30 +215,24 @@ export function Storyboard({ book, onOpenScene }: Props) {
     saveSpread(next);
   };
 
+  const targetBubblePanel = active
+    ? (active.panels.find((p) => p.id === bubblePanelId) ?? active.panels[0] ?? null)
+    : null;
+  const draftLetteringIssue = useMemo(() => {
+    const trimmed = bubbleText.trim();
+    if (!active || !trimmed) return null;
+    return cbzLetteringIssue(active, {
+      bounds: nextLetteringBounds(active, targetBubblePanel),
+      text: trimmed,
+    });
+  }, [active, bubbleText, targetBubblePanel]);
+
   const addLettering = () => {
     if (!active || !bubbleText.trim()) return;
     const styleId = active.typography.styles[0]?.id;
     if (!styleId) return;
-    const targetPanel = active.panels.find((p) => p.id === bubblePanelId) ?? active.panels[0] ?? null;
-    const { trim, safeMargin, gutter, pages } = active.page;
-    const maxW = 90;
-    const maxH = 28;
-    let x = targetPanel ? Math.max(safeMargin, targetPanel.bounds.x + 6) : safeMargin;
-    let y = targetPanel ? Math.max(safeMargin, targetPanel.bounds.y + 12) : safeMargin;
-    const width = targetPanel
-      ? Math.min(maxW, Math.max(36, targetPanel.bounds.width - 12))
-      : Math.min(maxW, trim.width - safeMargin * 2);
-    const height = Math.min(maxH, Math.max(18, trim.height - safeMargin * 2));
-    if (x + width > trim.width - safeMargin) x = Math.max(safeMargin, trim.width - safeMargin - width);
-    if (y + height > trim.height - safeMargin)
-      y = Math.max(safeMargin, trim.height - safeMargin - height);
-    if (pages === "double" && gutter > 0) {
-      const gutterLeft = trim.width / 2 - gutter / 2;
-      const gutterRight = trim.width / 2 + gutter / 2;
-      if (x < gutterRight && x + width > gutterLeft) {
-        x = x < trim.width / 2 ? Math.max(safeMargin, gutterLeft - width - 2) : gutterRight + 2;
-      }
-    }
+    const targetPanel = targetBubblePanel;
+    const bounds = nextLetteringBounds(active, targetPanel);
     const itemId = crypto.randomUUID();
     const existingPanelIdx = targetPanel
       ? active.readingOrder.findIndex(
@@ -239,7 +256,7 @@ export function Storyboard({ book, onOpenScene }: Props) {
           styleId,
           speakerEntityId: bubbleSpeakerId || null,
           text: bubbleText.trim(),
-          bounds: { x, y, width, height },
+          bounds,
         },
       ],
       readingOrder: nextOrder,
@@ -576,7 +593,7 @@ export function Storyboard({ book, onOpenScene }: Props) {
                     })}
                     {active.lettering.map((item) => {
                       const ord = orderIndex.get(`lettering:${item.id}`);
-                      const label = truncateLabel(item.text, 25);
+                      const label = truncateLabel(item.text, 18);
                       return (
                         <g key={item.id}>
                           <rect
@@ -664,9 +681,16 @@ export function Storyboard({ book, onOpenScene }: Props) {
                     maxLength={400}
                     value={bubbleText}
                     placeholder="Speech, caption, or narration line…"
+                    aria-describedby={draftLetteringIssue ? "storyboard-draft-proof-warn" : undefined}
                     onChange={(e) => setBubbleText(e.target.value)}
                   />
                 </label>
+                {draftLetteringIssue && (
+                  <p id="storyboard-draft-proof-warn" className="storyboard-proof-warn" role="status">
+                    <CircleAlert size={14} />
+                    <span>Comic proof: {draftLetteringIssue}</span>
+                  </p>
+                )}
                 <div className="action-row">
                   <Button type="submit" size="sm" disabled={busy || !bubbleText.trim()}>
                     <MessageSquarePlus size={14} />
@@ -701,21 +725,32 @@ export function Storyboard({ book, onOpenScene }: Props) {
                   <p className="hint">No lettering items on this spread yet.</p>
                 ) : (
                   <ul className="storyboard-list">
-                    {active.lettering.map((item) => (
-                      <li className="storyboard-item" key={item.id}>
-                        <span>
-                          <strong>{item.kind}:</strong> {item.text}
-                        </span>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={busy}
-                          onClick={() => removeLettering(item.id)}
-                        >
-                          Remove
-                        </Button>
-                      </li>
-                    ))}
+                    {active.lettering.map((item) => {
+                      const proofIssue = cbzLetteringIssue(active, item);
+                      return (
+                        <li className="storyboard-item" key={item.id}>
+                          <div className="storyboard-item-copy">
+                            <span>
+                              <strong>{item.kind}:</strong> {item.text}
+                            </span>
+                            {proofIssue && (
+                              <small className="storyboard-item-warn">
+                                <CircleAlert size={12} />
+                                <span>Comic proof: {proofIssue}</span>
+                              </small>
+                            )}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() => removeLettering(item.id)}
+                          >
+                            Remove
+                          </Button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>

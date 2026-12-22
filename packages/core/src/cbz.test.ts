@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bookCbz, type CbzOptions, cbzUnsupported } from "./cbz";
+import { bookCbz, type CbzOptions, cbzLetteringIssue, cbzUnsupported } from "./cbz";
 import type { Spread } from "./layout";
 import { type Snapshot, snapshot } from "./protocol";
 
@@ -718,4 +718,34 @@ test("storyboard preflight explains missing spreads, unsupported glyphs and over
   expect(cbzUnsupported(book)).toMatch(/display/);
   letter.text = "a".repeat(1000);
   expect(cbzUnsupported(book)).toMatch(/fit/);
+});
+
+test("cbzLetteringIssue matches export preflight for picture-book spreads", () => {
+  const spread = makeSpread({ spreadNumber: 1 });
+  spread.kind = "picture-book";
+  spread.page.trim = { width: 420, height: 280 };
+  const bounds = { x: 18, y: 24, width: 90, height: 28 };
+  const tooLong = cbzLetteringIssue(spread, {
+    bounds,
+    text: "Every envelope holds a street we lost.",
+  });
+  expect(tooLong).toMatch(/Lettering will not fit on spread 1/);
+  expect(
+    cbzLetteringIssue(spread, {
+      bounds,
+      text: "Every envelope hides a street.",
+    }),
+  ).toBeNull();
+  expect(
+    cbzLetteringIssue(spread, {
+      bounds,
+      text: "字",
+    }),
+  ).toMatch(/display/);
+  expect(
+    cbzLetteringIssue(spread, {
+      bounds: { x: 400, y: 24, width: 40, height: 28 },
+      text: "Hi.",
+    }),
+  ).toMatch(/fit/);
 });

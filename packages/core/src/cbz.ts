@@ -369,33 +369,46 @@ function geometryError(spread: Spread) {
   return null;
 }
 
+function unsupportedChar(value: string): string | null {
+  for (const char of value) if (!glyphs.has(char) && !/\s/.test(char)) return char;
+  return null;
+}
+
+export function cbzLetteringIssue(
+  spread: Spread,
+  item: { bounds: { x: number; y: number; width: number; height: number }; text: string },
+): string | null {
+  const invalid = geometryError(spread);
+  if (invalid) return invalid;
+  if (unsupportedChar(item.text))
+    return `The proof font cannot display all lettering on spread ${spread.spreadNumber}.`;
+  const scale = pageScale(spread);
+  const b = item.bounds;
+  const width = Math.floor(b.width * scale);
+  if (
+    width < 40 ||
+    b.x < 0 ||
+    b.y < 0 ||
+    b.x + b.width > spread.page.trim.width ||
+    b.y + b.height > spread.page.trim.height ||
+    bubbleLines(item.text, width).length * 14 + 6 > Math.floor(b.height * scale)
+  )
+    return `Lettering will not fit on spread ${spread.spreadNumber}. Split the text into shorter bubbles.`;
+  return null;
+}
+
 export function cbzUnsupported(book: Snapshot): string | null {
   if (!book.spreads?.length) return "Create a spread in Storyboard first.";
-  const unsupported = (value: string) => {
-    for (const char of value) if (!glyphs.has(char) && !/\s/.test(char)) return char;
-    return null;
-  };
-  const char = unsupported(book.project.title);
+  const char = unsupportedChar(book.project.title);
   if (char) return `The proof font cannot display “${char}” in the book title.`;
   for (const spread of book.spreads) {
     const invalid = geometryError(spread);
     if (invalid) return invalid;
-    if (unsupported(spread.title))
+    if (unsupportedChar(spread.title))
       return `The proof font cannot display all characters on spread ${spread.spreadNumber}.`;
-    const scale = pageScale(spread);
-    for (const { bounds: b, text } of spread.lettering) {
-      if (unsupported(text))
-        return `The proof font cannot display all lettering on spread ${spread.spreadNumber}.`;
-      const width = Math.floor(b.width * scale);
-      if (
-        width < 40 ||
-        b.x < 0 ||
-        b.y < 0 ||
-        b.x + b.width > spread.page.trim.width ||
-        b.y + b.height > spread.page.trim.height ||
-        bubbleLines(text, width).length * 14 + 6 > Math.floor(b.height * scale)
-      )
-        return `Lettering will not fit on spread ${spread.spreadNumber}. Split the text into shorter bubbles.`;
+    for (const item of spread.lettering) {
+      const issue = cbzLetteringIssue(spread, item);
+      if (issue) return issue;
     }
   }
   return null;
