@@ -26,13 +26,17 @@ bun run dev
 
 - [Product specification](docs/PRODUCT.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [T3 Code reference & reuse analysis](docs/T3_REFERENCE.md)
 - [Domain model](docs/DOMAIN_MODEL.md)
+- [Creative agent runtime](docs/AGENT_RUNTIME.md)
+- [Bstack creative skills](docs/CREATIVE_SKILLS.md)
+- [Author voice & prose engine](docs/AUTHOR_VOICE.md)
 - [Architectural decisions](docs/DECISIONS.md)
 - [Creative & editorial guardrails](docs/GUARDRAILS.md)
 - [Security model](docs/SECURITY.md)
 - [Testing & verification](docs/TESTING.md)
 - [Roadmap & backlog](docs/ROADMAP.md)
 - [Offline library backup CLI](docs/library.md)
-- [Licenses & attribution](docs/LICENSES.md)
+- [Licenses & attribution](docs/LICENSES.md) ([MIT LICENSE](LICENSE))
 
 Created in [T3 Code](https://t3.codes).

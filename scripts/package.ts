@@ -15,5 +15,6 @@ await createPackage("dist/desktop", `${dest}/resources/app.asar`);
 await cp("dist/sidecar", `${dest}/resources/sidecar`, { recursive: true });
 await copyFile(process.execPath, `${dest}/resources/sidecar/bun`);
 await chmod(`${dest}/resources/sidecar/bun`, 0o755);
+await copyFile("LICENSE", `${dest}/LICENSE`);
 await cp("third-party", `${dest}/third-party`, { recursive: true });
 console.log(`Packaged ${dest}/bookbind`);
