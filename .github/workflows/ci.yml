@@ -22,6 +22,10 @@ jobs:
         run: bun run check
       - name: Package Linux Electron build
         run: bun run package
+      - name: Configure SUID sandbox helper for packaged Electron on Ubuntu 24.04
+        run: |
+          sudo chown root:root release/Bookbind-linux-x64/chrome-sandbox
+          sudo chmod 4755 release/Bookbind-linux-x64/chrome-sandbox
       - name: Install Playwright Chromium for browser E2E
         run: bun x playwright install chromium --with-deps
       - name: Run Chromium and packaged Electron restart E2E
