@@ -7,8 +7,10 @@ import {
   crossBookIssue,
   inheritableCanonEntry,
   seriesCanonConflict,
+  seriesCharacterProgression,
   seriesReport,
   seriesSharedEntity,
+  seriesTimelineIssue,
   seriesVolumeSummary,
 } from "./series";
 
@@ -603,6 +605,8 @@ test("empty series yields an empty, schema-valid report", () => {
   expect(report.conflicts).toEqual([]);
   expect(report.inheritable).toEqual([]);
   expect(report.crossBookIssues).toEqual([]);
+  expect(report.progression).toEqual([]);
+  expect(report.timelineIssues).toEqual([]);
   expect(report.summary).toEqual({
     volumeCount: 0,
     totalWords: 0,
@@ -610,6 +614,7 @@ test("empty series yields an empty, schema-valid report", () => {
     conflictCount: 0,
     inheritableCount: 0,
     crossBookIssueCount: 0,
+    timelineIssueCount: 0,
     truncated: false,
   });
   expect(seriesReport.safeParse(report).success).toBe(true);
@@ -839,4 +844,447 @@ test("schemas enforce strict shapes and bounds", () => {
   const emptyReport = analyzeSeries("Empty", [], uuid());
   expect(seriesReport.safeParse(emptyReport).success).toBe(true);
   expect(seriesReport.safeParse({ ...emptyReport, extra: true }).success).toBe(false);
+});
+
+// ---------------------------------------------------------------------------
+// Per-book timeline progression
+// ---------------------------------------------------------------------------
+
+test("tracks per-book character progression across volumes and flags age regressions", () => {
+  const miraV1 = entry({
+    name: "Mira",
+    status: "locked",
+    facts: [
+      { key: "age", value: "24 years old" },
+      { key: "location", value: "Lantern Pier" },
+    ],
+  });
+  const miraV2 = entry({
+    name: "Mira",
+    status: "approved",
+    facts: [
+      { key: "age", value: "26" },
+      { key: "location", value: "North Harbor" },
+    ],
+  });
+  const miraV3 = entry({
+    name: "Mira",
+    status: "approved",
+    facts: [{ key: "age", value: "21" }],
+  });
+
+  const b1 = book({
+    projectId: fixed("1"),
+    title: "Tide One",
+    canon: [miraV1],
+    scenes: [scene({ text: "Mira waited in Lantern Pier until dawn." })],
+  });
+  const b2 = book({
+    projectId: fixed("2"),
+    title: "Tide Two",
+    canon: [miraV2],
+    scenes: [scene({ text: "Mira stood in North Harbor watching the boats." })],
+  });
+  const b3 = book({
+    projectId: fixed("3"),
+    title: "Tide Three",
+    canon: [miraV3],
+    scenes: [scene({ text: "Mira sat in North Harbor with her satchel." })],
+  });
+
+  const report = analyzeSeries(
+    "Tide Cycle",
+    [
+      { volume: 3, book: b3 },
+      { volume: 1, book: b1 },
+      { volume: 2, book: b2 },
+    ],
+    fixed("3"),
+  );
+
+  expect(report.progression).toHaveLength(1);
+  const arc = at(report.progression, 0);
+  expect(seriesCharacterProgression.safeParse(arc).success).toBe(true);
+  expect(arc.entityName).toBe("Mira");
+  expect(
+    arc.volumes.map((v) => ({ vol: v.volume, ageYears: v.ageYears, last: v.lastLocation })),
+  ).toEqual([
+    { vol: 1, ageYears: 24, last: "Lantern Pier" },
+    { vol: 2, ageYears: 26, last: "North Harbor" },
+    { vol: 3, ageYears: 21, last: "North Harbor" },
+  ]);
+
+  // Vol. 1 -> Vol. 2 aged 24 -> 26, so neither age regression nor location jump fires.
+  // Vol. 2 -> Vol. 3 regressed 26 -> 21, which flags age-regression.
+  expect(report.timelineIssues).toHaveLength(1);
+  const issue = at(report.timelineIssues, 0);
+  expect(seriesTimelineIssue.safeParse(issue).success).toBe(true);
+  expect(issue.kind).toBe("age-regression");
+  expect(issue.fromVolume).toBe(2);
+  expect(issue.toVolume).toBe(3);
+  expect(issue.message).toContain("age 26");
+  expect(issue.message).toContain("age 21");
+  expect(report.summary.timelineIssueCount).toBe(1);
+});
+
+test("ignores unnumbered volumes and approximate age strings for age progression", () => {
+  const v1 = book({
+    projectId: fixed("1"),
+    canon: [
+      entry({ name: "Mira", facts: [{ key: "age", value: "24" }] }),
+      entry({ name: "Rook", facts: [{ key: "age", value: "around 40" }] }),
+    ],
+  });
+  const prequel = book({
+    projectId: fixed("2"),
+    canon: [
+      entry({ name: "Mira", facts: [{ key: "age", value: "16" }] }),
+      entry({ name: "Rook", facts: [{ key: "age", value: "20-25" }] }),
+    ],
+  });
+  const report = analyzeSeries(
+    "Chronicles",
+    [
+      { volume: 1, book: v1 },
+      { volume: null, book: prequel },
+    ],
+    fixed("1"),
+  );
+  expect(report.timelineIssues).toEqual([]);
+  const rook = report.progression.find((p) => p.entityName === "Rook");
+  expect(rook?.volumes.every((v) => v.ageYears === null)).toBe(true);
+});
+
+test("detects cross-volume location jumps and injury resets, and honors travel, healing and time-skip cues", () => {
+  const mira = entry({ name: "Mira", status: "locked" });
+  const endVol1 = scene({
+    sceneId: fixed("a1"),
+    title: "Stormfall",
+    text: "Mira stood in Lantern Pier. Mira broke her wrist on the wet stone.",
+  });
+  const abruptVol2 = scene({
+    sceneId: fixed("b1"),
+    title: "Cold Wake",
+    text: "Mira sat in North Harbor. Mira was uninjured as she sorted the mail.",
+  });
+  const b1 = book({ projectId: fixed("1"), title: "Book One", canon: [mira], scenes: [endVol1] });
+  const b2 = book({ projectId: fixed("2"), title: "Book Two", scenes: [abruptVol2] });
+
+  const abrupt = analyzeSeries(
+    "Harbor",
+    [
+      { volume: 1, book: b1 },
+      { volume: 2, book: b2 },
+    ],
+    fixed("2"),
+  );
+  expect(abrupt.timelineIssues.map((i) => i.kind)).toEqual([
+    "cross-volume-location-jump",
+    "cross-volume-injury-reset",
+  ]);
+  expect(at(abrupt.timelineIssues, 0).fromSceneId).toBe(fixed("a1"));
+  expect(at(abrupt.timelineIssues, 0).toSceneId).toBe(fixed("b1"));
+  expect(at(abrupt.progression, 0).volumes[0]?.endsInjured).toBe(true);
+  expect(at(abrupt.progression, 0).volumes[1]?.endsInjured).toBe(false);
+
+  // Adding a prologue time-skip clears both cross-volume warnings cleanly.
+  const prologue = scene({
+    sceneId: fixed("b0"),
+    title: "Prologue",
+    text: "Months later, winter broke.",
+  });
+  const transitioned = analyzeSeries(
+    "Harbor",
+    [
+      { volume: 1, book: b1 },
+      {
+        volume: 2,
+        book: book({ projectId: fixed("2"), title: "Book Two", scenes: [prologue, abruptVol2] }),
+      },
+    ],
+    fixed("2"),
+  );
+  expect(transitioned.timelineIssues).toEqual([]);
+
+  // Healing inside Vol. 1 before it ends also clears the injury reset.
+  const healedEnd = scene({
+    sceneId: fixed("a2"),
+    title: "Spring",
+    text: "Weeks later, Mira recovered. Mira waited in Lantern Pier.",
+  });
+  const healed = analyzeSeries(
+    "Harbor",
+    [
+      {
+        volume: 1,
+        book: book({
+          projectId: fixed("1"),
+          title: "Book One",
+          canon: [mira],
+          scenes: [endVol1, healedEnd],
+        }),
+      },
+      { volume: 2, book: b2 },
+    ],
+    fixed("2"),
+  );
+  expect(healed.timelineIssues.map((i) => i.kind)).toEqual(["cross-volume-location-jump"]);
+  expect(at(healed.progression, 0).volumes[0]?.endsInjured).toBe(false);
+});
+
+test("handles maximum-length character names in timeline issues without schema failure", () => {
+  const longName = "A".repeat(140);
+  const b1 = book({
+    projectId: fixed("1"),
+    canon: [entry({ name: longName, facts: [{ key: "age", value: "30" }] })],
+  });
+  const b2 = book({
+    projectId: fixed("2"),
+    canon: [entry({ name: longName, facts: [{ key: "age", value: "20" }] })],
+  });
+  const report = analyzeSeries(
+    "LongNames",
+    [
+      { volume: 1, book: b1 },
+      { volume: 2, book: b2 },
+    ],
+    fixed("2"),
+  );
+  expect(report.timelineIssues).toHaveLength(1);
+  expect(seriesReport.safeParse(report).success).toBe(true);
+});
+
+test("honors tail-of-volume travel, multi-location scenes, short vs long prologue skips, and same-scene healing", () => {
+  const mira = entry({ name: "Mira", status: "locked" });
+
+  // Tail-of-volume travel suppresses false location jump.
+  const traveledEnd = book({
+    projectId: fixed("1"),
+    canon: [mira],
+    scenes: [scene({ text: "Mira waited in Lantern Pier. Mira traveled to North Harbor." })],
+  });
+  const harborOpen = book({
+    projectId: fixed("2"),
+    scenes: [scene({ text: "Mira sat in North Harbor." })],
+  });
+  expect(
+    analyzeSeries(
+      "TailTravel",
+      [
+        { volume: 1, book: traveledEnd },
+        { volume: 2, book: harborOpen },
+      ],
+      fixed("2"),
+    ).timelineIssues,
+  ).toEqual([]);
+
+  // Multiple locations in one scene record both first and last accurately.
+  const twoLocs = book({
+    projectId: fixed("1"),
+    canon: [mira],
+    scenes: [scene({ text: "Mira waited in Lantern Pier. Hours later, Mira stood in North Harbor." })],
+  });
+  const twoLocReport = analyzeSeries(
+    "TwoLocs",
+    [
+      { volume: 1, book: twoLocs },
+      { volume: 2, book: harborOpen },
+    ],
+    fixed("2"),
+  );
+  expect(at(twoLocReport.progression, 0).volumes[0]?.firstLocation).toBe("Lantern Pier");
+  expect(at(twoLocReport.progression, 0).volumes[0]?.lastLocation).toBe("North Harbor");
+  expect(twoLocReport.timelineIssues).toEqual([]);
+
+  // Short non-character prologue ("The next morning...") clears location jump but NOT injury reset.
+  const injuredEnd = book({
+    projectId: fixed("1"),
+    canon: [mira],
+    scenes: [scene({ text: "Mira stood in Lantern Pier. Mira broke her wrist." })],
+  });
+  const shortPrologueVol2 = book({
+    projectId: fixed("2"),
+    scenes: [
+      scene({ title: "Prologue", text: "The next morning, snow covered the roofs." }),
+      scene({ title: "Chapter 1", text: "Mira sat in North Harbor. Mira was uninjured." }),
+    ],
+  });
+  const shortPrologue = analyzeSeries(
+    "ShortSkip",
+    [
+      { volume: 1, book: injuredEnd },
+      { volume: 2, book: shortPrologueVol2 },
+    ],
+    fixed("2"),
+  );
+  expect(shortPrologue.timelineIssues.map((i) => i.kind)).toEqual(["cross-volume-injury-reset"]);
+
+  // Plain "recovered" clears injury reset without suppressing a location jump.
+  const recoveredOnlyVol2 = book({
+    projectId: fixed("2"),
+    scenes: [
+      scene({
+        title: "Chapter 1",
+        text: "Mira recovered quickly. Mira sat in North Harbor. Mira was uninjured.",
+      }),
+    ],
+  });
+  const recoveredOnly = analyzeSeries(
+    "RecoveredOnly",
+    [
+      { volume: 1, book: injuredEnd },
+      { volume: 2, book: recoveredOnlyVol2 },
+    ],
+    fixed("2"),
+  );
+  expect(recoveredOnly.timelineIssues.map((i) => i.kind)).toEqual(["cross-volume-location-jump"]);
+
+  // Same-scene injury followed by healing clears endsInjured.
+  const sameSceneHealed = book({
+    projectId: fixed("1"),
+    canon: [mira],
+    scenes: [scene({ text: "Mira broke her wrist in Lantern Pier. Weeks later, she recovered." })],
+  });
+  const uninjuredOpen = book({
+    projectId: fixed("2"),
+    scenes: [
+      scene({ title: "Scene 1", text: "Mira poured tea quietly." }),
+      scene({ title: "Scene 2", text: "Mira walked uninjured past Lantern Pier." }),
+    ],
+  });
+  const sameSceneReport = analyzeSeries(
+    "SameSceneHeal",
+    [
+      { volume: 1, book: sameSceneHealed },
+      { volume: 2, book: uninjuredOpen },
+    ],
+    fixed("2"),
+  );
+  expect(at(sameSceneReport.progression, 0).volumes[0]?.endsInjured).toBe(false);
+  expect(sameSceneReport.timelineIssues).toEqual([]);
+
+  // Multi-scene Vol. 2 opening still catches injury reset in scene 2 when Vol. 1 ended injured.
+  const multiSceneReset = analyzeSeries(
+    "Scene2Reset",
+    [
+      { volume: 1, book: injuredEnd },
+      { volume: 2, book: uninjuredOpen },
+    ],
+    fixed("2"),
+  );
+  expect(multiSceneReset.timelineIssues.map((i) => i.kind)).toEqual(["cross-volume-injury-reset"]);
+});
+
+test("preserves age baseline across duplicate volume numbers and ignores unnumbered books for scene arcs", () => {
+  const v2a = book({
+    projectId: fixed("21"),
+    title: "Vol Two A",
+    createdAt: 10,
+    canon: [entry({ name: "Mira", facts: [{ key: "age", value: "30" }] })],
+  });
+  const v2b = book({
+    projectId: fixed("22"),
+    title: "Vol Two B",
+    createdAt: 20,
+    canon: [entry({ name: "Mira", facts: [{ key: "age", value: "20" }] })],
+  });
+  const v3 = book({
+    projectId: fixed("31"),
+    title: "Vol Three",
+    createdAt: 30,
+    canon: [entry({ name: "Mira", facts: [{ key: "age", value: "25" }] })],
+  });
+  const unnumbered = book({
+    projectId: fixed("99"),
+    title: "Side Story",
+    scenes: [scene({ text: "Mira sat in North Harbor. Mira was uninjured." })],
+  });
+  const v1 = book({
+    projectId: fixed("11"),
+    title: "Vol One",
+    canon: [entry({ name: "Mira" })],
+    scenes: [scene({ text: "Mira stood in Lantern Pier. Mira broke her wrist." })],
+  });
+
+  const report = analyzeSeries(
+    "Dupes",
+    [
+      { volume: 1, book: v1 },
+      { volume: 2, book: v2a },
+      { volume: 2, book: v2b },
+      { volume: 3, book: v3 },
+      { volume: null, book: unnumbered },
+    ],
+    fixed("31"),
+  );
+  // Vol 2a (age 30) -> Vol 3 (age 25) is NOT masked by Vol 2b (age 20);
+  // unnumbered side story never triggers location/injury cross-volume warnings.
+  expect(report.timelineIssues.map((i) => i.kind)).toEqual(["age-regression"]);
+  expect(at(report.timelineIssues, 0).fromVolume).toBe(2);
+  expect(at(report.timelineIssues, 0).toVolume).toBe(3);
+});
+
+test("reports truncation on progression and timeline issue caps and stays fast at 50 volumes", () => {
+  const chars81 = Array.from({ length: 81 }, (_, i) =>
+    entry({ name: `Hero${i}`, facts: [{ key: "age", value: "30" }] }),
+  );
+  const chars81Younger = Array.from({ length: 81 }, (_, i) =>
+    entry({ name: `Hero${i}`, facts: [{ key: "age", value: "20" }] }),
+  );
+  const cappedChars = analyzeSeries(
+    "ManyChars",
+    [
+      { volume: 1, book: book({ projectId: fixed("1"), canon: chars81 }) },
+      { volume: 2, book: book({ projectId: fixed("2"), canon: chars81Younger }) },
+    ],
+    fixed("2"),
+  );
+  expect(cappedChars.progression).toHaveLength(80);
+  expect(cappedChars.timelineIssues).toHaveLength(80);
+  expect(cappedChars.summary.truncated).toBe(true);
+  expect(seriesReport.safeParse(cappedChars).success).toBe(true);
+
+  // Trigger timelineIssues truncation independently (41 characters x 2 regressions = 82 issues > 80).
+  const chars41v1 = Array.from({ length: 41 }, (_, i) =>
+    entry({ name: `Arc${i}`, facts: [{ key: "age", value: "40" }] }),
+  );
+  const chars41v2 = Array.from({ length: 41 }, (_, i) =>
+    entry({ name: `Arc${i}`, facts: [{ key: "age", value: "30" }] }),
+  );
+  const chars41v3 = Array.from({ length: 41 }, (_, i) =>
+    entry({ name: `Arc${i}`, facts: [{ key: "age", value: "20" }] }),
+  );
+  const cappedIssuesOnly = analyzeSeries(
+    "ManyIssues",
+    [
+      { volume: 1, book: book({ projectId: fixed("71"), canon: chars41v1 }) },
+      { volume: 2, book: book({ projectId: fixed("72"), canon: chars41v2 }) },
+      { volume: 3, book: book({ projectId: fixed("73"), canon: chars41v3 }) },
+    ],
+    fixed("73"),
+  );
+  expect(cappedIssuesOnly.progression).toHaveLength(41);
+  expect(cappedIssuesOnly.timelineIssues).toHaveLength(80);
+  expect(cappedIssuesOnly.summary.timelineIssueCount).toBe(80);
+  expect(cappedIssuesOnly.summary.truncated).toBe(true);
+  expect(seriesReport.safeParse(cappedIssuesOnly).success).toBe(true);
+
+  // 50 volumes x 80 characters x 2 scenes must complete comfortably within budget.
+  const fifty = Array.from({ length: 50 }, (_, index) => ({
+    volume: index + 1,
+    book: book({
+      projectId: fixed(String(500 + index)),
+      canon: index === 0 ? chars81.slice(0, 80) : [],
+      scenes: [
+        scene({ text: "The harbor mist rolled across the cobblestones at midnight." }),
+        scene({ text: "Hero0 waited in Lantern Pier while lanterns swayed overhead." }),
+      ],
+    }),
+  }));
+  const start = Date.now();
+  const perf = analyzeSeries("FiftyVols", fifty, fixed("500"));
+  const elapsed = Date.now() - start;
+  expect(perf.volumes).toHaveLength(50);
+  expect(perf.progression).toHaveLength(80);
+  expect(elapsed).toBeLessThan(500);
 });

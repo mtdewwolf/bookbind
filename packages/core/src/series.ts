@@ -3,6 +3,7 @@ import { diagnose, matchExceptions } from "./compiler";
 import type { Canon, Fact } from "./index";
 import { currentCanon, diagnostic, entityKinds, established, fact, id, title, wordCount } from "./index";
 import type { Snapshot } from "./protocol";
+import { clampText, extractVolumeCharacterArcs, type VolumeCharacterArc } from "./timeline";
 
 // ---------------------------------------------------------------------------
 // Deterministic series & shared-universe canon inheritance engine.
@@ -89,6 +90,52 @@ export const seriesSharedEntity = z.strictObject({
 });
 export type SeriesSharedEntity = z.infer<typeof seriesSharedEntity>;
 
+export const seriesTimelineIssueKinds = [
+  "age-regression",
+  "cross-volume-location-jump",
+  "cross-volume-injury-reset",
+] as const;
+export type SeriesTimelineIssueKind = (typeof seriesTimelineIssueKinds)[number];
+
+export const seriesVolumeState = z.strictObject({
+  projectId: id,
+  bookTitle: title,
+  volume: z.int().positive().nullable(),
+  age: z.string().max(40).nullable(),
+  ageYears: z.int().min(0).max(10000).nullable(),
+  canonLocation: z.string().max(120).nullable(),
+  sceneAppearances: z.int().nonnegative(),
+  firstLocation: z.string().max(120).nullable(),
+  lastLocation: z.string().max(120).nullable(),
+  endsInjured: z.boolean(),
+});
+export type SeriesVolumeState = z.infer<typeof seriesVolumeState>;
+
+export const seriesCharacterProgression = z.strictObject({
+  entityName: title,
+  volumes: z.array(seriesVolumeState).min(1).max(50),
+});
+export type SeriesCharacterProgression = z.infer<typeof seriesCharacterProgression>;
+
+export const seriesTimelineIssue = z.strictObject({
+  id: z.string().min(1).max(180),
+  kind: z.enum(seriesTimelineIssueKinds),
+  severity: z.enum(["warning"]),
+  entityName: title,
+  fromProjectId: id,
+  fromBookTitle: title,
+  fromVolume: z.int().positive(),
+  fromSceneId: id.nullable(),
+  toProjectId: id,
+  toBookTitle: title,
+  toVolume: z.int().positive(),
+  toSceneId: id.nullable(),
+  message: z.string().min(1).max(400),
+  evidence: z.string().min(1).max(400),
+  suggestion: z.string().min(1).max(400),
+});
+export type SeriesTimelineIssue = z.infer<typeof seriesTimelineIssue>;
+
 export const seriesReport = z.strictObject({
   seriesName: title,
   volumes: z.array(seriesVolumeSummary).max(50),
@@ -96,6 +143,8 @@ export const seriesReport = z.strictObject({
   conflicts: z.array(seriesCanonConflict).max(80),
   inheritable: z.array(inheritableCanonEntry).max(100),
   crossBookIssues: z.array(crossBookIssue).max(80),
+  progression: z.array(seriesCharacterProgression).max(80),
+  timelineIssues: z.array(seriesTimelineIssue).max(80),
   summary: z.strictObject({
     volumeCount: z.int().nonnegative(),
     totalWords: z.int().nonnegative(),
@@ -103,6 +152,7 @@ export const seriesReport = z.strictObject({
     conflictCount: z.int().nonnegative(),
     inheritableCount: z.int().nonnegative(),
     crossBookIssueCount: z.int().nonnegative(),
+    timelineIssueCount: z.int().nonnegative(),
     /** True when a display limit removed volumes or findings from this report. */
     truncated: z.boolean(),
   }),
@@ -119,7 +169,12 @@ const MAX_CONFLICTS = 80;
 const MAX_CONFLICT_VOLUMES = 20;
 const MAX_INHERITABLE = 100;
 const MAX_CROSS_BOOK_ISSUES = 80;
+const MAX_PROGRESSION = 80;
+const MAX_TIMELINE_ISSUES = 80;
 const MAX_FACTS = 12;
+const MAX_AGE_LABEL = 40;
+const MAX_LOCATION_LABEL = 120;
+const MAX_FIELD = 400;
 
 // ---------------------------------------------------------------------------
 // Normalization helpers
@@ -151,6 +206,28 @@ function authorityRank(status: Canon["status"]): number {
 function establishedStatus(entry: Canon): "approved" | "locked" | null {
   return entry.status === "approved" || entry.status === "locked" ? entry.status : null;
 }
+
+const WHOLE_AGE_PATTERN = /^\s*(\d{1,5})(?:\s*(?:years?\s*old|years?|yrs?\.?|y\/o|yo))?\s*$/i;
+
+/** Parses an explicit whole-number age ("24", "24 years old") while ignoring ranges or approximations. */
+function parseAgeYears(value: string): number | null {
+  const match = WHOLE_AGE_PATTERN.exec(value);
+  if (!match?.[1]) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 10000 ? parsed : null;
+}
+
+function factValue(entry: Canon | undefined, key: string): string | null {
+  if (!entry) return null;
+  const found = entry.facts.find((item) => item.key.toLowerCase() === key);
+  return found ? found.value.trim() : null;
+}
+
+const TIMELINE_ISSUE_RANK: Record<SeriesTimelineIssueKind, number> = {
+  "age-regression": 0,
+  "cross-volume-location-jump": 1,
+  "cross-volume-injury-reset": 2,
+};
 
 // ---------------------------------------------------------------------------
 // Volume ordering and grouping
@@ -451,11 +528,302 @@ export function analyzeSeries(
     }
   }
 
+  // -----------------------------------------------------------------------
+  // Per-book timeline progression: track each established character's age,
+  // locations, appearances and injury state across the ordered volumes, and
+  // flag conservative regressions strictly between ascending numbered books.
+  // -----------------------------------------------------------------------
+
+  interface CharacterTrackMeta {
+    key: string;
+    canonicalId: string;
+    name: string;
+    locked: boolean;
+    byVolume: Map<string, Canon>;
+  }
+
+  const characterGroups: CharacterTrackMeta[] = [];
+  for (const [key, entries] of groups) {
+    const ranked = [...entries].sort(compareAuthority);
+    const canonical = ranked[0];
+    if (canonical?.entry.kind !== "character") continue;
+    const byVolume = new Map<string, Canon>();
+    let locked = false;
+    for (const item of ranked) {
+      if (item.entry.status === "locked") locked = true;
+      if (!byVolume.has(item.volume.projectId)) byVolume.set(item.volume.projectId, item.entry);
+    }
+    characterGroups.push({
+      key,
+      canonicalId: canonical.entry.id,
+      name: canonical.entry.name,
+      locked,
+      byVolume,
+    });
+  }
+
+  // Bound the progression scan deterministically so 50-volume series with
+  // hundreds of minor characters never stall the synchronous series query.
+  characterGroups.sort((a, b) => {
+    if (a.byVolume.size !== b.byVolume.size) return b.byVolume.size - a.byVolume.size;
+    if (a.locked !== b.locked) return a.locked ? -1 : 1;
+    if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+    return a.canonicalId < b.canonicalId ? -1 : a.canonicalId > b.canonicalId ? 1 : 0;
+  });
+  const progressionTruncated = characterGroups.length > MAX_PROGRESSION;
+  const scopedCharacters = characterGroups.slice(0, MAX_PROGRESSION);
+
+  const scopedVolumes = volumes.slice(0, MAX_VOLUMES);
+  const arcsByVolume = new Map<string, Map<string, VolumeCharacterArc>>();
+  for (const volume of scopedVolumes) {
+    const targets = scopedCharacters.map((group) => ({
+      key: group.key,
+      name: group.byVolume.get(volume.projectId)?.name ?? group.name,
+    }));
+    arcsByVolume.set(volume.projectId, extractVolumeCharacterArcs(volume.book.scenes, targets));
+  }
+
+  interface ProgressionEntry {
+    locked: boolean;
+    item: SeriesCharacterProgression;
+  }
+
+  const progressionEntries: ProgressionEntry[] = [];
+  const timelineIssues: SeriesTimelineIssue[] = [];
+  let timelineIssuesTruncated = false;
+
+  const pushTimelineIssue = (issue: SeriesTimelineIssue) => {
+    if (timelineIssues.length >= MAX_TIMELINE_ISSUES) {
+      timelineIssuesTruncated = true;
+      return;
+    }
+    timelineIssues.push(issue);
+  };
+
+  for (const group of scopedCharacters) {
+    interface VolumePoint {
+      volume: Volume;
+      state: SeriesVolumeState;
+      arc: VolumeCharacterArc;
+    }
+
+    const points: VolumePoint[] = [];
+    for (const volume of scopedVolumes) {
+      const canonEntry = group.byVolume.get(volume.projectId);
+      const arc = arcsByVolume.get(volume.projectId)?.get(group.key) ?? {
+        key: group.key,
+        appearances: 0,
+        firstLocation: null,
+        lastLocation: null,
+        hasClosingTravel: false,
+        endsInjured: false,
+        lastInjury: null,
+        firstUninjured: null,
+      };
+      if (!canonEntry && arc.appearances === 0) continue;
+
+      const rawAge = factValue(canonEntry, "age");
+      const rawCanonLocation = factValue(canonEntry, "location");
+      const state: SeriesVolumeState = {
+        projectId: volume.projectId,
+        bookTitle: volume.bookTitle,
+        volume: volume.volume,
+        age: rawAge ? clampText(rawAge, MAX_AGE_LABEL) : null,
+        ageYears: rawAge ? parseAgeYears(rawAge) : null,
+        canonLocation: rawCanonLocation ? clampText(rawCanonLocation, MAX_LOCATION_LABEL) : null,
+        sceneAppearances: arc.appearances,
+        firstLocation: arc.firstLocation ? arc.firstLocation.raw : null,
+        lastLocation: arc.lastLocation ? arc.lastLocation.raw : null,
+        endsInjured: arc.endsInjured,
+      };
+      points.push({ volume, state, arc });
+    }
+
+    if (points.length === 0) continue;
+    progressionEntries.push({
+      locked: group.locked,
+      item: {
+        entityName: group.name,
+        volumes: points.map((point) => point.state),
+      },
+    });
+
+    // Compare consecutive strictly ascending numbered volumes. Unnumbered
+    // volumes have no declared chronology and are skipped. When multiple books
+    // share the same volume number, keep the highest age (for age regression)
+    // and the first ordered book (for scene arcs) so duplicate numbers never
+    // mask a later regression.
+    type NumberedPoint = VolumePoint & { state: SeriesVolumeState & { volume: number } };
+    const numbered = points.filter((point): point is NumberedPoint => point.state.volume !== null);
+
+    const agedByVolume: NumberedPoint[] = [];
+    for (const point of numbered) {
+      if (point.state.ageYears === null) continue;
+      const last = agedByVolume[agedByVolume.length - 1];
+      if (last && last.state.volume === point.state.volume) {
+        if (last.state.ageYears !== null && point.state.ageYears > last.state.ageYears) {
+          agedByVolume[agedByVolume.length - 1] = point;
+        }
+      } else {
+        agedByVolume.push(point);
+      }
+    }
+    for (let index = 0; index < agedByVolume.length - 1; index++) {
+      const prev = agedByVolume[index];
+      const next = agedByVolume[index + 1];
+      if (
+        !prev ||
+        !next ||
+        prev.state.ageYears === null ||
+        next.state.ageYears === null ||
+        next.state.volume <= prev.state.volume
+      )
+        continue;
+      if (next.state.ageYears < prev.state.ageYears) {
+        pushTimelineIssue({
+          id: `age-regression:${group.canonicalId}:${prev.volume.projectId}:${next.volume.projectId}`,
+          kind: "age-regression",
+          severity: "warning",
+          entityName: group.name,
+          fromProjectId: prev.volume.projectId,
+          fromBookTitle: prev.volume.bookTitle,
+          fromVolume: prev.state.volume,
+          fromSceneId: null,
+          toProjectId: next.volume.projectId,
+          toBookTitle: next.volume.bookTitle,
+          toVolume: next.state.volume,
+          toSceneId: null,
+          message: clampText(
+            `${group.name} is age ${prev.state.ageYears} in Vol. ${prev.state.volume} (“${prev.volume.bookTitle}”) but age ${next.state.ageYears} in Vol. ${next.state.volume} (“${next.volume.bookTitle}”).`,
+            MAX_FIELD,
+          ),
+          evidence: clampText(
+            `Vol. ${prev.state.volume} “${prev.volume.bookTitle}”: age = ${prev.state.age ?? prev.state.ageYears} | Vol. ${next.state.volume} “${next.volume.bookTitle}”: age = ${next.state.age ?? next.state.ageYears}`,
+            MAX_FIELD,
+          ),
+          suggestion: clampText(
+            `Confirm whether Vol. ${next.state.volume} is a prequel or flashback, or reconcile ${group.name}'s age across the volumes.`,
+            MAX_FIELD,
+          ),
+        });
+      }
+    }
+
+    const withScenesByVolume: NumberedPoint[] = [];
+    for (const point of numbered) {
+      if (point.arc.appearances === 0) continue;
+      const last = withScenesByVolume[withScenesByVolume.length - 1];
+      if (!last || last.state.volume !== point.state.volume) {
+        withScenesByVolume.push(point);
+      }
+    }
+    for (let index = 0; index < withScenesByVolume.length - 1; index++) {
+      const prev = withScenesByVolume[index];
+      const next = withScenesByVolume[index + 1];
+      if (!prev || !next || next.state.volume <= prev.state.volume) continue;
+
+      const agedBetween =
+        prev.state.ageYears !== null &&
+        next.state.ageYears !== null &&
+        next.state.ageYears > prev.state.ageYears;
+
+      if (
+        !agedBetween &&
+        !prev.arc.hasClosingTravel &&
+        prev.arc.lastLocation &&
+        next.arc.firstLocation &&
+        prev.arc.lastLocation.normalized !== next.arc.firstLocation.normalized &&
+        !next.arc.firstLocation.hasOpeningTransition
+      ) {
+        pushTimelineIssue({
+          id: `cross-volume-location-jump:${group.canonicalId}:${prev.volume.projectId}:${next.volume.projectId}`,
+          kind: "cross-volume-location-jump",
+          severity: "warning",
+          entityName: group.name,
+          fromProjectId: prev.volume.projectId,
+          fromBookTitle: prev.volume.bookTitle,
+          fromVolume: prev.state.volume,
+          fromSceneId: prev.arc.lastLocation.sceneId,
+          toProjectId: next.volume.projectId,
+          toBookTitle: next.volume.bookTitle,
+          toVolume: next.state.volume,
+          toSceneId: next.arc.firstLocation.sceneId,
+          message: clampText(
+            `${group.name} ends Vol. ${prev.state.volume} in ${prev.arc.lastLocation.raw} but opens Vol. ${next.state.volume} in ${next.arc.firstLocation.raw} without a travel or time-skip cue.`,
+            MAX_FIELD,
+          ),
+          evidence: clampText(
+            `Vol. ${prev.state.volume} “${prev.arc.lastLocation.sceneTitle}”: ${prev.arc.lastLocation.sentence.trim()} | Vol. ${next.state.volume} “${next.arc.firstLocation.sceneTitle}”: ${next.arc.firstLocation.sentence.trim()}`,
+            MAX_FIELD,
+          ),
+          suggestion: clampText(
+            `Add a travel or time-skip transition at the start of Vol. ${next.state.volume}, or update ${group.name}'s age or location between volumes.`,
+            MAX_FIELD,
+          ),
+        });
+      }
+
+      if (
+        !agedBetween &&
+        prev.arc.endsInjured &&
+        prev.arc.lastInjury &&
+        next.arc.firstUninjured &&
+        !next.arc.firstUninjured.hasOpeningHealingCue
+      ) {
+        pushTimelineIssue({
+          id: `cross-volume-injury-reset:${group.canonicalId}:${prev.volume.projectId}:${next.volume.projectId}`,
+          kind: "cross-volume-injury-reset",
+          severity: "warning",
+          entityName: group.name,
+          fromProjectId: prev.volume.projectId,
+          fromBookTitle: prev.volume.bookTitle,
+          fromVolume: prev.state.volume,
+          fromSceneId: prev.arc.lastInjury.sceneId,
+          toProjectId: next.volume.projectId,
+          toBookTitle: next.volume.bookTitle,
+          toVolume: next.state.volume,
+          toSceneId: next.arc.firstUninjured.sceneId,
+          message: clampText(
+            `${group.name} ends Vol. ${prev.state.volume} injured but appears uninjured at the start of Vol. ${next.state.volume} without a healing or time-skip cue.`,
+            MAX_FIELD,
+          ),
+          evidence: clampText(
+            `Vol. ${prev.state.volume} “${prev.arc.lastInjury.sceneTitle}”: ${prev.arc.lastInjury.sentence.trim()} | Vol. ${next.state.volume} “${next.arc.firstUninjured.sceneTitle}”: ${next.arc.firstUninjured.sentence.trim()}`,
+            MAX_FIELD,
+          ),
+          suggestion: clampText(
+            `Show ${group.name}'s recovery or add a time-skip cue at the start of Vol. ${next.state.volume}.`,
+            MAX_FIELD,
+          ),
+        });
+      }
+    }
+  }
+
+  progressionEntries.sort((a, b) => {
+    if (a.item.volumes.length !== b.item.volumes.length)
+      return b.item.volumes.length - a.item.volumes.length;
+    if (a.locked !== b.locked) return a.locked ? -1 : 1;
+    if (a.item.entityName !== b.item.entityName) return a.item.entityName < b.item.entityName ? -1 : 1;
+    return 0;
+  });
+
+  timelineIssues.sort((a, b) => {
+    if (a.fromVolume !== b.fromVolume) return a.fromVolume - b.fromVolume;
+    if (a.toVolume !== b.toVolume) return a.toVolume - b.toVolume;
+    if (TIMELINE_ISSUE_RANK[a.kind] !== TIMELINE_ISSUE_RANK[b.kind])
+      return TIMELINE_ISSUE_RANK[a.kind] - TIMELINE_ISSUE_RANK[b.kind];
+    if (a.entityName !== b.entityName) return a.entityName < b.entityName ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+
   const reportVolumes = volumeSummaries.slice(0, MAX_VOLUMES);
   const reportShared = sharedEntities.slice(0, MAX_SHARED_ENTITIES);
   const reportConflicts = conflicts.slice(0, MAX_CONFLICTS);
   const reportInheritable = inheritable.map((candidate) => candidate.item);
   const reportIssues = crossBookIssues.slice(0, MAX_CROSS_BOOK_ISSUES);
+  const reportProgression = progressionEntries.slice(0, MAX_PROGRESSION).map((entry) => entry.item);
+  const reportTimelineIssues = timelineIssues.slice(0, MAX_TIMELINE_ISSUES);
 
   // Say so whenever a limit hid something. The issue scan stops at its cap, so
   // reaching it exactly means later scenes were never compared.
@@ -464,7 +832,11 @@ export function analyzeSeries(
     sharedEntities.length > MAX_SHARED_ENTITIES ||
     conflicts.length > MAX_CONFLICTS ||
     inheritableSources.length > MAX_INHERITABLE ||
-    crossBookIssues.length >= MAX_CROSS_BOOK_ISSUES;
+    crossBookIssues.length >= MAX_CROSS_BOOK_ISSUES ||
+    progressionTruncated ||
+    progressionEntries.length > MAX_PROGRESSION ||
+    timelineIssuesTruncated ||
+    timelineIssues.length > MAX_TIMELINE_ISSUES;
 
   const report: SeriesReport = {
     seriesName,
@@ -473,6 +845,8 @@ export function analyzeSeries(
     conflicts: reportConflicts,
     inheritable: reportInheritable,
     crossBookIssues: reportIssues,
+    progression: reportProgression,
+    timelineIssues: reportTimelineIssues,
     summary: {
       volumeCount: reportVolumes.length,
       totalWords: reportVolumes.reduce((total, volume) => total + volume.wordCount, 0),
@@ -480,6 +854,7 @@ export function analyzeSeries(
       conflictCount: reportConflicts.length,
       inheritableCount: reportInheritable.length,
       crossBookIssueCount: reportIssues.length,
+      timelineIssueCount: reportTimelineIssues.length,
       truncated,
     },
   };

@@ -1,7 +1,7 @@
 import { buildStoryMap } from "@bookbind/core/graph";
 import { buildThreadLineage, summarizeThreadContext } from "@bookbind/core/lineage";
 import type { Snapshot } from "@bookbind/core/protocol";
-import type { SeriesReport } from "@bookbind/core/series";
+import type { SeriesReport, SeriesTimelineIssueKind } from "@bookbind/core/series";
 import { analyzeTimelineContinuity } from "@bookbind/core/timeline";
 import { ArrowRight, BookCheck, CircleAlert, GitBranch, Layers, Network, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -9,6 +9,12 @@ import { useAction } from "../common";
 import { read, session } from "../session";
 import { Button } from "../ui/button";
 import "./StoryMap.css";
+
+const TIMELINE_ISSUE_LABELS: Record<SeriesTimelineIssueKind, string> = {
+  "age-regression": "age regression",
+  "cross-volume-location-jump": "location jump",
+  "cross-volume-injury-reset": "injury reset",
+};
 
 type Props = {
   book: Snapshot;
@@ -225,6 +231,112 @@ export function StoryMap({
                         {issue.diagnostic.severity} · {Math.round(issue.diagnostic.confidence * 100)}%
                         confidence · {issue.diagnostic.resolution}
                       </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+
+            {series.timelineIssues.length > 0 && (
+              <>
+                <div className="story-map-section-head">
+                  <h4>Cross-volume timeline progression ({series.timelineIssues.length})</h4>
+                  <span className="hint">
+                    Deterministic age, location, and injury transitions across numbered volumes.
+                  </span>
+                </div>
+                <ul className="story-map-timeline">
+                  {series.timelineIssues.map((issue) => (
+                    <li className="story-map-scene" key={issue.id}>
+                      <div className="story-map-scene-head">
+                        <div className="story-map-scene-title">
+                          <span className="story-map-chip">
+                            Vol. {issue.fromVolume} → Vol. {issue.toVolume}
+                          </span>
+                          <span className="story-map-chip">{TIMELINE_ISSUE_LABELS[issue.kind]}</span>
+                          <strong>{issue.entityName}</strong>
+                        </div>
+                        <div className="action-row">
+                          {issue.fromProjectId === book.project.id && issue.fromSceneId && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => issue.fromSceneId && onOpenScene(issue.fromSceneId)}
+                            >
+                              Open scene
+                              <ArrowRight size={14} />
+                            </Button>
+                          )}
+                          {issue.toProjectId === book.project.id && issue.toSceneId ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => issue.toSceneId && onOpenScene(issue.toSceneId)}
+                            >
+                              Open scene
+                              <ArrowRight size={14} />
+                            </Button>
+                          ) : issue.toProjectId !== book.project.id ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => run(() => onOpenBook(issue.toProjectId))}
+                            >
+                              Open book
+                              <ArrowRight size={14} />
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <p className="story-map-excerpt">{issue.message}</p>
+                      <blockquote className="series-evidence">{issue.evidence}</blockquote>
+                      <p className="hint">{issue.suggestion}</p>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+
+            {series.volumes.length >= 2 && series.progression.length > 0 && (
+              <>
+                <div className="story-map-section-head">
+                  <h4>Character progression across volumes ({series.progression.length})</h4>
+                  <span className="hint">
+                    Tracked age, locations, appearances, and injury state by volume.
+                  </span>
+                </div>
+                <ul className="story-map-timeline">
+                  {series.progression.map((arc) => (
+                    <li className="story-map-scene" key={arc.entityName}>
+                      <div className="story-map-scene-head">
+                        <div className="story-map-scene-title">
+                          <strong>{arc.entityName}</strong>
+                          <span className="hint">
+                            {arc.volumes.length} {arc.volumes.length === 1 ? "volume" : "volumes"}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="story-map-facts">
+                        {arc.volumes.map((step) => {
+                          const parts: string[] = [];
+                          if (step.age) parts.push(`age ${step.age}`);
+                          const place = step.lastLocation ?? step.canonLocation;
+                          if (place) parts.push(place);
+                          if (step.endsInjured) parts.push("injured");
+                          if (step.sceneAppearances > 0)
+                            parts.push(
+                              `${step.sceneAppearances} ${step.sceneAppearances === 1 ? "scene" : "scenes"}`,
+                            );
+                          const label = step.volume !== null ? `Vol. ${step.volume}` : step.bookTitle;
+                          return (
+                            <span className="story-map-chip" key={step.projectId}>
+                              {label}
+                              {parts.length > 0 ? `: ${parts.join(" · ")}` : ""}
+                            </span>
+                          );
+                        })}
+                      </div>
                     </li>
                   ))}
                 </ul>

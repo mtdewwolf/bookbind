@@ -267,6 +267,11 @@ function uninjuredRegex(name: string): RegExp {
   return new RegExp(`${N}${B}\\s+${UNINJURED_VERBS}\\s+(?:away\\s+)?(uninjured)(?!${NAME_CHAR})`, "gu");
 }
 
+const SHORT_TIME_SKIP_CUE =
+  /\b(?:hours?\s+later|days?\s+later|next\s+morning|next\s+day|later\s+that|meanwhile)\b/i;
+
+const LONG_TIME_SKIP_CUE = /\b(?:weeks?\s+later|months?\s+later|years?\s+later)\b/i;
+
 const HEALING_CUE =
   /\b(?:heal(?:ed|s|ing)?|recover(?:ed|s|ing)?|weeks?\s+later|months?\s+later|years?\s+later)\b/i;
 
@@ -280,7 +285,7 @@ const UNINJURED_WORD = /\buninjured\b/i;
 // Text helpers
 // ---------------------------------------------------------------------------
 
-function clampText(value: string, max: number): string {
+export function clampText(value: string, max: number): string {
   const collapsed = value.replace(/\s+/g, " ").trim();
   if (collapsed.length <= max) return collapsed;
   if (max <= 0) return "";
@@ -300,6 +305,7 @@ interface LocationMatch {
   raw: string;
   normalized: string;
   sentence: string;
+  end: number;
 }
 
 function extractLocation(text: string, quoted: Uint8Array, locationRe: RegExp): LocationMatch | null {
@@ -315,14 +321,43 @@ function extractLocation(text: string, quoted: Uint8Array, locationRe: RegExp): 
       raw: captured,
       normalized: normalizePlace(captured),
       sentence,
+      end: match.index + match[0].length,
     };
   }
   return null;
 }
 
+function extractAllLocations(
+  text: string,
+  quoted: Uint8Array,
+  locationRe: RegExp,
+): { first: LocationMatch; last: LocationMatch } | null {
+  let first: LocationMatch | null = null;
+  let last: LocationMatch | null = null;
+  for (const match of text.matchAll(locationRe)) {
+    const captured = match[1];
+    if (captured === undefined) continue;
+    if (quoted[match.index]) continue;
+    const from = match.index + match[0].lastIndexOf(captured);
+    if (isGuarded(text, match.index, from, match.index + match[0].length)) continue;
+    const sentence = sentenceAt(text, from);
+    if (LOCATION_GUARD.test(sentence)) continue;
+    const item: LocationMatch = {
+      raw: captured,
+      normalized: normalizePlace(captured),
+      sentence,
+      end: match.index + match[0].length,
+    };
+    if (first === null) first = item;
+    last = item;
+  }
+  return first && last ? { first, last } : null;
+}
+
 interface InjuryMatch {
   phrase: string;
   sentence: string;
+  end: number;
 }
 
 function firstCapture(match: RegExpExecArray): string | undefined {
@@ -343,13 +378,20 @@ function extractInjury(text: string, quoted: Uint8Array, injuryRe: RegExp): Inju
     return {
       phrase: captured,
       sentence: sentenceAt(text, from),
+      end: match.index + match[0].length,
     };
   }
   return null;
 }
 
-function extractUninjured(text: string, quoted: Uint8Array, uninjuredRe: RegExp): InjuryMatch | null {
+function extractUninjured(
+  text: string,
+  quoted: Uint8Array,
+  uninjuredRe: RegExp,
+  afterOffset = 0,
+): InjuryMatch | null {
   for (const match of text.matchAll(uninjuredRe)) {
+    if (match.index < afterOffset) continue;
     const captured = match[1];
     if (captured === undefined) continue;
     if (quoted[match.index]) continue;
@@ -358,6 +400,7 @@ function extractUninjured(text: string, quoted: Uint8Array, uninjuredRe: RegExp)
     return {
       phrase: captured,
       sentence: sentenceAt(text, from),
+      end: match.index + match[0].length,
     };
   }
   return null;
@@ -378,8 +421,199 @@ interface SceneInfo {
   quoted: Uint8Array;
   hasTravelCue: boolean;
   hasHealingCue: boolean;
+  hasShortTimeSkipCue: boolean;
+  hasLongTimeSkipCue: boolean;
   hasInjuryWord: boolean;
   hasUninjuredWord: boolean;
+}
+
+export interface VolumeLocationEvidence {
+  sceneId: string;
+  order: number;
+  sceneTitle: string;
+  raw: string;
+  normalized: string;
+  sentence: string;
+  hasOpeningTransition: boolean;
+}
+
+export interface VolumeInjuryEvidence {
+  sceneId: string;
+  order: number;
+  sceneTitle: string;
+  sentence: string;
+  hasOpeningHealingCue: boolean;
+}
+
+export interface VolumeCharacterArc {
+  key: string;
+  appearances: number;
+  firstLocation: VolumeLocationEvidence | null;
+  lastLocation: Omit<VolumeLocationEvidence, "hasOpeningTransition"> | null;
+  hasClosingTravel: boolean;
+  endsInjured: boolean;
+  lastInjury: Omit<VolumeInjuryEvidence, "hasOpeningHealingCue"> | null;
+  firstUninjured: VolumeInjuryEvidence | null;
+}
+
+function indexScenes(bookScenes: readonly Scene[]): SceneInfo[] {
+  return bookScenes.map((scene, index) => ({
+    scene,
+    order: index + 1,
+    text: scene.doc.text,
+    quoted: quotedRanges(scene.doc.text),
+    hasTravelCue: TRAVEL_CUE.test(scene.doc.text),
+    hasHealingCue: HEALING_CUE.test(scene.doc.text),
+    hasShortTimeSkipCue: SHORT_TIME_SKIP_CUE.test(scene.doc.text),
+    hasLongTimeSkipCue: LONG_TIME_SKIP_CUE.test(scene.doc.text),
+    hasInjuryWord: INJURY_WORD.test(scene.doc.text),
+    hasUninjuredWord: UNINJURED_WORD.test(scene.doc.text),
+  }));
+}
+
+/** Longest apostrophe-free segment of a name, used as a fast exact substring prefilter. */
+function fastNameProbe(name: string): string {
+  let best = "";
+  for (const part of name.split(/['’]/)) {
+    if (part.length > best.length) best = part;
+  }
+  return best;
+}
+
+/**
+ * Extracts deterministic per-character location and injury endpoints across
+ * one volume's ordered scenes, reusing the timeline compiler's exact rules.
+ */
+export function extractVolumeCharacterArcs(
+  bookScenes: readonly Scene[],
+  targets: readonly { key: string; name: string }[],
+): Map<string, VolumeCharacterArc> {
+  const result = new Map<string, VolumeCharacterArc>();
+  if (targets.length === 0) return result;
+  const scenes = indexScenes(bookScenes);
+
+  for (const target of targets) {
+    const probe = fastNameProbe(target.name);
+    const { presence } = nameAffixes(target.name);
+    let locationRe: RegExp | null = null;
+    let injuryRe: RegExp | null = null;
+    let uninjuredRe: RegExp | null = null;
+
+    let appearances = 0;
+    let sawGlobalTimeSkip = false;
+    let sawGlobalLongTimeSkip = false;
+    let sawCharacterTravel = false;
+    let sawCharacterHealing = false;
+    let sawInjuryInVolume = false;
+    let firstLocation: VolumeLocationEvidence | null = null;
+    let lastLocation: Omit<VolumeLocationEvidence, "hasOpeningTransition"> | null = null;
+    let hasClosingTravel = false;
+    let endsInjured = false;
+    let lastInjury: Omit<VolumeInjuryEvidence, "hasOpeningHealingCue"> | null = null;
+    let firstUninjured: VolumeInjuryEvidence | null = null;
+
+    for (const sceneInfo of scenes) {
+      if (sceneInfo.hasShortTimeSkipCue || sceneInfo.hasLongTimeSkipCue) sawGlobalTimeSkip = true;
+      if (sceneInfo.hasLongTimeSkipCue) sawGlobalLongTimeSkip = true;
+      if (lastLocation !== null && (sceneInfo.hasShortTimeSkipCue || sceneInfo.hasLongTimeSkipCue)) {
+        hasClosingTravel = true;
+      }
+
+      const { text, quoted, order, scene } = sceneInfo;
+      if (probe && !text.includes(probe)) continue;
+      if (!presence.test(text)) continue;
+
+      appearances++;
+      if (sceneInfo.hasTravelCue || sceneInfo.hasLongTimeSkipCue) sawCharacterTravel = true;
+      if (sceneInfo.hasHealingCue) sawCharacterHealing = true;
+
+      if (locationRe === null) locationRe = locationRegex(target.name);
+      const foundLocations = extractAllLocations(text, quoted, locationRe);
+      if (foundLocations) {
+        const { first, last } = foundLocations;
+        if (firstLocation === null) {
+          firstLocation = {
+            sceneId: scene.sceneId,
+            order,
+            sceneTitle: scene.title,
+            raw: clampText(first.raw, MAX_LOCATION),
+            normalized: first.normalized,
+            sentence: first.sentence,
+            hasOpeningTransition: sawGlobalTimeSkip || sawCharacterTravel,
+          };
+        }
+        lastLocation = {
+          sceneId: scene.sceneId,
+          order,
+          sceneTitle: scene.title,
+          raw: clampText(last.raw, MAX_LOCATION),
+          normalized: last.normalized,
+          sentence: last.sentence,
+        };
+        const tail = text.slice(last.end);
+        hasClosingTravel = TRAVEL_CUE.test(tail) || LONG_TIME_SKIP_CUE.test(tail);
+      } else if (lastLocation !== null && sceneInfo.hasTravelCue) {
+        hasClosingTravel = true;
+      }
+
+      let injury: InjuryMatch | null = null;
+      if (sceneInfo.hasInjuryWord) {
+        if (injuryRe === null) injuryRe = injuryRegex(target.name);
+        injury = extractInjury(text, quoted, injuryRe);
+      }
+      let uninjured: InjuryMatch | null = null;
+      if (sceneInfo.hasUninjuredWord) {
+        if (uninjuredRe === null) uninjuredRe = uninjuredRegex(target.name);
+        uninjured = extractUninjured(text, quoted, uninjuredRe);
+      }
+
+      if (!sawInjuryInVolume && firstUninjured === null && !injury && uninjured) {
+        firstUninjured = {
+          sceneId: scene.sceneId,
+          order,
+          sceneTitle: scene.title,
+          sentence: uninjured.sentence,
+          hasOpeningHealingCue: sawGlobalLongTimeSkip || sawCharacterHealing,
+        };
+      }
+
+      if (injury) {
+        sawInjuryInVolume = true;
+        const afterInjury = text.slice(injury.end);
+        const uninjuredAfter =
+          uninjuredRe !== null && extractUninjured(text, quoted, uninjuredRe, injury.end) !== null;
+        const healedAfter = uninjuredAfter || HEALING_CUE.test(afterInjury);
+        if (healedAfter) {
+          endsInjured = false;
+          lastInjury = null;
+        } else {
+          endsInjured = true;
+          lastInjury = {
+            sceneId: scene.sceneId,
+            order,
+            sceneTitle: scene.title,
+            sentence: injury.sentence,
+          };
+        }
+      } else if (uninjured || sceneInfo.hasHealingCue) {
+        endsInjured = false;
+        lastInjury = null;
+      }
+    }
+
+    result.set(target.key, {
+      key: target.key,
+      appearances,
+      firstLocation,
+      lastLocation,
+      hasClosingTravel,
+      endsInjured,
+      lastInjury,
+      firstUninjured,
+    });
+  }
+
+  return result;
 }
 
 interface CompiledCharacter {
@@ -438,16 +672,7 @@ export function analyzeTimelineContinuity(book: Snapshot): TimelineReport {
     .filter((entry) => established(entry) && entry.kind === "character")
     .sort(compareCharacters);
 
-  const scenes: SceneInfo[] = book.scenes.map((scene, index) => ({
-    scene,
-    order: index + 1,
-    text: scene.doc.text,
-    quoted: quotedRanges(scene.doc.text),
-    hasTravelCue: TRAVEL_CUE.test(scene.doc.text),
-    hasHealingCue: HEALING_CUE.test(scene.doc.text),
-    hasInjuryWord: INJURY_WORD.test(scene.doc.text),
-    hasUninjuredWord: UNINJURED_WORD.test(scene.doc.text),
-  }));
+  const scenes = indexScenes(book.scenes);
 
   const compiled: CompiledCharacter[] = characters.map((entity) => {
     const { presence } = nameAffixes(entity.name);

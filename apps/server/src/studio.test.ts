@@ -725,3 +725,54 @@ test("a series with over fifty volumes always analyzes the requested target and 
   expect(result?.summary.truncated).toBe(true);
   expect(result?.volumes.length).toBe(50);
 });
+test("series query tracks per-book character progression and clears cross-volume warnings with a transition", async () => {
+  const { studio, send, source, target, report } = await volumes();
+  await send({
+    type: "scene.create",
+    projectId: source,
+    title: "Storm Pier",
+    doc: {
+      text: "Mira Rose waited in Lantern Pier. Mira Rose broke her wrist on the rail.",
+      marks: [],
+    },
+  });
+  const opening = await send({
+    type: "scene.create",
+    projectId: target,
+    title: "Cold Wake",
+    doc: {
+      text: "Mira Rose sat in North Harbor. Mira Rose was uninjured at the desk.",
+      marks: [],
+    },
+  });
+
+  const before = await report();
+  expect(before?.progression).toHaveLength(1);
+  expect(
+    before?.progression[0]?.volumes.map((v) => ({ vol: v.volume, injured: v.endsInjured })),
+  ).toEqual([
+    { vol: 1, injured: true },
+    { vol: 2, injured: false },
+  ]);
+  expect(before?.timelineIssues.map((i) => i.kind)).toEqual([
+    "cross-volume-location-jump",
+    "cross-volume-injury-reset",
+  ]);
+  expect(before?.summary.timelineIssueCount).toBe(2);
+
+  const head = studio.library.head(target, opening.id);
+  await send({
+    type: "scene.save",
+    projectId: target,
+    sceneId: head.sceneId,
+    baseId: head.id,
+    title: "Cold Wake",
+    doc: {
+      text: "Months later, Mira Rose arrived and sat in North Harbor. Mira Rose was uninjured at the desk.",
+      marks: [],
+    },
+  });
+  const after = await report();
+  expect(after?.timelineIssues).toEqual([]);
+  expect(after?.summary.timelineIssueCount).toBe(0);
+});
