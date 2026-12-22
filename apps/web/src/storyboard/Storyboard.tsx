@@ -1,6 +1,9 @@
 import { currentCanon, established } from "@bookbind/core";
+import { encodeBase64Bytes, inspectRaster, MAX_ARTWORK_BYTES } from "@bookbind/core/artwork";
 import { cbzLetteringIssue } from "@bookbind/core/cbz";
 import {
+  type AssetOrigin,
+  assetOrigins,
   type LetteringItem,
   letteringKinds,
   preflightSpread,
@@ -15,15 +18,16 @@ import {
   ArrowRight,
   BookCheck,
   CircleAlert,
+  ImagePlus,
   LayoutGrid,
   MessageSquarePlus,
   Plus,
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAction } from "../common";
-import { session } from "../session";
+import { read, session } from "../session";
 import { Button } from "../ui/button";
 import "./Storyboard.css";
 
@@ -85,9 +89,94 @@ export function Storyboard({ book, onOpenScene }: Props) {
   const [bubbleKind, setBubbleKind] = useState<LetteringItem["kind"]>("dialogue");
   const [bubblePanelId, setBubblePanelId] = useState<string>("");
   const [bubbleSpeakerId, setBubbleSpeakerId] = useState<string>("");
+  const [artLabel, setArtLabel] = useState("");
+  const [artPanelId, setArtPanelId] = useState<string>("");
+  const [artOrigin, setArtOrigin] = useState<AssetOrigin>("author-original");
+  const [artCreator, setArtCreator] = useState("Author");
+  const [artCleared, setArtCleared] = useState(true);
+  const [artFile, setArtFile] = useState<{ name: string; dataBase64: string; summary: string } | null>(
+    null,
+  );
+  const [artError, setArtError] = useState<string | null>(null);
+  const [artUrls, setArtUrls] = useState<Record<string, string>>({});
+  const fetchedArtRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const projectIdRef = useRef(book.project.id);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const clipPrefix = useId();
   const { run, busy } = useAction();
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Evict cached base64 artwork previews when switching books.
+  useEffect(() => {
+    projectIdRef.current = book.project.id;
+    fetchedArtRef.current.clear();
+    setArtUrls({});
+  }, [book.project.id]);
+
+  // Evict removed artwork previews when no spread in the book references them anymore.
+  const bookAssetHashes = useMemo(() => {
+    const hashes = new Set<string>();
+    for (const spread of spreads) {
+      for (const asset of spread.assets) hashes.add(`${book.project.id}:${asset.source.contentHash}`);
+    }
+    return hashes;
+  }, [book.project.id, spreads]);
+  const bookAssetKey = Array.from(bookAssetHashes).sort().join(",");
+  useEffect(() => {
+    void bookAssetKey;
+    for (const key of Array.from(fetchedArtRef.current)) {
+      if (!bookAssetHashes.has(key)) fetchedArtRef.current.delete(key);
+    }
+    setArtUrls((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [key, url] of Object.entries(prev)) {
+        if (bookAssetHashes.has(key)) next[key] = url;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [bookAssetKey, bookAssetHashes]);
+
   const active = spreads.find((item) => item.id === selectedId) ?? spreads[0];
+  const activeAssetKey = active
+    ? `${book.project.id}|${Array.from(new Set(active.assets.map((asset) => asset.source.contentHash)))
+        .sort()
+        .join(",")}`
+    : "";
+  useEffect(() => {
+    if (!activeAssetKey) return;
+    const [projectId, rawHashes] = activeAssetKey.split("|");
+    if (!projectId || !rawHashes) return;
+    for (const contentHash of rawHashes.split(",")) {
+      if (!contentHash) continue;
+      const cacheKey = `${projectId}:${contentHash}`;
+      if (fetchedArtRef.current.has(cacheKey)) continue;
+      fetchedArtRef.current.add(cacheKey);
+      read({ method: "asset", projectId, contentHash })
+        .then((asset) => {
+          if (!mountedRef.current || projectIdRef.current !== projectId) {
+            fetchedArtRef.current.delete(cacheKey);
+            return;
+          }
+          setArtUrls((prev) =>
+            prev[cacheKey]
+              ? prev
+              : { ...prev, [cacheKey]: `data:${asset.mediaType};base64,${asset.dataBase64}` },
+          );
+        })
+        .catch(() => {
+          fetchedArtRef.current.delete(cacheKey);
+        });
+    }
+  }, [activeAssetKey]);
   const latestCanon = useMemo(() => currentCanon(book.canon), [book.canon]);
   const approvedCharacters = useMemo(
     () => latestCanon.filter((entry) => established(entry) && entry.kind === "character"),
@@ -273,6 +362,110 @@ export function Storyboard({ book, onOpenScene }: Props) {
       readingOrder: active.readingOrder.filter(
         (entry) => !(entry.targetType === "lettering" && entry.targetId === itemId),
       ),
+    });
+  };
+
+  const selectArtworkFile = async (file: File | null) => {
+    setArtError(null);
+    if (!file) {
+      setArtFile(null);
+      return;
+    }
+    if (file.size === 0 || file.size > MAX_ARTWORK_BYTES) {
+      setArtFile(null);
+      setArtError("Choose a PNG, JPEG, or WebP image up to 4 MiB.");
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const info = inspectRaster(bytes);
+    if (!info) {
+      setArtFile(null);
+      setArtError("Only valid PNG, JPEG, or WebP raster artwork is supported.");
+      return;
+    }
+    const baseName = file.name
+      .replace(/\.[^.]+$/, "")
+      .replace(/[\\/:*?"<>|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 100);
+    if (!artLabel.trim() && baseName) setArtLabel(baseName);
+    setArtFile({
+      name: file.name,
+      dataBase64: encodeBase64Bytes(bytes),
+      summary: `${info.mediaType.replace("image/", "").toUpperCase()} · ${info.widthPx}×${info.heightPx}px`,
+    });
+  };
+
+  const effectiveArtPanelId =
+    artPanelId === "__spread__"
+      ? "__spread__"
+      : active?.panels.some((p) => p.id === artPanelId)
+        ? artPanelId
+        : (active?.panels[0]?.id ?? "__spread__");
+
+  const attachArtwork = () => {
+    if (!active || !artFile) return;
+    const creator = artCreator.trim() || "Author";
+    const label = artLabel.trim() || "Panel artwork";
+    const panelId = effectiveArtPanelId === "__spread__" ? null : effectiveArtPanelId;
+    const base = active;
+    run(async () => {
+      await session.dispatch({
+        type: "spread.attachAsset",
+        projectId: book.project.id,
+        spreadId: active.id,
+        base,
+        panelId,
+        label,
+        kind: "artwork",
+        origin: artOrigin,
+        creator,
+        rights: artCleared
+          ? {
+              status: "cleared",
+              holder: artOrigin === "public-domain" ? null : creator,
+              license: artOrigin === "public-domain" ? "Public domain" : "Author original",
+              commercialUse: true,
+              territories: ["worldwide"],
+              attributionRequired: false,
+              attributionText: null,
+            }
+          : {
+              status: "pending",
+              holder: creator,
+              license: null,
+              commercialUse: false,
+              territories: [],
+              attributionRequired: false,
+              attributionText: null,
+            },
+        dataBase64: artFile.dataBase64,
+      });
+      setArtFile(null);
+      setArtLabel("");
+      setArtError(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    });
+  };
+
+  const removeArtwork = (assetId: string) => {
+    if (!active) return;
+    const removedLayerIds = new Set(
+      active.layers.filter((layer) => layer.assetId === assetId).map((layer) => layer.id),
+    );
+    saveSpread({
+      ...active,
+      assets: active.assets.filter((item) => item.id !== assetId),
+      layers: active.layers.filter((layer) => layer.assetId !== assetId),
+      lettering: active.lettering.map((item) =>
+        item.layerId && removedLayerIds.has(item.layerId) ? { ...item, layerId: null } : item,
+      ),
+      characterStates: active.characterStates.map((state) => ({
+        ...state,
+        layerId: state.layerId && removedLayerIds.has(state.layerId) ? null : state.layerId,
+        referenceAssetId: state.referenceAssetId === assetId ? null : state.referenceAssetId,
+      })),
     });
   };
 
@@ -561,6 +754,60 @@ export function Storyboard({ book, onOpenScene }: Props) {
                       width={Math.max(1, trim.width - safeMargin * 2)}
                       height={Math.max(1, trim.height - safeMargin * 2)}
                     />
+                    <defs>
+                      <clipPath id={`${clipPrefix}-trim`}>
+                        <rect x={0} y={0} width={trim.width} height={trim.height} />
+                      </clipPath>
+                      {active.panels.map((p) => (
+                        <clipPath key={p.id} id={`${clipPrefix}-panel-${p.id}`}>
+                          <rect
+                            x={p.bounds.x}
+                            y={p.bounds.y}
+                            width={p.bounds.width}
+                            height={p.bounds.height}
+                          />
+                        </clipPath>
+                      ))}
+                    </defs>
+                    {active.panels.map((p) => (
+                      <rect
+                        key={`bg-${p.id}`}
+                        className="sb-panel-bg"
+                        x={p.bounds.x}
+                        y={p.bounds.y}
+                        width={p.bounds.width}
+                        height={p.bounds.height}
+                      />
+                    ))}
+                    {[...active.layers]
+                      .filter((layer) => layer.visible && layer.assetId !== null && layer.opacity > 0)
+                      .sort((a, b) => a.zIndex - b.zIndex || (a.id < b.id ? -1 : 1))
+                      .map((layer) => {
+                        const asset = active.assets.find((item) => item.id === layer.assetId);
+                        if (!asset) return null;
+                        const url = artUrls[`${book.project.id}:${asset.source.contentHash}`];
+                        if (!url) return null;
+                        const panel = layer.panelId
+                          ? active.panels.find((p) => p.id === layer.panelId)
+                          : null;
+                        const bounds = panel
+                          ? panel.bounds
+                          : { x: 0, y: 0, width: trim.width, height: trim.height };
+                        const clipId = panel ? `${clipPrefix}-panel-${panel.id}` : `${clipPrefix}-trim`;
+                        return (
+                          <image
+                            key={layer.id}
+                            href={url}
+                            x={bounds.x}
+                            y={bounds.y}
+                            width={bounds.width}
+                            height={bounds.height}
+                            preserveAspectRatio="xMidYMid slice"
+                            opacity={layer.opacity}
+                            clipPath={`url(#${clipId})`}
+                          />
+                        );
+                      })}
                     {active.panels.map((p) => {
                       const ord = orderIndex.get(`panel:${p.id}`);
                       return (
@@ -747,6 +994,142 @@ export function Storyboard({ book, onOpenScene }: Props) {
                             onClick={() => removeLettering(item.id)}
                           >
                             Remove
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
+              <div className="storyboard-card storyboard-card-wide">
+                <form
+                  className="storyboard-art-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    attachArtwork();
+                  }}
+                >
+                  <h3>Artwork & illustration layers ({active.assets.length})</h3>
+                  <div className="storyboard-grid">
+                    <label className="field">
+                      Artwork file
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => {
+                          void selectArtworkFile(e.target.files?.[0] ?? null);
+                        }}
+                      />
+                    </label>
+                    <label className="field">
+                      Artwork label
+                      <input
+                        maxLength={140}
+                        value={artLabel}
+                        placeholder="Panel artwork"
+                        onChange={(e) => setArtLabel(e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      Placement
+                      <select
+                        aria-label="Artwork placement"
+                        value={effectiveArtPanelId}
+                        onChange={(e) => setArtPanelId(e.target.value)}
+                      >
+                        {active.panels.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                        <option value="__spread__">Full spread</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      Origin
+                      <select
+                        aria-label="Artwork origin"
+                        value={artOrigin}
+                        onChange={(e) => setArtOrigin(e.target.value as AssetOrigin)}
+                      >
+                        {assetOrigins.map((origin) => (
+                          <option key={origin} value={origin}>
+                            {origin}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      Creator
+                      <input
+                        maxLength={160}
+                        value={artCreator}
+                        placeholder="Author"
+                        onChange={(e) => setArtCreator(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <label className="storyboard-check">
+                    <input
+                      type="checkbox"
+                      checked={artCleared}
+                      onChange={(e) => setArtCleared(e.target.checked)}
+                    />
+                    <span>Rights cleared for publication</span>
+                  </label>
+                  {artFile && (
+                    <p className="hint">
+                      Ready: {artFile.name} ({artFile.summary})
+                    </p>
+                  )}
+                  {artError && (
+                    <p className="storyboard-proof-warn" role="alert">
+                      <CircleAlert size={14} />
+                      <span>{artError}</span>
+                    </p>
+                  )}
+                  <div className="action-row">
+                    <Button type="submit" size="sm" disabled={busy || !artFile}>
+                      <ImagePlus size={14} />
+                      Attach artwork
+                    </Button>
+                  </div>
+                </form>
+                {active.assets.length > 0 && (
+                  <ul className="storyboard-list">
+                    {active.assets.map((asset) => {
+                      const thumb = artUrls[`${book.project.id}:${asset.source.contentHash}`];
+                      return (
+                        <li className="storyboard-item" key={asset.id}>
+                          <div className="storyboard-asset-row">
+                            {thumb && (
+                              <img
+                                className="storyboard-thumb"
+                                src={thumb}
+                                alt={asset.label}
+                                width={40}
+                                height={40}
+                              />
+                            )}
+                            <div className="storyboard-item-copy">
+                              <strong>{asset.label}</strong>
+                              <small className="hint">
+                                {asset.mediaType.replace("image/", "").toUpperCase()} ·{" "}
+                                {asset.dimensions.widthPx}×{asset.dimensions.heightPx}px ·{" "}
+                                {asset.rights?.status ?? "missing"} rights
+                              </small>
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() => removeArtwork(asset.id)}
+                          >
+                            Remove artwork
                           </Button>
                         </li>
                       );

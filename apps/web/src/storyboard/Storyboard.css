@@ -113,8 +113,12 @@
   stroke-width: 0.8;
 }
 
-.sb-panel {
+.sb-panel-bg {
   fill: var(--panel);
+}
+
+.sb-panel {
+  fill: none;
   stroke: var(--foreground);
   stroke-opacity: 0.55;
   stroke-width: 1.1;
@@ -163,6 +167,15 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel);
+}
+
+.storyboard-card-wide {
+  grid-column: 1 / -1;
+}
+
+.storyboard-art-form {
+  display: grid;
+  gap: 10px;
 }
 
 .storyboard-card h3 {
@@ -218,4 +231,29 @@
 .storyboard-item-warn svg {
   flex-shrink: 0;
   margin-top: 2px;
+}
+
+.storyboard-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.storyboard-asset-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.storyboard-thumb {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  background: var(--muted);
 }

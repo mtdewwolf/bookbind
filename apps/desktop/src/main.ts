@@ -1,12 +1,22 @@
 import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
+import { inflateSync } from "node:zlib";
 import { id } from "@bookbind/core";
-import { bookCbz, cbzUnsupported } from "@bookbind/core/cbz";
+import { bookCbz, cbzUnsupported, type RasterRgba } from "@bookbind/core/cbz";
 import { bookDocx } from "@bookbind/core/docx";
 import { bookEpub, bookHtml } from "@bookbind/core/export";
 import { bookPdf } from "@bookbind/core/pdf";
-import { archive, portableJSON, type Query, request, snapshot } from "@bookbind/core/protocol";
+import { decodePngRgba } from "@bookbind/core/png";
+import {
+  archive,
+  archivedAsset,
+  portableJSON,
+  type Query,
+  request,
+  type Snapshot,
+  snapshot,
+} from "@bookbind/core/protocol";
 import { manuscriptFile } from "@bookbind/core/publishing";
 import {
   app,
@@ -16,6 +26,7 @@ import {
   type IpcMainInvokeEvent,
   ipcMain,
   Menu,
+  nativeImage,
   protocol,
   session,
 } from "electron";
@@ -167,9 +178,10 @@ async function main() {
       } else {
         // Refuse before the dialog so the author never picks a name for a file
         // that cannot honestly be drawn.
-        const reason = cbzUnsupported(snap);
+        const reason = cbzUnsupported(snap, { desktop: true });
         if (reason) throw new Error(reason);
-        content = bookCbz(snap);
+        const artworks = await loadDesktopArtworks(server, snap);
+        content = bookCbz(snap, artworks.size > 0 ? { artworks } : undefined);
         ext = "cbz";
       }
     }
@@ -221,6 +233,58 @@ async function main() {
   win.once("ready-to-show", () => win.show());
   server.start();
   await win.loadURL(studio);
+}
+
+async function loadDesktopArtworks(server: Backend, snap: Snapshot): Promise<Map<string, RasterRgba>> {
+  const referenced = new Map<string, string>();
+  for (const spread of snap.spreads ?? []) {
+    const assetsById = new Map(spread.assets.map((asset) => [asset.id, asset]));
+    for (const layer of spread.layers) {
+      if (!layer.visible || !layer.assetId || layer.opacity <= 0) continue;
+      const asset = assetsById.get(layer.assetId);
+      if (asset && !referenced.has(asset.source.contentHash))
+        referenced.set(asset.source.contentHash, asset.label);
+    }
+  }
+  const artworks = new Map<string, RasterRgba>();
+  const inflate = (data: Uint8Array, maxOutputLength: number) =>
+    new Uint8Array(inflateSync(data, { maxOutputLength }));
+  for (const [contentHash, label] of referenced) {
+    const reply = await server.request({
+      requestId: crypto.randomUUID(),
+      query: { method: "asset", projectId: snap.project.id, contentHash },
+    });
+    if (!reply.ok) throw new Error(`Could not load artwork “${label}” for comic proof export.`);
+    const parsed = archivedAsset.safeParse(reply.result);
+    if (!parsed.success) throw new Error(`Stored artwork “${label}” has invalid metadata.`);
+    const raw = Buffer.from(parsed.data.dataBase64, "base64");
+    const maxDim = 640;
+    // Decode PNGs directly in pure TS for exact platform-independent straight RGBA.
+    let decoded: RasterRgba | null =
+      parsed.data.mediaType === "image/png" ? decodePngRgba(new Uint8Array(raw), inflate, maxDim) : null;
+    if (!decoded) {
+      // Fall back to Electron's documented PNG conversion (never platform-dependent toBitmap()).
+      const image = nativeImage.createFromBuffer(raw);
+      if (image.isEmpty()) {
+        throw new Error(
+          `Desktop comic proof export could not decode “${label}” (${parsed.data.mediaType}). Convert it to PNG or JPEG and reattach.`,
+        );
+      }
+      const { width, height } = image.getSize();
+      const scaled =
+        width > maxDim || height > maxDim
+          ? image.resize(width >= height ? { width: maxDim } : { height: maxDim })
+          : image;
+      decoded = decodePngRgba(new Uint8Array(scaled.toPNG()), inflate, maxDim);
+    }
+    if (!decoded) {
+      throw new Error(
+        `Desktop comic proof export could not decode “${label}”. Re-save as a standard PNG or JPEG.`,
+      );
+    }
+    artworks.set(contentHash, decoded);
+  }
+  return artworks;
 }
 
 app.on("window-all-closed", () => app.quit());

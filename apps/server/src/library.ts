@@ -1,8 +1,16 @@
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  encodeBase64Bytes,
+  MAX_PROJECT_ARTWORK_BYTES,
+  MAX_PROJECT_ASSETS,
+  type RasterMediaType,
+} from "@bookbind/core/artwork";
+import {
   type AppEvent,
   type Archive,
+  type ArchivedAsset,
+  archivedAsset,
   type Book,
   book,
   type Project,
@@ -12,7 +20,9 @@ import {
   revision,
   type Scene,
   type Snapshot,
+  type StoredAssetMeta,
   scene,
+  storedAssetMeta,
 } from "@bookbind/core/protocol";
 
 export class Rejected extends Error {}
@@ -43,6 +53,18 @@ CREATE TABLE events (
   requestId TEXT NOT NULL UNIQUE,
   digest TEXT NOT NULL,
   id TEXT NOT NULL
+) STRICT;
+`,
+  `
+CREATE TABLE assets (
+  project_id TEXT NOT NULL REFERENCES books(id),
+  content_hash TEXT NOT NULL CHECK(length(content_hash) = 71 AND substr(content_hash, 1, 7) = 'sha256:' AND NOT (substr(content_hash, 8) GLOB '*[^0-9a-f]*')),
+  media_type TEXT NOT NULL CHECK(media_type IN ('image/png', 'image/jpeg', 'image/webp')),
+  width_px INTEGER NOT NULL CHECK(width_px > 0),
+  height_px INTEGER NOT NULL CHECK(height_px > 0),
+  bytes BLOB NOT NULL CHECK(length(bytes) > 0),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(project_id, content_hash)
 ) STRICT;
 `,
 ];
@@ -207,6 +229,119 @@ export class Library {
       scenes,
     };
   }
+  putAsset(
+    projectId: string,
+    input: {
+      contentHash: string;
+      mediaType: RasterMediaType;
+      widthPx: number;
+      heightPx: number;
+      bytes: Uint8Array;
+    },
+    createdAt = Date.now(),
+  ) {
+    if (!this.db.inTransaction) throw new Error("Assets require a transaction.");
+    const existing = this.db
+      .query<{ media_type: string; width_px: number; height_px: number }, [string, string]>(
+        "SELECT media_type, width_px, height_px FROM assets WHERE project_id=? AND content_hash=?",
+      )
+      .get(projectId, input.contentHash);
+    if (existing) {
+      if (
+        existing.media_type !== input.mediaType ||
+        existing.width_px !== input.widthPx ||
+        existing.height_px !== input.heightPx
+      )
+        throw new Rejected("Stored artwork metadata disagrees with its content digest.");
+      return;
+    }
+    const stats = this.db
+      .query<{ total: number; bytes: number }, [string]>(
+        "SELECT count(*) AS total, coalesce(sum(length(bytes)), 0) AS bytes FROM assets WHERE project_id=?",
+      )
+      .get(projectId);
+    if ((stats?.total ?? 0) >= MAX_PROJECT_ASSETS)
+      throw new Rejected(`This book has reached the ${MAX_PROJECT_ASSETS}-artwork limit.`);
+    if ((stats?.bytes ?? 0) + input.bytes.length > MAX_PROJECT_ARTWORK_BYTES)
+      throw new Rejected(
+        `This book has reached the ${Math.round(MAX_PROJECT_ARTWORK_BYTES / (1024 * 1024))} MiB artwork limit.`,
+      );
+    this.db.run(
+      "INSERT INTO assets(project_id,content_hash,media_type,width_px,height_px,bytes,created_at) VALUES(?,?,?,?,?,?,?)",
+      [
+        projectId,
+        input.contentHash,
+        input.mediaType,
+        input.widthPx,
+        input.heightPx,
+        input.bytes,
+        createdAt,
+      ],
+    );
+  }
+  getAsset(projectId: string, contentHash: string): ArchivedAsset {
+    const row = this.db
+      .query<
+        {
+          content_hash: string;
+          media_type: RasterMediaType;
+          width_px: number;
+          height_px: number;
+          bytes: Uint8Array;
+        },
+        [string, string]
+      >(
+        "SELECT content_hash, media_type, width_px, height_px, bytes FROM assets WHERE project_id=? AND content_hash=?",
+      )
+      .get(projectId, contentHash);
+    const found = requireValue(row, "Artwork asset not found in this book.");
+    return archivedAsset.parse({
+      contentHash: found.content_hash,
+      mediaType: found.media_type,
+      widthPx: found.width_px,
+      heightPx: found.height_px,
+      dataBase64: encodeBase64Bytes(found.bytes),
+    });
+  }
+  listAssets(projectId: string): StoredAssetMeta[] {
+    return this.db
+      .query<
+        {
+          content_hash: string;
+          media_type: RasterMediaType;
+          width_px: number;
+          height_px: number;
+          byte_length: number;
+        },
+        [string]
+      >(
+        "SELECT content_hash, media_type, width_px, height_px, length(bytes) AS byte_length FROM assets WHERE project_id=? ORDER BY content_hash",
+      )
+      .all(projectId)
+      .map((row) =>
+        storedAssetMeta.parse({
+          contentHash: row.content_hash,
+          mediaType: row.media_type,
+          widthPx: row.width_px,
+          heightPx: row.height_px,
+          byteLength: row.byte_length,
+        }),
+      );
+  }
+  pruneAssets(projectId: string, referencedHashes: ReadonlySet<string>) {
+    if (!this.db.inTransaction) throw new Error("Pruning assets requires a transaction.");
+    const stored = this.db
+      .query<{ content_hash: string }, [string]>("SELECT content_hash FROM assets WHERE project_id=?")
+      .all(projectId);
+    for (const row of stored) {
+      if (!referencedHashes.has(row.content_hash)) {
+        this.db.run("DELETE FROM assets WHERE project_id=? AND content_hash=?", [
+          projectId,
+          row.content_hash,
+        ]);
+      }
+    }
+  }
   snapshot(id: string): Snapshot {
     const data = this.get(id);
     const revisions = this.db
@@ -217,11 +352,12 @@ export class Library {
       .map(({ body }): Revision => revision.parse(JSON.parse(body)));
     const heads = new Map(revisions.map((item) => [item.sceneId, item.id]));
     const scenes = Array.from(heads.values(), (revisionId) => this.revision(id, revisionId));
+    const assets = this.listAssets(id);
     const sequence =
       this.db
         .query<{ sequence: number }, []>("SELECT coalesce(max(sequence),0) AS sequence FROM events")
         .get()?.sequence ?? 0;
-    return { ...data, revisions, scenes, sequence };
+    return { ...data, revisions, scenes, ...(assets.length > 0 ? { assets } : {}), sequence };
   }
   events(after: number): AppEvent[] {
     return this.db
@@ -231,11 +367,50 @@ export class Library {
       .all(after);
   }
   export(id: string): Archive {
+    const data = this.get(id);
     const revisions = this.db
       .query<Row, [string]>("SELECT body FROM revisions WHERE project_id=? ORDER BY n")
       .all(id)
       .map((row) => scene.parse(JSON.parse(row.body)));
-    return { schema: "bookbind/1", book: this.get(id), revisions };
+    const referenced = new Set<string>();
+    for (const spread of data.spreads ?? []) {
+      for (const item of spread.assets) referenced.add(item.source.contentHash);
+    }
+    const assets: ArchivedAsset[] = [];
+    if (referenced.size > 0) {
+      const rows = this.db
+        .query<
+          {
+            content_hash: string;
+            media_type: RasterMediaType;
+            width_px: number;
+            height_px: number;
+            bytes: Uint8Array;
+          },
+          [string]
+        >(
+          "SELECT content_hash, media_type, width_px, height_px, bytes FROM assets WHERE project_id=? ORDER BY content_hash",
+        )
+        .all(id);
+      for (const row of rows) {
+        if (!referenced.has(row.content_hash)) continue;
+        assets.push(
+          archivedAsset.parse({
+            contentHash: row.content_hash,
+            mediaType: row.media_type,
+            widthPx: row.width_px,
+            heightPx: row.height_px,
+            dataBase64: encodeBase64Bytes(row.bytes),
+          }),
+        );
+      }
+    }
+    return {
+      schema: "bookbind/1",
+      book: data,
+      revisions,
+      ...(assets.length > 0 ? { assets } : {}),
+    };
   }
   close() {
     this.db.close();

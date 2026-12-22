@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { encodeBase64Bytes } from "@bookbind/core/artwork";
 import { type Archive, archive, type Scene } from "@bookbind/core/protocol";
 import { restoreCopy } from "./archive";
 import { Rejected } from "./library";
@@ -960,6 +962,145 @@ describe("restoreCopy", () => {
         const s = validSpread(input);
         s.readingOrder.push({ targetType: "panel", targetId: uuid() });
         input.book.spreads = [s];
+      },
+    ]);
+  });
+
+  test("verifies archived binary artwork digests, headers, and spread references", () => {
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGOQ8W76j4wZSBcAAPZxHoFnB4PnAAAAAElFTkSuQmCC",
+      "base64",
+    );
+    const hash = `sha256:${createHash("sha256").update(pngBytes).digest("hex")}`;
+    const dataBase64 = encodeBase64Bytes(pngBytes);
+
+    const withArtwork = (input: Archive) => {
+      const spreadId = uuid();
+      const panelId = uuid();
+      const styleId = uuid();
+      const assetId = uuid();
+      input.book.spreads = [
+        {
+          schema: "bookbind.spread/1",
+          id: spreadId,
+          projectId: input.book.project.id,
+          kind: "picture-book",
+          title: "Illustrated Spread",
+          spreadNumber: 1,
+          direction: "ltr",
+          page: {
+            pages: "double",
+            unit: "mm",
+            trim: { width: 420, height: 280 },
+            bleed: { top: 3, right: 3, bottom: 3, left: 3 },
+            gutter: 12,
+            safeMargin: 12,
+          },
+          typography: {
+            styles: [
+              {
+                id: styleId,
+                name: "Dialogue",
+                family: "Source Sans 3",
+                sizePt: 10,
+                lineHeight: 1.25,
+                tracking: 0,
+                weight: "regular",
+                italic: false,
+                align: "center",
+                uppercase: false,
+              },
+            ],
+          },
+          assets: [
+            {
+              id: assetId,
+              kind: "artwork",
+              label: "Cover Art",
+              mediaType: "image/png",
+              dimensions: { widthPx: 4, heightPx: 4 },
+              source: { origin: "author-original", contentHash: hash, creator: "Author" },
+              rights: null,
+            },
+          ],
+          panels: [
+            {
+              id: panelId,
+              name: "Panel 1",
+              role: "scene",
+              bounds: { x: 12, y: 12, width: 190, height: 256 },
+              bleed: false,
+            },
+          ],
+          layers: [
+            {
+              id: uuid(),
+              name: "Art Layer",
+              kind: "background",
+              panelId,
+              zIndex: 1,
+              visible: true,
+              opacity: 1,
+              assetId,
+              canonEntityIds: [],
+            },
+          ],
+          lettering: [],
+          readingOrder: [{ targetType: "panel", targetId: panelId }],
+          links: { scenes: [], canon: [] },
+          characterStates: [],
+        },
+      ];
+      input.assets = [
+        {
+          contentHash: hash,
+          mediaType: "image/png",
+          widthPx: 4,
+          heightPx: 4,
+          dataBase64,
+        },
+      ];
+    };
+
+    const good = backup();
+    withArtwork(good);
+    const restored = restoreCopy(good);
+    expect(restored.assets).toHaveLength(1);
+    expect(restored.assets?.[0]?.contentHash).toBe(hash);
+
+    rejectsAll([
+      (input) => {
+        withArtwork(input);
+        if (input.assets?.[0]) input.assets[0].contentHash = `sha256:${"0".repeat(64)}`;
+        if (input.book.spreads?.[0]?.assets[0])
+          input.book.spreads[0].assets[0].source.contentHash = `sha256:${"0".repeat(64)}`;
+      },
+      (input) => {
+        withArtwork(input);
+        if (input.assets?.[0]) input.assets[0].widthPx = 999;
+      },
+      (input) => {
+        withArtwork(input);
+        if (input.book.spreads?.[0]) {
+          input.book.spreads[0].assets = [];
+          input.book.spreads[0].layers = [];
+        }
+      },
+      // Missing binary blob for referenced spread asset
+      (input) => {
+        withArtwork(input);
+        delete input.assets;
+      },
+      (input) => {
+        withArtwork(input);
+        const svg = new TextEncoder().encode("<svg><script>alert(1)</script></svg>");
+        const svgHash = `sha256:${createHash("sha256").update(svg).digest("hex")}`;
+        if (input.assets?.[0]) {
+          input.assets[0].contentHash = svgHash;
+          input.assets[0].dataBase64 = encodeBase64Bytes(svg);
+        }
+        if (input.book.spreads?.[0]?.assets[0])
+          input.book.spreads[0].assets[0].source.contentHash = svgHash;
       },
     ]);
   });

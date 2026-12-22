@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import type { Page } from "playwright";
 
+/** Spec-compliant 4x4 cobalt (#1c4b82) RGBA PNG for synthetic Storyboard artwork E2E. */
+const syntheticArtworkPng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGOQ8W76j4wZSBcAAPZxHoFnB4PnAAAAAElFTkSuQmCC",
+  "base64",
+);
+
 export const title = "The House of Unsent Letters";
 export const original =
   "Mira has amber eyes. A night courier with a bag full of letters that haven't been written yet. Maybe the city forgets a street every time she makes a delivery.";
@@ -211,6 +217,16 @@ export async function review(page: Page, name: string, reject: boolean) {
   await button(page, "Add lettering").click();
   await storyboard.getByText("Linked scenes & lettering (1)").waitFor();
   assert.equal(await storyboard.locator(".storyboard-item-warn").count(), 0);
+  await label(page, "Artwork file").setInputFiles({
+    name: "harbor-dusk.png",
+    mimeType: "image/png",
+    buffer: syntheticArtworkPng,
+  });
+  await storyboard.getByText(/PNG · 4×4px/).waitFor();
+  await button(page, "Attach artwork").click();
+  await storyboard.getByText("Artwork & illustration layers (1)").waitFor();
+  await storyboard.locator("svg image").first().waitFor();
+  await storyboard.getByText("Spread preflight passed").waitFor();
   await shoot(page, `${name}-storyboard`);
   await storyboard.getByRole("button", { name: "Open", exact: true }).click();
   await editor(page).waitFor();
@@ -256,6 +272,8 @@ export async function confirmRestored(page: Page, id: string) {
   const storyboard = page.getByRole("region", { name: "Storyboard" });
   await storyboard.getByText("#1 Night courier opening").waitFor();
   await storyboard.getByText("Linked scenes & lettering (1)").waitFor();
+  await storyboard.getByText("Artwork & illustration layers (1)").waitFor();
+  await storyboard.locator("svg image").first().waitFor();
   await storyboard.getByRole("button", { name: "Open", exact: true }).click();
   await editor(page).waitFor();
 }

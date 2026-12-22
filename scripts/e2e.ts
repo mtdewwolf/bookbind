@@ -3,8 +3,10 @@ import { randomBytes } from "node:crypto";
 import { access, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { inflateSync } from "node:zlib";
 import { _electron, chromium, type ElectronApplication, type Page } from "playwright";
 import { serveStudio } from "../apps/server/src/http";
+import { decodePngRgba } from "../packages/core/src/png";
 import {
   button,
   confirmRestored,
@@ -18,6 +20,30 @@ import {
 
 const selected = process.argv[2] ?? "all";
 const model = process.argv[3] ?? "local:rules";
+
+/** Verifies the CBZ spread page contains the uploaded cobalt (#1c4b82) artwork pixels. */
+function assertCbzHasArtworkPixels(cbzBytes: Buffer) {
+  const spreadMarker = Buffer.from("001-spread-01.png");
+  const entryPos = cbzBytes.indexOf(spreadMarker);
+  assert(entryPos > 0, "CBZ must include 001-spread-01.png");
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const pngStart = cbzBytes.indexOf(pngSig, entryPos);
+  const iendPos = cbzBytes.indexOf(Buffer.from("IEND"), pngStart);
+  assert(pngStart > entryPos && iendPos > pngStart, "spread entry must contain a valid PNG");
+  const decoded = decodePngRgba(
+    new Uint8Array(cbzBytes.subarray(pngStart, iendPos + 8)),
+    (z, maxOutputLength) => new Uint8Array(inflateSync(z, { maxOutputLength })),
+  );
+  assert(decoded, "CBZ spread PNG must decode cleanly");
+  let foundCobalt = false;
+  for (let i = 0; i < decoded.rgba.length; i += 4) {
+    if (decoded.rgba[i] === 0x1c && decoded.rgba[i + 1] === 0x4b && decoded.rgba[i + 2] === 0x82) {
+      foundCobalt = true;
+      break;
+    }
+  }
+  assert(foundCobalt, "CBZ spread page must render the attached cobalt artwork inside the panel");
+}
 const browserRun = async (home: string) => {
   const server = serveStudio({
     path: join(home, "web.sqlite"),
@@ -80,6 +106,7 @@ const browserRun = async (home: string) => {
     const cbzBytes = await readFile(await (await cbzPending).path());
     assert.equal(cbzBytes.readUInt32LE(0), 0x04034b50);
     assert(cbzBytes.toString("latin1").includes("ComicInfo.xml"));
+    assertCbzHasArtworkPixels(cbzBytes);
     await dialog(page).waitFor({ state: "hidden" });
     await button(page, "Export and backup").click();
     const pending = page.waitForEvent("download");
@@ -228,6 +255,7 @@ async function nativeSave(app: ElectronApplication, page: Page, home: string) {
     const cbz = await readFile(join(out, "Bookbind.cbz"));
     assert.equal(cbz.readUInt32LE(0), 0x04034b50);
     assert(cbz.toString("latin1").includes("ComicInfo.xml"));
+    assertCbzHasArtworkPixels(cbz);
 
     // Published files are private (0600 on POSIX) and leave no temporary file behind.
     assert.deepEqual((await readdir(out)).sort(), ["Bookbind.cbz", "Bookbind.pdf"]);

@@ -217,7 +217,8 @@ export function Books({
 export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void }) {
   const { run, busy } = useAction();
   const preflight = useMemo(() => preflightBook(book), [book]);
-  const comicReason = useMemo(() => cbzUnsupported(book), [book]);
+  const isDesktop = typeof window !== "undefined" && Boolean(window.bookbind);
+  const comicReason = useMemo(() => cbzUnsupported(book, { desktop: isDesktop }), [book, isDesktop]);
   const comicReasonId = useId();
   const save = (format: ExportFormat) =>
     run(async () => {

@@ -4,6 +4,8 @@
   "private": true,
   "exports": {
     ".": "./src/index.ts",
+    "./artwork": "./src/artwork.ts",
+    "./png": "./src/png.ts",
     "./compiler": "./src/compiler.ts",
     "./cbz": "./src/cbz.ts",
     "./docx": "./src/docx.ts",

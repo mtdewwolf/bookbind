@@ -749,3 +749,127 @@ test("cbzLetteringIssue matches export preflight for picture-book spreads", () =
     }),
   ).toMatch(/fit/);
 });
+
+test("bookCbz composites stacked translucent RGBA artwork layers deterministically", () => {
+  const spread = makeSpread({ spreadNumber: 1 });
+  const panel = spread.panels[0];
+  if (!panel) throw Error("no panel");
+  const baseHash = `sha256:${"a".repeat(64)}`;
+  const overlayHash = `sha256:${"b".repeat(64)}`;
+  const baseAssetId = crypto.randomUUID();
+  const overlayAssetId = crypto.randomUUID();
+  const rights = {
+    status: "cleared" as const,
+    holder: "Author",
+    license: "Author original",
+    commercialUse: true,
+    territories: ["worldwide"],
+    attributionRequired: false,
+    attributionText: null,
+  };
+  spread.assets.push(
+    {
+      id: baseAssetId,
+      kind: "artwork",
+      label: "Harbor Dusk",
+      mediaType: "image/png",
+      dimensions: { widthPx: 4, heightPx: 4 },
+      source: { origin: "author-original", contentHash: baseHash, creator: "Author" },
+      rights,
+    },
+    {
+      id: overlayAssetId,
+      kind: "artwork",
+      label: "Transparent Overlay",
+      mediaType: "image/png",
+      dimensions: { widthPx: 4, heightPx: 4 },
+      source: { origin: "author-original", contentHash: overlayHash, creator: "Author" },
+      rights,
+    },
+  );
+  spread.layers.push(
+    {
+      id: crypto.randomUUID(),
+      name: "Harbor Dusk",
+      kind: "background",
+      panelId: panel.id,
+      zIndex: 1,
+      visible: true,
+      opacity: 1,
+      assetId: baseAssetId,
+      canonEntityIds: [],
+    },
+    {
+      id: crypto.randomUUID(),
+      name: "Transparent Overlay",
+      kind: "foreground",
+      panelId: panel.id,
+      zIndex: 2,
+      visible: true,
+      opacity: 1,
+      assetId: overlayAssetId,
+      canonEntityIds: [],
+    },
+  );
+
+  // Base layer is solid cobalt [28, 75, 130]; overlay is fully transparent on top half
+  // and opaque gold [240, 180, 40] on bottom half so both colors must survive compositing.
+  const cobalt: readonly [number, number, number] = [0x1c, 0x4b, 0x82];
+  const gold: readonly [number, number, number] = [0xf0, 0xb4, 0x28];
+  const baseRgba = new Uint8Array(4 * 4 * 4);
+  const overlayRgba = new Uint8Array(4 * 4 * 4);
+  for (let i = 0; i < baseRgba.length; i += 4) {
+    baseRgba[i] = cobalt[0];
+    baseRgba[i + 1] = cobalt[1];
+    baseRgba[i + 2] = cobalt[2];
+    baseRgba[i + 3] = 255;
+    const isBottom = i >= baseRgba.length / 2;
+    overlayRgba[i] = gold[0];
+    overlayRgba[i + 1] = gold[1];
+    overlayRgba[i + 2] = gold[2];
+    overlayRgba[i + 3] = isBottom ? 255 : 0;
+  }
+  const artworks = new Map([
+    [baseHash, { width: 4, height: 4, rgba: baseRgba }],
+    [overlayHash, { width: 4, height: 4, rgba: overlayRgba }],
+  ]);
+
+  const book = makeSnapshot([spread]);
+  const bare = bookCbz(book);
+  const first = bookCbz(book, { artworks });
+  const second = bookCbz(book, { artworks });
+
+  expect(Buffer.from(first).equals(Buffer.from(second))).toBe(true);
+  expect(Buffer.from(first).equals(Buffer.from(bare))).toBe(false);
+  const page = parsePng(pngEntries(parseZip(first))[1]?.data ?? new Uint8Array(), "001-spread-01.png");
+  const colors = pixelColors(page);
+  expect(hasColor(colors, cobalt)).toBe(true); // upper layer's transparent region preserved lower layer!
+  expect(hasColor(colors, gold)).toBe(true);
+
+  // Desktop CBZ preflight honestly flags visible WebP layers before opening a Save dialog.
+  const webpSpread = makeSpread({ spreadNumber: 2 });
+  const webpAssetId = crypto.randomUUID();
+  webpSpread.assets.push({
+    id: webpAssetId,
+    kind: "artwork",
+    label: "WebP Art",
+    mediaType: "image/webp",
+    dimensions: { widthPx: 4, heightPx: 4 },
+    source: { origin: "author-original", contentHash: `sha256:${"c".repeat(64)}`, creator: "Author" },
+    rights,
+  });
+  webpSpread.layers.push({
+    id: crypto.randomUUID(),
+    name: "WebP Layer",
+    kind: "background",
+    panelId: webpSpread.panels[0]?.id ?? null,
+    zIndex: 1,
+    visible: true,
+    opacity: 1,
+    assetId: webpAssetId,
+    canonEntityIds: [],
+  });
+  const webpBook = makeSnapshot([webpSpread]);
+  expect(cbzUnsupported(webpBook)).toBeNull();
+  expect(cbzUnsupported(webpBook, { desktop: true })).toMatch(/WebP.*spread 2/i);
+});

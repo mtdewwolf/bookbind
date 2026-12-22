@@ -1,6 +1,7 @@
-import { randomUUID as uuid } from "node:crypto";
+import { createHash, randomUUID as uuid } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { currentCanon, established } from "@bookbind/core";
+import { decodeBase64Bytes, inspectRaster, MAX_ARTWORK_BYTES } from "@bookbind/core/artwork";
 import { type Spread, spreadSchemaVersion } from "@bookbind/core/layout";
 import type { Book, Command, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
 import { analyzeSeries, type SeriesReport } from "@bookbind/core/series";
@@ -347,6 +348,8 @@ export class Studio {
         this.seriesCache = { projectId: q.projectId, report };
         return report;
       }
+      case "asset":
+        return this.library.getAsset(q.projectId, q.contentHash);
       case "revision":
         return this.library.revision(q.projectId, q.revisionId);
       case "export":
@@ -388,11 +391,26 @@ export class Studio {
         return { projectId: id, id };
       }
       if (cmd.type === "project.import") {
-        const { book, revisions } = restoreCopy(cmd.archive);
+        const { book, revisions, assets } = restoreCopy(cmd.archive);
         const id = book.project.id;
         book.project.updatedAt = now;
         db.save(book);
         for (const rev of revisions) db.append(id, rev);
+        if (assets) {
+          for (const asset of assets) {
+            db.putAsset(
+              id,
+              {
+                contentHash: asset.contentHash,
+                mediaType: asset.mediaType,
+                widthPx: asset.widthPx,
+                heightPx: asset.heightPx,
+                bytes: decodeBase64Bytes(asset.dataBase64, MAX_ARTWORK_BYTES),
+              },
+              now,
+            );
+          }
+        }
         return { projectId: id, id };
       }
       const { projectId } = cmd;
@@ -568,8 +586,115 @@ export class Studio {
             canonEntities,
             "Spread",
           );
+          const storedByHash = new Map(db.listAssets(projectId).map((item) => [item.contentHash, item]));
+          for (const asset of cmd.spread.assets) {
+            const stored = storedByHash.get(asset.source.contentHash);
+            if (!stored)
+              throw new Rejected(
+                "Spread references artwork that is not stored in this book. Attach artwork first.",
+              );
+            if (
+              stored.mediaType !== asset.mediaType ||
+              stored.widthPx !== asset.dimensions.widthPx ||
+              stored.heightPx !== asset.dimensions.heightPx
+            )
+              throw new Rejected("Spread asset metadata disagrees with its stored artwork.");
+          }
           book.spreads = spreads.map((item, i) => (i === index ? cmd.spread : item));
+          const referenced = new Set<string>();
+          for (const spread of book.spreads) {
+            for (const asset of spread.assets) referenced.add(asset.source.contentHash);
+          }
+          db.pruneAssets(projectId, referenced);
           id = cmd.spread.id;
+          break;
+        }
+        case "spread.attachAsset": {
+          const spreads = book.spreads ?? [];
+          const index = spreads.findIndex((item) => item.id === cmd.spreadId);
+          if (index < 0) throw new Rejected("Spread not found in this book.");
+          const existing = spreads[index];
+          if (!existing || JSON.stringify(existing) !== JSON.stringify(cmd.base))
+            throw new Rejected("This spread changed elsewhere. Reload it before attaching artwork.");
+          if (cmd.panelId !== null && !existing.panels.some((panel) => panel.id === cmd.panelId))
+            throw new Rejected("Selected panel no longer exists on this spread.");
+          if (existing.assets.length >= 200)
+            throw new Rejected("This spread has reached the 200-asset limit.");
+          if (existing.layers.length >= 500)
+            throw new Rejected("This spread has reached the 500-layer limit.");
+          let bytes: Uint8Array;
+          try {
+            bytes = decodeBase64Bytes(cmd.dataBase64, MAX_ARTWORK_BYTES);
+          } catch (error) {
+            throw new Rejected(
+              error instanceof Error ? error.message : "Invalid binary artwork encoding.",
+            );
+          }
+          const info = inspectRaster(bytes);
+          if (!info)
+            throw new Rejected(
+              "Only valid PNG, JPEG, or WebP raster artwork up to 4 MiB and 40M pixels is supported.",
+            );
+          const contentHash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+          db.putAsset(
+            projectId,
+            {
+              contentHash,
+              mediaType: info.mediaType,
+              widthPx: info.widthPx,
+              heightPx: info.heightPx,
+              bytes,
+            },
+            now,
+          );
+          const assetId = uuid();
+          const layerId = uuid();
+          const nextZ = existing.layers.reduce((max, layer) => Math.max(max, layer.zIndex), 0) + 1;
+          const updated: Spread = {
+            ...existing,
+            assets: [
+              ...existing.assets,
+              {
+                id: assetId,
+                kind: cmd.kind,
+                label: cmd.label,
+                mediaType: info.mediaType,
+                dimensions: { widthPx: info.widthPx, heightPx: info.heightPx },
+                source: {
+                  origin: cmd.origin,
+                  contentHash,
+                  creator: cmd.creator,
+                },
+                rights: cmd.rights,
+              },
+            ],
+            layers: [
+              ...existing.layers,
+              {
+                id: layerId,
+                name: cmd.label,
+                kind: cmd.kind === "reference" ? "reference" : "background",
+                panelId: cmd.panelId,
+                zIndex: nextZ,
+                visible: true,
+                opacity: 1,
+                assetId,
+                canonEntityIds: [],
+              },
+            ],
+          };
+          const canonVersions = new Set(book.canon.map((entry) => `${entry.id}/${entry.version}`));
+          const canonEntities = new Set(book.canon.map((entry) => entry.id));
+          validateSpreadReferences(
+            updated,
+            projectId,
+            db.revisionScenes(projectId),
+            canonVersions,
+            canonEntities,
+            "Spread",
+          );
+          book.spreads = spreads.map((item, i) => (i === index ? updated : item));
+          id = assetId;
           break;
         }
         case "spread.delete": {
@@ -577,6 +702,11 @@ export class Studio {
           if (!spreads.some((item) => item.id === cmd.spreadId))
             throw new Rejected("Spread not found in this book.");
           book.spreads = spreads.filter((item) => item.id !== cmd.spreadId);
+          const referenced = new Set<string>();
+          for (const spread of book.spreads) {
+            for (const asset of spread.assets) referenced.add(asset.source.contentHash);
+          }
+          db.pruneAssets(projectId, referenced);
           id = cmd.spreadId;
           break;
         }

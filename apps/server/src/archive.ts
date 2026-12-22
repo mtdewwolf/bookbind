@@ -1,5 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { type Canon, established, type Manuscript } from "@bookbind/core";
+import {
+  decodeBase64Bytes,
+  decodedBase64Length,
+  inspectRaster,
+  MAX_ARTWORK_BYTES,
+  MAX_PROJECT_ARTWORK_BYTES,
+} from "@bookbind/core/artwork";
 import { applyReplacement, matchesCanonFact } from "@bookbind/core/compiler";
 import type { Spread } from "@bookbind/core/layout";
 import {
@@ -305,6 +312,7 @@ function verify(input: Archive): void {
     exceptions.add(exception.id);
   });
 
+  const referencedHashes = new Set<string>();
   if (book.spreads) {
     const spreadIds = new Set<string>();
     const revisionScenes = new Map<string, string>();
@@ -321,7 +329,66 @@ function verify(input: Archive): void {
         canonEntities,
         `Archive spread ${index}`,
       );
+      for (const asset of item.assets) referencedHashes.add(asset.source.contentHash);
       spreadIds.add(item.id);
     });
+  }
+
+  const seenAssets = new Map<string, { mediaType: string; widthPx: number; heightPx: number }>();
+  if (input.assets) {
+    // Check declared total base64 budget before allocating decoded byte buffers.
+    let declaredBytes = 0;
+    for (const [index, entry] of input.assets.entries()) {
+      const len = decodedBase64Length(entry.dataBase64);
+      if (len <= 0 || len > MAX_ARTWORK_BYTES)
+        throw new Rejected(`Archive asset ${index} has invalid binary encoding.`);
+      declaredBytes += len;
+      if (declaredBytes > MAX_PROJECT_ARTWORK_BYTES)
+        throw new Rejected("Archive artwork exceeds the 10 MiB total binary size limit.");
+    }
+    let totalAssetBytes = 0;
+    input.assets.forEach((entry, index) => {
+      if (seenAssets.has(entry.contentHash))
+        throw new Rejected(`Archive asset ${index} repeats a content digest.`);
+      if (!referencedHashes.has(entry.contentHash))
+        throw new Rejected(`Archive asset ${index} is not referenced by any spread.`);
+      let bytes: Uint8Array;
+      try {
+        bytes = decodeBase64Bytes(entry.dataBase64, MAX_ARTWORK_BYTES);
+      } catch {
+        throw new Rejected(`Archive asset ${index} has invalid binary encoding.`);
+      }
+      totalAssetBytes += bytes.length;
+      if (totalAssetBytes > MAX_PROJECT_ARTWORK_BYTES)
+        throw new Rejected("Archive artwork exceeds the 10 MiB total binary size limit.");
+      const info = inspectRaster(bytes);
+      if (
+        !info ||
+        info.mediaType !== entry.mediaType ||
+        info.widthPx !== entry.widthPx ||
+        info.heightPx !== entry.heightPx
+      )
+        throw new Rejected(`Archive asset ${index} does not match its binary image header.`);
+      const actualHash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+      if (actualHash !== entry.contentHash)
+        throw new Rejected(`Archive asset ${index} has a mismatched content digest.`);
+      seenAssets.set(entry.contentHash, info);
+    });
+  }
+
+  for (const [spreadIndex, spreadItem] of (book.spreads ?? []).entries()) {
+    for (const asset of spreadItem.assets) {
+      const stored = seenAssets.get(asset.source.contentHash);
+      if (!stored)
+        throw new Rejected(`Archive spread ${spreadIndex} references missing binary artwork.`);
+      if (
+        stored.mediaType !== asset.mediaType ||
+        stored.widthPx !== asset.dimensions.widthPx ||
+        stored.heightPx !== asset.dimensions.heightPx
+      )
+        throw new Rejected(
+          `Archive spread ${spreadIndex} asset metadata disagrees with its stored artwork.`,
+        );
+    }
   }
 }

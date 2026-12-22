@@ -276,6 +276,7 @@ export type PageGeometry = z.infer<typeof pageGeometry>;
 export type TypographyStyle = z.infer<typeof typographyStyle>;
 export type SceneLink = z.infer<typeof sceneLink>;
 export type CanonLink = z.infer<typeof canonLink>;
+export type AssetOrigin = (typeof assetOrigins)[number];
 export type AssetSource = z.infer<typeof assetSource>;
 export type AssetRights = z.infer<typeof assetRights>;
 export type SpreadAsset = z.infer<typeof spreadAsset>;

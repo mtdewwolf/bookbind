@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { currentCanon } from "@bookbind/core";
+import { encodeBase64Bytes } from "@bookbind/core/artwork";
+import { bookCbz } from "@bookbind/core/cbz";
 import { diagnose } from "@bookbind/core/compiler";
 import type { Command, Scene } from "@bookbind/core/protocol";
 import { seriesReport } from "@bookbind/core/series";
@@ -775,4 +777,153 @@ test("series query tracks per-book character progression and clears cross-volume
   const after = await report();
   expect(after?.timelineIssues).toEqual([]);
   expect(after?.summary.timelineIssueCount).toBe(0);
+});
+test("binary raster artwork attaches atomically, round-trips through archives, and prunes on removal", async () => {
+  const { studio, send } = await setup();
+  const projectId = (
+    await send({ type: "project.create", title: "Illustrated", format: "Picture book" })
+  ).id;
+  const spreadId = (
+    await send({
+      type: "spread.create",
+      projectId,
+      title: "Opening Harbor",
+      kind: "picture-book",
+    })
+  ).id;
+
+  // Build a genuine valid PNG via bookCbz's cover encoder (zero external fixtures).
+  const snap0 = studio.library.snapshot(projectId);
+  const spread0 = snap0.spreads?.[0];
+  if (!spread0) throw Error("missing spread");
+  const coverCbz = bookCbz(snap0);
+  // Extract the first PNG inside the STORE ZIP (starts at PNG signature).
+  const sigOffset = Buffer.from(coverCbz).indexOf(
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  );
+  const iendOffset = Buffer.from(coverCbz).indexOf(Buffer.from("IEND"), sigOffset);
+  const realPng = coverCbz.subarray(sigOffset, iendOffset + 8);
+  const dataBase64 = encodeBase64Bytes(realPng);
+
+  // Reject SVG disguised as artwork before touching SQLite.
+  await expect(
+    send({
+      type: "spread.attachAsset",
+      projectId,
+      spreadId,
+      base: spread0,
+      panelId: spread0.panels[0]?.id ?? null,
+      label: "Bad SVG",
+      kind: "artwork",
+      origin: "author-original",
+      creator: "Author",
+      rights: null,
+      dataBase64: encodeBase64Bytes(new TextEncoder().encode("<svg><script>alert(1)</script></svg>")),
+    }),
+  ).rejects.toThrow(/PNG, JPEG, or WebP/);
+
+  // Attach genuine PNG to Panel 1.
+  const assetId = (
+    await send({
+      type: "spread.attachAsset",
+      projectId,
+      spreadId,
+      base: spread0,
+      panelId: spread0.panels[0]?.id ?? null,
+      label: "Harbor Dusk",
+      kind: "artwork",
+      origin: "author-original",
+      creator: "Author",
+      rights: {
+        status: "cleared",
+        holder: "Author",
+        license: "Author original",
+        commercialUse: true,
+        territories: ["worldwide"],
+        attributionRequired: false,
+        attributionText: null,
+      },
+      dataBase64,
+    })
+  ).id;
+
+  const snap1 = studio.library.snapshot(projectId);
+  expect(snap1.assets).toHaveLength(1);
+  const attached = snap1.spreads?.[0]?.assets.find((item) => item.id === assetId);
+  expect(attached?.mediaType).toBe("image/png");
+  expect(attached?.dimensions).toEqual({ widthPx: 480, heightPx: 640 });
+  expect(snap1.spreads?.[0]?.layers.some((layer) => layer.assetId === assetId)).toBe(true);
+
+  const hash = attached?.source.contentHash ?? "";
+  const fetched = await studio.query(
+    { method: "asset", projectId, contentHash: hash },
+    crypto.randomUUID(),
+  );
+  expect(fetched).toMatchObject({
+    contentHash: hash,
+    mediaType: "image/png",
+    widthPx: 480,
+    heightPx: 640,
+    dataBase64,
+  });
+
+  // Archive export & restore preserves binary artwork under the new independent book.
+  const exported = studio.library.export(projectId);
+  expect(exported.assets).toHaveLength(1);
+  const restoredId = (await send({ type: "project.import", archive: exported })).id;
+  const restoredAsset = await studio.query(
+    { method: "asset", projectId: restoredId, contentHash: hash },
+    crypto.randomUUID(),
+  );
+  expect(restoredAsset).toEqual(fetched);
+
+  // Removing the artwork from the spread prunes the unreferenced binary blob.
+  const spread1 = snap1.spreads?.[0];
+  if (!spread1) throw Error("missing spread1");
+  await send({
+    type: "spread.save",
+    projectId,
+    base: spread1,
+    spread: { ...spread1, assets: [], layers: [] },
+  });
+  expect(studio.library.snapshot(projectId).assets).toBeUndefined();
+  await expect(
+    studio.query({ method: "asset", projectId, contentHash: hash }, crypto.randomUUID()),
+  ).rejects.toThrow(/not found/i);
+  // Restored book still owns its independent copy of the blob.
+  expect(
+    await studio.query(
+      { method: "asset", projectId: restoredId, contentHash: hash },
+      crypto.randomUUID(),
+    ),
+  ).toEqual(fetched);
+
+  // spread.save refuses dangling asset references not backed by stored blobs.
+  const spread2 = studio.library.snapshot(projectId).spreads?.[0];
+  if (!spread2) throw Error("missing spread2");
+  await expect(
+    send({
+      type: "spread.save",
+      projectId,
+      base: spread2,
+      spread: {
+        ...spread2,
+        assets: [
+          {
+            id: crypto.randomUUID(),
+            kind: "artwork",
+            label: "Ghost Art",
+            mediaType: "image/png",
+            dimensions: { widthPx: 100, heightPx: 100 },
+            source: {
+              origin: "author-original",
+              contentHash: `sha256:${"f".repeat(64)}`,
+              creator: "Author",
+            },
+            rights: null,
+          },
+        ],
+      },
+    }),
+  ).rejects.toThrow(/not stored/i);
 });

@@ -1,6 +1,22 @@
 import { z } from "zod";
+import {
+  MAX_ARTWORK_BASE64_CHARS,
+  MAX_ARTWORK_BYTES,
+  MAX_ARTWORK_DIMENSION,
+  MAX_ARTWORK_PIXELS,
+  MAX_PROJECT_ASSETS,
+  rasterMediaTypes,
+} from "./artwork";
 import { canon, concept, diagnostic, formats, id, manuscript, title } from "./index";
-import { readingDirections, spread, spreadKinds } from "./layout";
+import {
+  assetKinds,
+  assetOrigins,
+  assetRights,
+  assetSource,
+  readingDirections,
+  spread,
+  spreadKinds,
+} from "./layout";
 import { seriesReport } from "./series";
 
 const timestamp = z.int().min(0).max(8.64e15);
@@ -97,6 +113,29 @@ export const exception = z.strictObject({
   origin: z.strictObject({ baseId: id, from: z.int().nonnegative() }).optional(),
   createdAt: timestamp,
 });
+export const contentHash = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+export const storedAssetMeta = z
+  .strictObject({
+    contentHash,
+    mediaType: z.enum(rasterMediaTypes),
+    widthPx: z.int().positive().max(MAX_ARTWORK_DIMENSION),
+    heightPx: z.int().positive().max(MAX_ARTWORK_DIMENSION),
+    byteLength: z.int().positive().max(MAX_ARTWORK_BYTES),
+  })
+  .refine((item) => item.widthPx * item.heightPx <= MAX_ARTWORK_PIXELS, {
+    message: "Artwork pixel count exceeds the safety limit",
+  });
+export const archivedAsset = z
+  .strictObject({
+    contentHash,
+    mediaType: z.enum(rasterMediaTypes),
+    widthPx: z.int().positive().max(MAX_ARTWORK_DIMENSION),
+    heightPx: z.int().positive().max(MAX_ARTWORK_DIMENSION),
+    dataBase64: z.string().min(1).max(MAX_ARTWORK_BASE64_CHARS),
+  })
+  .refine((item) => item.widthPx * item.heightPx <= MAX_ARTWORK_PIXELS, {
+    message: "Artwork pixel count exceeds the safety limit",
+  });
 export const voice = z.strictObject({ preferences: shortText, sample: shortText });
 export const book = z.strictObject({
   project,
@@ -112,12 +151,14 @@ export const book = z.strictObject({
 export const snapshot = book.extend({
   scenes: z.array(scene),
   revisions: z.array(revision),
+  assets: z.array(storedAssetMeta).max(MAX_PROJECT_ASSETS).optional(),
   sequence: z.int().nonnegative(),
 });
 export const archive = z.strictObject({
   schema: z.literal("bookbind/1"),
   book,
   revisions: z.array(scene),
+  assets: z.array(archivedAsset).max(MAX_PROJECT_ASSETS).optional(),
 });
 const scope = { projectId: id };
 const entity = { ...scope, entityId: id, version: z.int().positive() };
@@ -198,6 +239,19 @@ export const command = z.discriminatedUnion("type", [
     sceneId: id.optional(),
   }),
   z.strictObject({ type: z.literal("spread.save"), ...scope, spread, base: spread }),
+  z.strictObject({
+    type: z.literal("spread.attachAsset"),
+    ...scope,
+    spreadId: id,
+    base: spread,
+    panelId: id.nullable(),
+    label: title,
+    kind: z.enum(assetKinds),
+    origin: z.enum(assetOrigins),
+    creator: assetSource.shape.creator,
+    rights: assetRights.nullable(),
+    dataBase64: z.string().min(1).max(MAX_ARTWORK_BASE64_CHARS),
+  }),
   z.strictObject({ type: z.literal("spread.delete"), ...scope, spreadId: id }),
   z.strictObject({ type: z.literal("correction.request"), ...finding, threadId: id, modelId }),
   z.strictObject({
@@ -230,6 +284,8 @@ export type Message = z.infer<typeof message>;
 export type Project = z.infer<typeof project>;
 export type Change = z.infer<typeof change>;
 export type Voice = z.infer<typeof voice>;
+export type StoredAssetMeta = z.infer<typeof storedAssetMeta>;
+export type ArchivedAsset = z.infer<typeof archivedAsset>;
 
 export const event = z.strictObject({
   sequence: z.int().positive(),
@@ -251,6 +307,7 @@ export const query = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("catalog") }),
   z.strictObject({ method: z.literal("snapshot"), ...scope }),
   z.strictObject({ method: z.literal("series"), ...scope }),
+  z.strictObject({ method: z.literal("asset"), ...scope, contentHash }),
   z.strictObject({ method: z.literal("revision"), ...scope, revisionId: id }),
   z.strictObject({ method: z.literal("export"), ...scope }),
   z.strictObject({ method: z.literal("events"), after: z.int().nonnegative() }),
@@ -261,6 +318,7 @@ export const results = {
   catalog,
   snapshot,
   series: seriesReport.nullable(),
+  asset: archivedAsset,
   revision: scene,
   export: archive,
   events: z.array(event),

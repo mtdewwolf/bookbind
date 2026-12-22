@@ -1,4 +1,5 @@
-import { bookCbz, cbzUnsupported } from "@bookbind/core/cbz";
+import { decodeBase64Bytes } from "@bookbind/core/artwork";
+import { bookCbz, cbzUnsupported, type RasterRgba } from "@bookbind/core/cbz";
 import { Connection, call } from "@bookbind/core/client";
 import { bookDocx } from "@bookbind/core/docx";
 import { bookEpub, bookHtml } from "@bookbind/core/export";
@@ -226,7 +227,8 @@ export class Session {
       // Match the desktop path: refuse before the browser asks for a name.
       const reason = cbzUnsupported(this.state.book);
       if (reason) throw new Error(reason);
-      content = new Uint8Array(bookCbz(this.state.book));
+      const artworks = await loadBrowserArtworks(this.state.book);
+      content = new Uint8Array(bookCbz(this.state.book, artworks.size > 0 ? { artworks } : undefined));
       type = "application/vnd.comicbook+zip";
       ext = "cbz";
     } else {
@@ -245,4 +247,53 @@ export class Session {
   }
 }
 export const session = new Session();
+
+async function loadBrowserArtworks(book: Snapshot): Promise<Map<string, RasterRgba>> {
+  const referenced = new Map<string, string>();
+  for (const spread of book.spreads ?? []) {
+    const assetsById = new Map(spread.assets.map((asset) => [asset.id, asset]));
+    for (const layer of spread.layers) {
+      if (!layer.visible || !layer.assetId || layer.opacity <= 0) continue;
+      const asset = assetsById.get(layer.assetId);
+      if (asset && !referenced.has(asset.source.contentHash))
+        referenced.set(asset.source.contentHash, asset.label);
+    }
+  }
+  const artworks = new Map<string, RasterRgba>();
+  if (referenced.size === 0) return artworks;
+  if (typeof document === "undefined" || typeof createImageBitmap === "undefined") {
+    throw new Error("Browser image decoding is unavailable for comic proof export.");
+  }
+  for (const [contentHash, label] of referenced) {
+    const asset = await read({ method: "asset", projectId: book.project.id, contentHash });
+    const raw = decodeBase64Bytes(asset.dataBase64);
+    const blob = new Blob([new Uint8Array(raw)], { type: asset.mediaType });
+    const maxDim = 640;
+    const scale = Math.min(1, maxDim / Math.max(1, asset.widthPx, asset.heightPx));
+    const width = Math.max(1, Math.round(asset.widthPx * scale));
+    const height = Math.max(1, Math.round(asset.heightPx * scale));
+    const bitmap = await createImageBitmap(blob, {
+      resizeWidth: width,
+      resizeHeight: height,
+      resizeQuality: "high",
+    }).catch(() => {
+      throw new Error(`Browser comic proof export could not decode “${label}”.`);
+    });
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Browser canvas is unavailable for comic proof export.");
+      // Keep the canvas transparent so straight RGBA alpha composites cleanly across layers.
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const rgba = new Uint8Array(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
+      artworks.set(contentHash, { width: canvas.width, height: canvas.height, rgba });
+    } finally {
+      bitmap.close();
+    }
+  }
+  return artworks;
+}
 activeSession = session;

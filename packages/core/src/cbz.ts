@@ -1,4 +1,5 @@
 import type { Spread } from "./layout";
+import type { RasterRgba } from "./png";
 import masks from "./proof-font.json";
 import type { Snapshot } from "./protocol";
 import {
@@ -10,15 +11,17 @@ import {
   type ZipEntry,
 } from "./publication-files";
 
+export type { RasterRgba };
+
 // ---------------------------------------------------------------------------
 // Deterministic illustrated comic archive (.cbz) publisher.
 //
-// Pure and deterministic: for a given snapshot and options every function
-// below returns the same bytes. Nothing here reads the clock, the network or
-// the file system, and nothing mutates its input. The archive is a zero-
+// Pure and deterministic: for a given snapshot and options (including any
+// pre-decoded straight-RGBA `artworks` bitmaps) every function below returns
+// the exact same bytes. Nothing here reads the clock, the network or the
+// file system, and nothing mutates its input. The archive is a zero-
 // dependency STORE (compression method 0) ZIP containing a ComicRack
-// ComicInfo.xml plus pure-TypeScript PNG page renderings, so the same
-// snapshot always yields byte-identical output in Bun and the browser alike.
+// ComicInfo.xml plus pure-TypeScript PNG page renderings.
 // ---------------------------------------------------------------------------
 
 export type CbzOptions = {
@@ -26,6 +29,8 @@ export type CbzOptions = {
   series?: string;
   volume?: number;
   summary?: string;
+  /** Optional pre-decoded straight-RGBA bitmaps keyed by contentHash (`sha256:...`). */
+  artworks?: ReadonlyMap<string, RasterRgba>;
 };
 
 // Generated from our licensed Source Sans face by scripts/proof-font.ts.
@@ -200,6 +205,75 @@ class PageCanvas {
 
   drawTextCentered(y: number, text: string, color: Rgb, scale: number): void {
     this.drawText(Math.round((this.width - textWidth(text, scale)) / 2), y, text, color, scale);
+  }
+
+  /** Aspect-preserving center-crop ("cover") straight-RGBA blit with per-pixel alpha compositing. */
+  drawRaster(x: number, y: number, w: number, h: number, raster: RasterRgba, opacity = 1): void {
+    if (
+      raster.width <= 0 ||
+      raster.height <= 0 ||
+      raster.rgba.length < raster.width * raster.height * 4 ||
+      w <= 0 ||
+      h <= 0 ||
+      opacity <= 0
+    )
+      return;
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    const rw = Math.round(w);
+    const rh = Math.round(h);
+    if (rw <= 0 || rh <= 0) return;
+    const left = Math.max(0, rx);
+    const top = Math.max(0, ry);
+    const right = Math.min(this.width, rx + rw);
+    const bottom = Math.min(this.height, ry + rh);
+    if (right <= left || bottom <= top) return;
+
+    const srcAspect = raster.width / raster.height;
+    const dstAspect = rw / rh;
+    let cropX = 0;
+    let cropY = 0;
+    let cropW = raster.width;
+    let cropH = raster.height;
+    if (srcAspect > dstAspect) {
+      cropW = raster.height * dstAspect;
+      cropX = (raster.width - cropW) / 2;
+    } else if (srcAspect < dstAspect) {
+      cropH = raster.width / dstAspect;
+      cropY = (raster.height - cropH) / 2;
+    }
+    const layerOpacity = Math.max(0, Math.min(1, opacity));
+    for (let py = top; py < bottom; py++) {
+      const sy = Math.min(
+        raster.height - 1,
+        Math.max(0, Math.floor(cropY + ((py - ry + 0.5) / rh) * cropH)),
+      );
+      const dstRow = py * this.width;
+      const srcRow = sy * raster.width;
+      for (let px = left; px < right; px++) {
+        const sx = Math.min(
+          raster.width - 1,
+          Math.max(0, Math.floor(cropX + ((px - rx + 0.5) / rw) * cropW)),
+        );
+        const sIdx = (srcRow + sx) * 4;
+        const alpha = ((raster.rgba[sIdx + 3] ?? 255) / 255) * layerOpacity;
+        if (alpha <= 0) continue;
+        const dIdx = (dstRow + px) * 3;
+        const sr = raster.rgba[sIdx] ?? 0;
+        const sg = raster.rgba[sIdx + 1] ?? 0;
+        const sb = raster.rgba[sIdx + 2] ?? 0;
+        if (alpha >= 1) {
+          this.pixels[dIdx] = sr;
+          this.pixels[dIdx + 1] = sg;
+          this.pixels[dIdx + 2] = sb;
+        } else {
+          const inv = 1 - alpha;
+          this.pixels[dIdx] = Math.round((this.pixels[dIdx] ?? 0) * inv + sr * alpha);
+          this.pixels[dIdx + 1] = Math.round((this.pixels[dIdx + 1] ?? 0) * inv + sg * alpha);
+          this.pixels[dIdx + 2] = Math.round((this.pixels[dIdx + 2] ?? 0) * inv + sb * alpha);
+        }
+      }
+    }
   }
 }
 
@@ -397,7 +471,7 @@ export function cbzLetteringIssue(
   return null;
 }
 
-export function cbzUnsupported(book: Snapshot): string | null {
+export function cbzUnsupported(book: Snapshot, options?: { desktop?: boolean }): string | null {
   if (!book.spreads?.length) return "Create a spread in Storyboard first.";
   const char = unsupportedChar(book.project.title);
   if (char) return `The proof font cannot display “${char}” in the book title.`;
@@ -406,6 +480,15 @@ export function cbzUnsupported(book: Snapshot): string | null {
     if (invalid) return invalid;
     if (unsupportedChar(spread.title))
       return `The proof font cannot display all characters on spread ${spread.spreadNumber}.`;
+    if (options?.desktop && spread.layers.length > 0) {
+      const assetsById = new Map(spread.assets.map((asset) => [asset.id, asset]));
+      for (const layer of spread.layers) {
+        if (!layer.visible || !layer.assetId || layer.opacity <= 0) continue;
+        const asset = assetsById.get(layer.assetId);
+        if (asset && asset.mediaType === "image/webp")
+          return `Desktop comic proof export supports PNG and JPEG artwork. Convert WebP artwork on spread ${spread.spreadNumber} to PNG or JPEG.`;
+      }
+    }
     for (const item of spread.lettering) {
       const issue = cbzLetteringIssue(spread, item);
       if (issue) return issue;
@@ -414,7 +497,11 @@ export function cbzUnsupported(book: Snapshot): string | null {
   return null;
 }
 
-function renderSpreadPage(spread: Spread, ordinal: number): PageCanvas {
+function renderSpreadPage(
+  spread: Spread,
+  ordinal: number,
+  artworks?: ReadonlyMap<string, RasterRgba>,
+): PageCanvas {
   const size = spreadPageSize(spread.page.pages);
   const canvas = new PageCanvas(size.width, size.height, PAGE_PAPER);
   const heading = `#${String(ordinal).padStart(2, "0")}   ${spread.title}`;
@@ -448,13 +535,45 @@ function renderSpreadPage(spread: Spread, ordinal: number): PageCanvas {
     }
   }
 
-  // Panels: warm white art areas with crisp ink outlines.
+  // Panels: warm white art areas, then attached raster artwork layers, then crisp ink outlines.
   for (const item of spread.panels) {
     const x = px(item.bounds.x);
     const y = py(item.bounds.y);
     const width = px(item.bounds.x + item.bounds.width) - x;
     const height = py(item.bounds.y + item.bounds.height) - y;
     canvas.fillRect(x, y, width, height, PANEL_FILL);
+  }
+
+  if (artworks && artworks.size > 0 && spread.layers.length > 0) {
+    const assetsById = new Map(spread.assets.map((asset) => [asset.id, asset]));
+    const panelsById = new Map(spread.panels.map((item) => [item.id, item]));
+    const visibleLayers = [...spread.layers]
+      .filter((layer) => layer.visible && layer.assetId !== null && layer.opacity > 0)
+      .sort((a, b) => a.zIndex - b.zIndex || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const layer of visibleLayers) {
+      if (!layer.assetId) continue;
+      const asset = assetsById.get(layer.assetId);
+      if (!asset) continue;
+      const raster = artworks.get(asset.source.contentHash);
+      if (!raster) continue;
+      const targetBounds =
+        layer.panelId !== null
+          ? panelsById.get(layer.panelId)?.bounds
+          : { x: 0, y: 0, width: page.trim.width, height: page.trim.height };
+      if (!targetBounds) continue;
+      const x = px(targetBounds.x);
+      const y = py(targetBounds.y);
+      const width = px(targetBounds.x + targetBounds.width) - x;
+      const height = py(targetBounds.y + targetBounds.height) - y;
+      canvas.drawRaster(x, y, width, height, raster, layer.opacity);
+    }
+  }
+
+  for (const item of spread.panels) {
+    const x = px(item.bounds.x);
+    const y = py(item.bounds.y);
+    const width = px(item.bounds.x + item.bounds.width) - x;
+    const height = py(item.bounds.y + item.bounds.height) - y;
     canvas.strokeRect(x, y, width, height, 2, INK);
   }
 
@@ -600,7 +719,7 @@ export function bookCbz(book: Snapshot, options?: CbzOptions): Uint8Array {
     const size = spreadPageSize(spread.page.pages);
     pages.push({
       name: `${String(index + 1).padStart(3, "0")}-spread-${String(index + 1).padStart(2, "0")}.png`,
-      png: encodePng(renderSpreadPage(spread, index + 1)),
+      png: encodePng(renderSpreadPage(spread, index + 1, options?.artworks)),
       record: {
         width: size.width,
         height: size.height,
