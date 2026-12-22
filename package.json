@@ -2,7 +2,7 @@
   "name": "bookbind",
   "private": true,
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "packageManager": "bun@1.4.5",
   "workspaces": [
     "apps/*",
