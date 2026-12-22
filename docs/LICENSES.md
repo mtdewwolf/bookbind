@@ -9,15 +9,15 @@ Bookbind is an independently branded open-source product licensed under the MIT 
 
 ## Bundled runtime & typeface notices
 
-All project dependencies are pinned in [`bun.lock`](../bun.lock) and managed exclusively with Bun 1.4.5. Verbatim license texts for all bundled runtime dependencies are collected in [`third-party/DEPENDENCIES.txt`](../third-party/DEPENDENCIES.txt), plus standalone notices for bundled runtimes and typefaces:
+All project dependencies are pinned in [`bun.lock`](../bun.lock) and managed exclusively with Bun 1.4.5. Verbatim license texts for all **111** direct and transitive bundled runtime dependencies (across `@bookbind/core`, `@bookbind/server`, `@bookbind/web`, `@bookbind/desktop`, and `electron`) are collected in [`third-party/DEPENDENCIES.txt`](../third-party/DEPENDENCIES.txt), plus standalone notices for bundled runtimes and typefaces:
 
 - **Bun** (MIT) — Bundled standalone sidecar runtime ([`third-party/Bun.txt`](../third-party/Bun.txt)).
 - **Source Sans 3** & **Source Serif 4** (SIL Open Font License 1.1) — Bundled UI and manuscript typefaces ([`third-party/Source-Sans-3.txt`](../third-party/Source-Sans-3.txt), [`third-party/Source-Serif-4.txt`](../third-party/Source-Serif-4.txt), and `@fontsource-variable/source-sans-3` / `@fontsource-variable/source-serif-4` in `third-party/DEPENDENCIES.txt`).
 - **Electron** (MIT) — Desktop shell runtime.
-- **React & React DOM** (MIT) — Renderer UI framework.
-- **Tiptap & ProseMirror** (`@tiptap/core`, `@tiptap/pm`, `@tiptap/react`, `@tiptap/starter-kit`, `@tiptap/extension-placeholder`, `prosemirror-model`, `prosemirror-state`, `prosemirror-view`, `prosemirror-transform`) (MIT) — Schema-constrained manuscript editor.
-- **Radix UI primitives** (`@radix-ui/react-dialog`, `@radix-ui/react-dropdown-menu`, `@radix-ui/react-slot`, `@radix-ui/react-tooltip`) (MIT) — Accessible dialogs, menus, and tooltips.
-- **Tailwind CSS**, **`tailwind-merge`**, **`clsx`** (MIT) & **`class-variance-authority`** (Apache-2.0) — Styling and variant composition.
+- **React, React DOM & Scheduler** (MIT) — Renderer UI framework and runtime scheduler.
+- **Tiptap & ProseMirror** (`@tiptap/*`, `prosemirror-*`, `orderedmap`, `rope-sequence`, `linkifyjs`, etc.) (MIT) — Schema-constrained manuscript editor.
+- **Radix UI primitives & Floating UI** (`@radix-ui/*`, `@floating-ui/*`, `react-remove-scroll`, `use-sidecar`, `use-callback-ref`, `get-nonce`, `detect-node-es`, etc.) (MIT) — Accessible dialogs, menus, and tooltips.
+- **`tailwind-merge`**, **`clsx`** (MIT) & **`class-variance-authority`** (Apache-2.0) — Runtime class merging and variant composition.
 - **`lucide-react`** (ISC) — UI iconography.
 - **`diff`** (BSD-3-Clause) — Word and sentence-level manuscript diffs.
 - **`react-resizable-panels`** (MIT) — Resizable studio pane layout.
@@ -26,6 +26,7 @@ All project dependencies are pinned in [`bun.lock`](../bun.lock) and managed exc
 
 ## Development & verification toolchain (not bundled in release binaries)
 
+- **Tailwind CSS** & **`@tailwindcss/vite`** (MIT) — Build-time CSS generation.
 - **Vite** (MIT) — Frontend build toolchain.
 - **Biome** (MIT / Apache-2.0) — Linting and formatting.
 - **Playwright** (Apache-2.0) — Browser and packaged Electron E2E verification.

@@ -25,8 +25,10 @@ All findings are capped (up to 60 notes per scene), strictly schema-validated, a
 
 When the author explicitly clicks **Review prose** (`prose-refine`) or **Review dialogue** (`dialogue-review`) in the Prose craft drawer:
 
-- The server passes the latest saved scene excerpt (up to 12,000 chars), the book's `voice` profile (`preferences` + `sample`), established canon, and deterministic `proseMetrics` to the thread's author-selected model.
-- The agent returns a structured `editorialReview` (`summary`, `strengths`, targeted `suggestions`, and one focused author `question`).
+- Both skills receive the latest saved scene excerpt (up to 12,000 chars), book title/format, and the book's `voice` profile (`preferences` + `sample`) sent to the thread's author-selected model.
+- `prose-refine` additionally includes on-device `proseMetrics` and up to 12 deterministic prose craft notes (and no canon entries).
+- `dialogue-review` instead includes up to 16 established character canon entries (`kind: "character"`) to check character voice distinction (and no deterministic prose metrics).
+- Each skill returns a structured `editorialReview` (`summary`, `strengths`, targeted `suggestions`, and one focused author `question`).
 - Neither skill can edit manuscript text; the author decides what to revise directly in the editor.
 - Offline `local:rules` provides a deterministic local fallback summarizing the on-device metrics without contacting any external AI service.
 
