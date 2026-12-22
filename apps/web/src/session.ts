@@ -21,10 +21,22 @@ import { browserSocket } from "./browser";
 
 export type ExportFormat = "archive" | "markdown" | "html" | "epub" | "docx" | "pdf" | "cbz";
 
+export interface CredentialStatus {
+  encryptionAvailable: boolean;
+  gemini: "keychain" | "env" | "none";
+  hasStoredKey: boolean;
+  remote: boolean;
+}
+
 interface DesktopBridge extends Bridge {
   remoteHost: string | null;
   onClose: (handle: () => Promise<boolean>) => () => void;
   save: (projectId: string, format: ExportFormat) => Promise<boolean>;
+  credentials?: {
+    status: () => Promise<CredentialStatus>;
+    setGeminiKey: (key: string) => Promise<CredentialStatus>;
+    clearGeminiKey: () => Promise<CredentialStatus>;
+  };
 }
 declare global {
   interface Window {

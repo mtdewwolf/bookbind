@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { z } from "zod";
+import { Providers } from "./agents/providers";
 import { serveStudio } from "./http";
 
 process.umask(0o077);
@@ -13,6 +15,11 @@ const home = desktop
   : resolve(process.env.BOOKBIND_HOME || join(homedir(), ".bookbind"));
 mkdirSync(home, { recursive: true, mode: 0o700 });
 
+const desktopBootstrap = z.strictObject({
+  token: z.string().min(43).max(128),
+  geminiKey: z.string().min(10).max(512).optional(),
+});
+
 function standaloneToken() {
   const path = process.env.BOOKBIND_TOKEN_FILE || join(home, "access-token");
   if (!existsSync(path))
@@ -20,13 +27,14 @@ function standaloneToken() {
   if ((statSync(path).mode & 0o077) !== 0) throw new Error("Token file must be private.");
   return readFileSync(path, "utf8").trim();
 }
-function start(token: string) {
+function start(token: string, geminiKey?: string) {
   const instance = serveStudio({
     path: join(home, "library.sqlite"),
     token,
     port: desktop ? 0 : Number(process.env.BOOKBIND_PORT ?? 0),
     browser,
     assets: browser ? resolve("apps/web/dist") : undefined,
+    provider: geminiKey ? new Providers({ geminiKey }) : undefined,
   });
   if (desktop) console.log(`BOOKBIND ${instance.port}`);
   else
@@ -45,5 +53,12 @@ function start(token: string) {
 }
 if (desktop) {
   const input = createInterface({ input: process.stdin });
-  input.once("line", start);
+  input.once("line", (line) => {
+    if (line.startsWith("{")) {
+      const parsed = desktopBootstrap.parse(JSON.parse(line));
+      start(parsed.token, parsed.geminiKey);
+    } else {
+      start(line.trim());
+    }
+  });
 } else start(standaloneToken());

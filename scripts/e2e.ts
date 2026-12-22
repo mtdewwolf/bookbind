@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
 import { _electron, chromium, type ElectronApplication, type Page } from "playwright";
 import { serveStudio } from "../apps/server/src/http";
+import { version } from "../package.json";
 import { decodePngRgba } from "../packages/core/src/png";
 import {
   button,
@@ -17,6 +18,7 @@ import {
   observe,
   shoot,
 } from "../tests/journey";
+import { isPackagePlatform, packageLayout } from "./package-layout";
 
 const selected = process.argv[2] ?? "all";
 const model = process.argv[3] ?? "local:rules";
@@ -162,17 +164,29 @@ async function launch(home: string) {
     "XAUTHORITY",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
+    "SystemRoot",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "TMPDIR",
+    "TEMP",
     "CODEX_HOME",
     "BOOKBIND_CODEX",
   ]) {
     const value = process.env[key];
     if (value) env[key] = value;
   }
+  if (!isPackagePlatform(process.platform))
+    throw new Error(`Unsupported E2E platform: ${process.platform}`);
+  const layout = packageLayout(process.platform, process.arch, version);
+  const executablePath = process.env.BOOKBIND_EXECUTABLE
+    ? resolve(process.env.BOOKBIND_EXECUTABLE)
+    : resolve(layout.executablePath);
   const app = await _electron.launch({
-    executablePath: resolve(`release/Bookbind-linux-${process.arch}/bookbind`),
+    executablePath,
     env,
     chromiumSandbox: true,
-    args: ["--disable-dev-shm-usage"],
+    args: process.platform === "linux" ? ["--disable-dev-shm-usage"] : [],
     timeout: 30000,
   });
   const page = await app.firstWindow();
@@ -206,9 +220,19 @@ async function checkDesktop(app: ElectronApplication, page: Page) {
     {
       node: "undefined",
       require: "undefined",
-      methods: ["listen", "onClose", "remoteHost", "request", "save"],
+      methods: ["credentials", "listen", "onClose", "remoteHost", "request", "save"],
     },
   );
+  const credStatus = await page.evaluate(async () => {
+    const creds = window.bookbind?.credentials;
+    if (!creds) throw new Error("Missing desktop credential bridge.");
+    return creds.status();
+  });
+  assert.equal(typeof credStatus.encryptionAvailable, "boolean");
+  assert.equal(typeof credStatus.hasStoredKey, "boolean");
+  assert.equal(credStatus.remote, false);
+  assert.ok(["keychain", "env", "none"].includes(credStatus.gemini));
+  assert.equal("geminiKey" in credStatus, false);
 }
 
 /**
@@ -259,8 +283,10 @@ async function nativeSave(app: ElectronApplication, page: Page, home: string) {
 
     // Published files are private (0600 on POSIX) and leave no temporary file behind.
     assert.deepEqual((await readdir(out)).sort(), ["Bookbind.cbz", "Bookbind.pdf"]);
-    for (const name of await readdir(out))
-      assert.equal((await stat(join(out, name))).mode & 0o777, 0o600, `${name} is 0600`);
+    if (process.platform !== "win32") {
+      for (const name of await readdir(out))
+        assert.equal((await stat(join(out, name))).mode & 0o777, 0o600, `${name} is 0600`);
+    }
 
     // The renderer cannot aim a save at Bookbind's private files or invent a format.
     await pick(join(home, "Bookbind.pdf"));

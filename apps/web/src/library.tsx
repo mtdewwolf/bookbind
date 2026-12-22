@@ -15,13 +15,15 @@ import {
   FileType2,
   FolderOpen,
   HardDrive,
+  KeyRound,
   Plus,
   RotateCcw,
+  Trash2,
 } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import artwork from "./art/first-light.png";
 import { Brand, dateLabel, Modal, Theme, useAction } from "./common";
-import { type ExportFormat, session } from "./session";
+import { type CredentialStatus, type ExportFormat, session } from "./session";
 import { Button } from "./ui/button";
 
 export function NewBook({ onDone }: { onDone?: () => void }) {
@@ -349,7 +351,71 @@ export function Preferences({
   const [series, setSeries] = useState(base.series ?? "");
   const [seriesPaused, setSeriesPaused] = useState(base.seriesPaused);
   const [volume, setVolume] = useState(base.volume ? String(base.volume) : "");
+  const [credStatus, setCredStatus] = useState<CredentialStatus | null>(null);
+  const [geminiDraft, setGeminiDraft] = useState("");
+  const [credNotice, setCredNotice] = useState<string | null>(null);
+  const [credBusy, setCredBusy] = useState(false);
   const { busy, run } = useAction();
+  const desktopCreds = typeof window !== "undefined" ? window.bookbind?.credentials : undefined;
+
+  useEffect(() => {
+    if (!desktopCreds) return;
+    let active = true;
+    desktopCreds
+      .status()
+      .then((next) => {
+        if (active) setCredStatus(next);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [desktopCreds]);
+
+  async function saveGeminiKey() {
+    if (!desktopCreds || credBusy || !geminiDraft.trim()) return;
+    setCredBusy(true);
+    setCredNotice(null);
+    try {
+      const next = await desktopCreds.setGeminiKey(geminiDraft);
+      setCredStatus(next);
+      setGeminiDraft("");
+      setCredNotice("Saved encrypted in your OS keychain. Refreshing available models…");
+      session.models();
+    } catch (error) {
+      const refreshed = await desktopCreds.status().catch(() => null);
+      if (refreshed) {
+        setCredStatus(refreshed);
+        if (refreshed.hasStoredKey) setGeminiDraft("");
+      }
+      setCredNotice(error instanceof Error ? error.message : "Could not save Gemini API key.");
+    } finally {
+      setCredBusy(false);
+    }
+  }
+
+  async function clearGeminiKey() {
+    if (!desktopCreds || credBusy) return;
+    setCredBusy(true);
+    setCredNotice(null);
+    try {
+      const next = await desktopCreds.clearGeminiKey();
+      setCredStatus(next);
+      setCredNotice(
+        next.gemini === "env"
+          ? "Removed from OS keychain. Still using BOOKBIND_GEMINI_KEY from your environment."
+          : "Removed Gemini API key from OS keychain.",
+      );
+      session.models();
+    } catch (error) {
+      const refreshed = await desktopCreds.status().catch(() => null);
+      if (refreshed) setCredStatus(refreshed);
+      setCredNotice(error instanceof Error ? error.message : "Could not remove Gemini API key.");
+    } finally {
+      setCredBusy(false);
+    }
+  }
+
   return (
     <Modal title="Book settings" onClose={onClose} wide>
       <section className="stack tight">
@@ -368,6 +434,81 @@ export function Preferences({
             <span>{info.detail}</span>
           </div>
         ))}
+        {desktopCreds && credStatus && (
+          <div className="credential-box">
+            <div className="row-between">
+              <strong className="credential-head">
+                <KeyRound size={15} />
+                Google Gemini API key
+              </strong>
+              <span className="hint">
+                {credStatus.remote
+                  ? "Managed on remote server"
+                  : credStatus.gemini === "keychain"
+                    ? "Stored in OS keychain"
+                    : credStatus.gemini === "env"
+                      ? "Provided by environment"
+                      : credStatus.encryptionAvailable
+                        ? "Not configured"
+                        : "OS keychain unavailable"}
+              </span>
+            </div>
+            {!credStatus.remote && (credStatus.encryptionAvailable || credStatus.hasStoredKey) && (
+              <div className="credential-row">
+                {credStatus.encryptionAvailable && (
+                  <>
+                    <input
+                      className="credential-input"
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-label="Google Gemini API key"
+                      placeholder={
+                        credStatus.gemini === "keychain"
+                          ? "Enter a new key to replace saved key"
+                          : "Paste Gemini API key (stored encrypted in OS keychain)"
+                      }
+                      value={geminiDraft}
+                      onChange={(e) => setGeminiDraft(e.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={credBusy || !geminiDraft.trim()}
+                      onClick={() => void saveGeminiKey()}
+                    >
+                      Save key
+                    </Button>
+                  </>
+                )}
+                {credStatus.hasStoredKey && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={credBusy}
+                    onClick={() => void clearGeminiKey()}
+                  >
+                    <Trash2 size={14} />
+                    Remove
+                  </Button>
+                )}
+              </div>
+            )}
+            <p className="hint">
+              {credStatus.remote
+                ? "Remote libraries read provider credentials from the remote server environment."
+                : credStatus.encryptionAvailable
+                  ? "Encrypted by your OS keychain via Electron safeStorage; never readable by the UI or written in plaintext."
+                  : "OS keychain encryption is unavailable in this desktop session. Set BOOKBIND_GEMINI_KEY in your environment instead."}
+            </p>
+            {credNotice && (
+              <p className="hint" role="status">
+                {credNotice}
+              </p>
+            )}
+          </div>
+        )}
         <p className="hint">
           Models can propose changes only. External providers receive the context shown for each task.
         </p>

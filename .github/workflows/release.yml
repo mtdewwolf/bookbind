@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            arch: x64
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+          - os: windows-latest
+            platform: win32
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Verify release tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          pkg_ver="$(bun -e 'import pkg from "./package.json"; console.log(pkg.version)')"
+          expected="v${pkg_ver}"
+          if [ "${GITHUB_REF_NAME}" != "${expected}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${expected}." >&2
+            exit 1
+          fi
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Run lint, typecheck, and unit/integration tests
+        run: bun run check
+      - name: Package desktop build and distributable archive
+        run: bun run package -- --archive
+      - name: Verify extracted Linux archive with packaged Electron restart
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          mkdir -p verify-extract
+          tar -xzf release/artifacts/Bookbind-*-linux-x64.tar.gz -C verify-extract
+          sudo chown root:root verify-extract/Bookbind-linux-x64/chrome-sandbox
+          sudo chmod 4755 verify-extract/Bookbind-linux-x64/chrome-sandbox
+          BOOKBIND_EXECUTABLE="verify-extract/Bookbind-linux-x64/bookbind" xvfb-run -a bun scripts/e2e.ts desktop
+      - name: Verify extracted macOS archive with packaged Electron restart
+        if: matrix.platform == 'darwin'
+        shell: bash
+        run: |
+          mkdir -p verify-extract
+          ditto -x -k release/artifacts/Bookbind-*-darwin-arm64.zip verify-extract
+          codesign --verify --deep --strict verify-extract/Bookbind.app
+          BOOKBIND_EXECUTABLE="verify-extract/Bookbind.app/Contents/MacOS/Bookbind" bun scripts/e2e.ts desktop
+      - name: Verify extracted Windows archive with packaged Electron restart
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem release/artifacts/Bookbind-*-win32-x64.zip | Select-Object -First 1
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath verify-extract -Force
+          $env:BOOKBIND_EXECUTABLE = "verify-extract/Bookbind-win32-x64/Bookbind.exe"
+          bun scripts/e2e.ts desktop
+      - name: Upload packaged release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bookbind-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            release/artifacts/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+      - name: Merge SHA-256 checksums
+        run: |
+          cat dist-artifacts/*.sha256 | sort -k2 > dist-artifacts/SHA256SUMS.txt
+          rm -f dist-artifacts/*.sha256
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          args=(--generate-notes)
+          if echo "$TAG" | grep -Eq -- '-(alpha|beta|rc)'; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" dist-artifacts/* \
+            --title "Bookbind $TAG" \
+            --notes "Pre-release desktop archives for Linux (x64), macOS (arm64), and Windows (x64), each verified from the extracted archive with packaged Electron restart checks. Note: alpha builds are unsigned on Windows and ad-hoc signed on macOS; on Ubuntu 24.04+ with restricted user namespaces, run \`sudo chown root:root Bookbind-linux-x64/chrome-sandbox && sudo chmod 4755 Bookbind-linux-x64/chrome-sandbox\` before first launch." \
+            "${args[@]}"
