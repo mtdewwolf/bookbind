@@ -18,9 +18,10 @@ jobs:
           - os: ubuntu-latest
             platform: linux
             arch: x64
-          - os: macos-15
-            platform: darwin
-            arch: arm64
+          # macOS arm64 packaging is implemented in scripts/package.ts; paused in CI for now while macOS runners are congested.
+          # - os: macos-latest
+          #   platform: darwin
+          #   arch: arm64
           - os: windows-latest
             platform: win32
             arch: x64
@@ -105,5 +106,5 @@ jobs:
           fi
           gh release create "$TAG" dist-artifacts/* \
             --title "Bookbind $TAG" \
-            --notes "Pre-release desktop archives for Linux (x64), macOS (arm64), and Windows (x64), each verified from the extracted archive with packaged Electron restart checks. Note: alpha builds are unsigned on Windows and ad-hoc signed on macOS; on Ubuntu 24.04+ with restricted user namespaces, run \`sudo chown root:root Bookbind-linux-x64/chrome-sandbox && sudo chmod 4755 Bookbind-linux-x64/chrome-sandbox\` before first launch." \
+            --notes "Pre-release desktop archives for Linux (x64) and Windows (x64), each verified from the extracted archive with packaged Electron restart checks (macOS arm64 builds are paused in CI for now and can be built locally with \`bun run package -- --archive\`). Note: alpha builds are unsigned on Windows; on Ubuntu 24.04+ with restricted user namespaces, run \`sudo chown root:root Bookbind-linux-x64/chrome-sandbox && sudo chmod 4755 Bookbind-linux-x64/chrome-sandbox\` before first launch." \
             "${args[@]}"

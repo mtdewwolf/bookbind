@@ -190,6 +190,7 @@ async function launch(home: string) {
     timeout: 30000,
   });
   const page = await app.firstWindow();
+  await page.setViewportSize({ width: 1440, height: 900 });
   const errors = observe(page);
   return { app, page, errors };
 }

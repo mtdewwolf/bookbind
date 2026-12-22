@@ -499,10 +499,12 @@ async function configScenario() {
     }
   };
 
-  assert.match(
-    startError("wss://127.0.0.1:1/rpc", openToken).message,
-    /Set BOOKBIND_TOKEN_FILE to a private file readable only by your account\./,
-  );
+  if (process.platform !== "win32") {
+    assert.match(
+      startError("wss://127.0.0.1:1/rpc", openToken).message,
+      /Set BOOKBIND_TOKEN_FILE to a private file readable only by your account\./,
+    );
+  }
   assert.match(
     startError("wss://127.0.0.1:1/rpc", undefined).message,
     /Set BOOKBIND_TOKEN_FILE to a private file readable only by your account\./,
@@ -523,15 +525,17 @@ async function configScenario() {
     );
   }
 
-  const insecureToken = privateFile(join(work, "insecure-token"), accessToken());
-  chmodSync(insecureToken, 0o644);
-  const failed = await runStandaloneToExit({
-    BOOKBIND_HOME: join(work, "insecure-home"),
-    BOOKBIND_TOKEN_FILE: insecureToken,
-    BOOKBIND_PORT: "0",
-  });
-  assert.notEqual(failed.code, 0);
-  assert.match(failed.stderr, /Token file must be private\./);
+  if (process.platform !== "win32") {
+    const insecureToken = privateFile(join(work, "insecure-token"), accessToken());
+    chmodSync(insecureToken, 0o644);
+    const failed = await runStandaloneToExit({
+      BOOKBIND_HOME: join(work, "insecure-home"),
+      BOOKBIND_TOKEN_FILE: insecureToken,
+      BOOKBIND_PORT: "0",
+    });
+    assert.notEqual(failed.code, 0);
+    assert.match(failed.stderr, /Token file must be private\./);
+  }
 }
 
 const mode = process.argv[2];

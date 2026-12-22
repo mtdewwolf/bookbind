@@ -123,7 +123,7 @@ test("export writes a private, valid archive and never overwrites", () => {
 
   const ok = run(["export", id, target, "--home", home]);
   expect(ok.status).toBe(0);
-  expect((statSync(target).mode & 0o777).toString(8)).toBe("600");
+  if (process.platform !== "win32") expect((statSync(target).mode & 0o777).toString(8)).toBe("600");
 
   const archiveValue = archive.parse(JSON.parse(readFileSync(target, "utf8")));
   expect(archiveValue.book.project.id).toBe(id);
