@@ -1,20 +1,122 @@
-import { chmod, copyFile, cp, mkdir, rename, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { createPackage } from "@electron/asar";
+import { version } from "../package.json";
+import { isPackagePlatform, packageLayout, patchMacInfoPlist } from "./package-layout";
 import { ensureElectron } from "./runtime";
 
-if (process.platform !== "linux")
-  throw new Error("The verified package target is Linux. Use bun run dev on other platforms.");
+async function runChecked(
+  cmd: string[],
+  options?: { cwd?: string; env?: Record<string, string | undefined> },
+) {
+  const proc = Bun.spawn(cmd, {
+    cwd: options?.cwd,
+    env: options?.env ? { ...process.env, ...options.env } : process.env,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  const code = await proc.exited;
+  if (code !== 0) throw new Error(`Command failed (${code}): ${cmd.join(" ")}`);
+}
+
+if (!isPackagePlatform(process.platform))
+  throw new Error(`Unsupported packaging platform: ${process.platform}.`);
+
+const wantArchive = process.argv.includes("--archive");
 await ensureElectron();
-const dest = `release/Bookbind-linux-${process.arch}`;
-await rm(dest, { recursive: true, force: true });
-await mkdir(dest, { recursive: true });
-await cp("node_modules/electron/dist", dest, { recursive: true, dereference: true });
-await rename(`${dest}/electron`, `${dest}/bookbind`);
-await rm(`${dest}/resources/default_app.asar`, { force: true });
-await createPackage("dist/desktop", `${dest}/resources/app.asar`);
-await cp("dist/sidecar", `${dest}/resources/sidecar`, { recursive: true });
-await copyFile(process.execPath, `${dest}/resources/sidecar/bun`);
-await chmod(`${dest}/resources/sidecar/bun`, 0o755);
-await copyFile("LICENSE", `${dest}/LICENSE`);
-await cp("third-party", `${dest}/third-party`, { recursive: true });
-console.log(`Packaged ${dest}/bookbind`);
+const layout = packageLayout(process.platform, process.arch, version);
+
+await rm(layout.releaseDir, { recursive: true, force: true });
+await mkdir(layout.releaseDir, { recursive: true });
+await cp(layout.electronSource, layout.bundleRoot, {
+  recursive: true,
+  dereference: process.platform !== "darwin",
+});
+await rename(layout.sourceExe, layout.targetExe);
+
+if (process.platform === "darwin") {
+  const plistPath = join(layout.bundleRoot, "Contents", "Info.plist");
+  const patched = patchMacInfoPlist(await readFile(plistPath, "utf8"), version);
+  await writeFile(plistPath, patched, "utf8");
+}
+
+await rm(join(layout.resourcesDir, "default_app.asar"), { force: true });
+await createPackage("dist/desktop", join(layout.resourcesDir, "app.asar"));
+const sidecarDir = join(layout.resourcesDir, "sidecar");
+await cp("dist/sidecar", sidecarDir, { recursive: true });
+const bunTarget = join(sidecarDir, layout.bunName);
+await copyFile(process.execPath, bunTarget);
+if (process.platform !== "win32") await chmod(bunTarget, 0o755);
+
+for (const dir of layout.noticesDirs) {
+  await copyFile("LICENSE", join(dir, "LICENSE"));
+  await cp("third-party", join(dir, "third-party"), { recursive: true });
+}
+
+if (process.platform === "darwin") {
+  const identity = process.env.BOOKBIND_CODESIGN_IDENTITY?.trim() || "-";
+  const args =
+    identity === "-"
+      ? ["codesign", "--force", "--deep", "--sign", "-", layout.bundleRoot]
+      : [
+          "codesign",
+          "--force",
+          "--deep",
+          "--options",
+          "runtime",
+          "--timestamp",
+          "--sign",
+          identity,
+          layout.bundleRoot,
+        ];
+  await runChecked(args);
+}
+
+console.log(`Packaged ${layout.executablePath}`);
+
+if (wantArchive) {
+  const artifactsDir = resolve("release", "artifacts");
+  await mkdir(artifactsDir, { recursive: true });
+  const archivePath = join(artifactsDir, layout.archiveName);
+  await rm(archivePath, { force: true });
+  if (process.platform === "linux") {
+    await runChecked([
+      "tar",
+      "-czf",
+      archivePath,
+      "-C",
+      dirname(layout.releaseDir),
+      `Bookbind-${layout.platform}-${layout.arch}`,
+    ]);
+  } else if (process.platform === "darwin") {
+    await runChecked([
+      "ditto",
+      "-c",
+      "-k",
+      "--sequesterRsrc",
+      "--keepParent",
+      layout.bundleRoot,
+      archivePath,
+    ]);
+  } else {
+    await runChecked(
+      [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "Compress-Archive -LiteralPath $env:BOOKBIND_ARCHIVE_SRC -DestinationPath $env:BOOKBIND_ARCHIVE_DEST -Force",
+      ],
+      {
+        env: {
+          BOOKBIND_ARCHIVE_SRC: resolve(layout.releaseDir),
+          BOOKBIND_ARCHIVE_DEST: archivePath,
+        },
+      },
+    );
+  }
+  const bytes = await readFile(archivePath);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  await writeFile(`${archivePath}.sha256`, `${digest}  ${layout.archiveName}\n`, "utf8");
+  console.log(`Archived ${archivePath} (${digest.slice(0, 12)}…)`);
+}

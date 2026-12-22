@@ -1,5 +1,6 @@
 import type { Bridge, Notice, Request } from "@bookbind/core/protocol";
 import { contextBridge, ipcRenderer } from "electron";
+import type { CredentialStatus } from "./secrets";
 
 if (!process.sandboxed || !process.contextIsolated)
   throw new Error("Bookbind requires an isolated renderer.");
@@ -11,6 +12,11 @@ const api: Bridge & {
     projectId: string,
     format: "archive" | "markdown" | "html" | "epub" | "docx" | "pdf" | "cbz",
   ) => Promise<boolean>;
+  credentials: {
+    status: () => Promise<CredentialStatus>;
+    setGeminiKey: (key: string) => Promise<CredentialStatus>;
+    clearGeminiKey: () => Promise<CredentialStatus>;
+  };
 } = {
   remoteHost: process.argv.find((arg) => arg.startsWith(hostFlag))?.slice(hostFlag.length) ?? null,
   request: (input: Request) => ipcRenderer.invoke("studio:request", input),
@@ -36,5 +42,10 @@ const api: Bridge & {
     };
   },
   save: (projectId, format) => ipcRenderer.invoke("studio:save", projectId, format),
+  credentials: {
+    status: () => ipcRenderer.invoke("studio:credentials:status"),
+    setGeminiKey: (key) => ipcRenderer.invoke("studio:credentials:setGemini", key),
+    clearGeminiKey: () => ipcRenderer.invoke("studio:credentials:clearGemini"),
+  },
 };
 contextBridge.exposeInMainWorld("bookbind", api);

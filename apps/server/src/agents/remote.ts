@@ -64,14 +64,18 @@ const geminiAnswer = z.object({
   ),
 });
 export class Gemini {
-  private key = process.env.BOOKBIND_GEMINI_KEY;
+  private key: string | undefined;
+  constructor(key?: string) {
+    this.key = key?.trim() || process.env.BOOKBIND_GEMINI_KEY;
+  }
   async catalog(): Promise<Catalog> {
     const models: Model[] = [];
     const report = (detail: string): Catalog => ({
       models,
       providers: [{ provider: "gemini", detail }],
     });
-    if (!this.key) return report("Set BOOKBIND_GEMINI_KEY in the server environment to connect.");
+    if (!this.key)
+      return report("Add a Gemini API key in Book settings (or set BOOKBIND_GEMINI_KEY) to connect.");
     try {
       const raw = await json(`${google}?pageSize=1000`, {
         headers: { "x-goog-api-key": this.key },

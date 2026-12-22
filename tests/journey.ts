@@ -80,6 +80,8 @@ export async function discover(page: Page, id: string) {
   await model(page, id);
   const input = label(page, "Story idea");
   await input.fill(original);
+  // Wait for the asynchronous thread.model confirmation before pressing the shortcut.
+  await page.locator('button:not([disabled]):has-text("Send idea")').waitFor();
   await input.press("Control+Enter");
   await waitResult(page, "discovery");
   const card = page.getByRole("article", { name: "Mira", exact: true });

@@ -81,10 +81,13 @@ const offline: Catalog = {
 };
 export class Providers implements Provider {
   private codex = new Codex();
-  private gemini = new Gemini();
+  private gemini: Gemini;
   private opencode = new OpenCode();
   private cache?: Promise<Catalog>;
   private expires = 0;
+  constructor(options?: { geminiKey?: string }) {
+    this.gemini = new Gemini(options?.geminiKey);
+  }
   catalog() {
     if (!this.cache || Date.now() > this.expires) {
       this.expires = Date.now() + 60000;

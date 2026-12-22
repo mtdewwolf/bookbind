@@ -17,7 +17,7 @@ bun run dev
 
 - `bun run check` — Biome lint/format check, TypeScript typecheck, and full Bun unit/integration suite.
 - `bun run build` — Build frontend, desktop main/preload, and sidecar server bundles.
-- `bun run package` — Package the Linux Electron desktop build into `release/Bookbind-linux-<arch>/bookbind`.
+- `bun run package` — Package the desktop Electron build for the current OS (Linux, macOS, or Windows) into `release/Bookbind-<platform>-<arch>/` (pass `-- --archive` to also build a distributable `.tar.gz`/`.zip` archive and `.sha256` checksum).
 - `bun run verify` — Run `check`, `package`, and Playwright Chromium + packaged Electron restart E2E (`scripts/e2e.ts`).
 - `bun scripts/live.ts <model-id>` — Run the end-to-end discovery, approval, contradiction, correction, and restore workflow against a live discovered provider model.
 - `bun scripts/library.ts list|export|restore --home <dir>` — Offline backup and restore CLI for libraries of any size (including archives >16 MiB). See [docs/library.md](docs/library.md).

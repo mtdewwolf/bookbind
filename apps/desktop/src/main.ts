@@ -28,11 +28,13 @@ import {
   Menu,
   nativeImage,
   protocol,
+  safeStorage,
   session,
 } from "electron";
 import { Backend } from "./backend";
 import { assetFile, CloseRequest, isStudio, remoteEndpoint, studio } from "./policy";
 import { savePublication } from "./save";
+import { CredentialStore } from "./secrets";
 
 app.setName("Bookbind");
 app.enableSandbox();
@@ -119,14 +121,53 @@ async function main() {
   const runtime = app.isPackaged
     ? join(root, process.platform === "win32" ? "bun.exe" : "bun")
     : process.env.BOOKBIND_BUN || "bun";
+  const credentials = new CredentialStore(home, safeStorage);
   const server = new Backend({
     root,
     runtime,
     home,
+    loadGeminiKey: () => credentials.loadGeminiKey(),
     notify: (notice) => {
       if (!contents.isDestroyed() && isStudio(contents.getURL())) contents.send("studio:notice", notice);
     },
     failed: (message) => dialog.showErrorBox("Bookbind", message),
+  });
+  let credentialQueue: Promise<unknown> = Promise.resolve();
+  const serializeCredentials = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = credentialQueue.then(work, work);
+    credentialQueue = next.catch(() => {});
+    return next;
+  };
+  ipcMain.handle("studio:credentials:status", async (event) => {
+    if (!trusted(event)) throw new Error("Unauthorized frame.");
+    return credentials.status({
+      remote: Boolean(remote),
+      envGeminiKey: process.env.BOOKBIND_GEMINI_KEY,
+    });
+  });
+  ipcMain.handle("studio:credentials:setGemini", async (event, rawKey: unknown) => {
+    if (!trusted(event)) throw new Error("Unauthorized frame.");
+    if (remote) throw new Error("Credentials are managed on the remote library server.");
+    return serializeCredentials(async () => {
+      await credentials.saveGeminiKey(rawKey);
+      await server.restart();
+      return credentials.status({
+        remote: false,
+        envGeminiKey: process.env.BOOKBIND_GEMINI_KEY,
+      });
+    });
+  });
+  ipcMain.handle("studio:credentials:clearGemini", async (event) => {
+    if (!trusted(event)) throw new Error("Unauthorized frame.");
+    if (remote) throw new Error("Credentials are managed on the remote library server.");
+    return serializeCredentials(async () => {
+      await credentials.clearGeminiKey();
+      await server.restart();
+      return credentials.status({
+        remote: false,
+        envGeminiKey: process.env.BOOKBIND_GEMINI_KEY,
+      });
+    });
   });
   ipcMain.handle("studio:request", async (event, input: unknown) => {
     if (!trusted(event)) throw new Error("Unauthorized frame.");
