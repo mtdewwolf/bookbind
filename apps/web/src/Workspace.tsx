@@ -26,11 +26,12 @@ import { NewScene, NewThread } from "./Create";
 import { Brand, IconButton, Modal, Theme } from "./common";
 import { Conversation } from "./conversation/Conversation";
 import { Drafts } from "./drafts";
-import { Books, Exports, NewBook, Preferences } from "./library";
+import { Books, Exports, NewBook } from "./library";
 import { StoryMap } from "./map/StoryMap";
 import { Notes } from "./notes";
 import { Review, ReviewList, RevisionHistory } from "./Review";
 import { session } from "./session";
+import { SettingsDialog, type SettingsTab } from "./settings/SettingsDialog";
 import { Storyboard } from "./storyboard/Storyboard";
 import { Button } from "./ui/button";
 import { EmptyManuscript, Write } from "./Write";
@@ -85,6 +86,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const [switching, setSwitching] = useState(false);
   const [view, setView] = useState<View>("scene");
   const [popup, setPopup] = useState<Popup>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("book");
   const [changeId, setChangeId] = useState("");
   const [entry, setEntry] = useState<string>();
   const [drafts] = useState(() => new Drafts(projectId, session.dispatch));
@@ -128,6 +130,11 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
     }
   };
   const open = (dialog: Popup) => guarded(() => setPopup(dialog));
+  const openSettings = (tab: SettingsTab = "book") =>
+    guarded(() => {
+      setSettingsTab(tab);
+      setPopup("preferences");
+    });
   const navigate = (next: View, id?: string) =>
     guarded(() => {
       if (next === "bible") setEntry(id);
@@ -224,7 +231,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
           break;
         case ",":
           e.preventDefault();
-          open("preferences");
+          openSettings("providers");
           break;
         case "/":
           e.preventDefault();
@@ -401,7 +408,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                   <CircleHelp />
                   <span>Shortcuts & help</span>
                 </button>
-                <button type="button" className="nav-item" onClick={() => open("preferences")}>
+                <button type="button" className="nav-item" onClick={() => openSettings("book")}>
                   <Settings2 />
                   <span>Book settings</span>
                 </button>
@@ -423,7 +430,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
               onSelect={selectThread}
               onCanon={bible}
               onChangeReview={review}
-              onSettings={() => open("preferences")}
+              onSettings={(tab) => openSettings(tab ?? "providers")}
             />
           </Panel>
           <Separator className="resize-bar work-handle" aria-label="Resize workspace" />
@@ -440,7 +447,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
               <StoryMap
                 book={book}
                 onOpenBook={openBook}
-                onSettings={() => open("preferences")}
+                onSettings={() => openSettings("book")}
                 onOpenScene={(id) => navigate("scene", id)}
                 onOpenEntry={(id) => navigate("bible", id)}
                 onOpenThread={selectThread}
@@ -509,7 +516,13 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
       )}
       {popup === "export" && <Exports book={book} onClose={close} />}
       {popup === "preferences" && (
-        <Preferences book={book} catalog={catalog} catalogStatus={catalogStatus} onClose={close} />
+        <SettingsDialog
+          book={book}
+          catalog={catalog}
+          catalogStatus={catalogStatus}
+          initialTab={settingsTab}
+          onClose={close}
+        />
       )}
       {popup === "history" && scene && (
         <RevisionHistory scene={scene} book={book} onClose={close} onFork={selectScene} />

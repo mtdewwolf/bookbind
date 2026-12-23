@@ -57,14 +57,26 @@ export async function create(page: Page) {
   await dialog(page).waitFor({ state: "hidden" });
 }
 export async function model(page: Page, id: string) {
-  const select = label(page, "Model");
+  const trigger = page.getByRole("combobox", { name: "Model", exact: true });
+  await trigger.waitFor({ timeout: 30000 });
+  // Wait until model discovery finishes before opening the picker.
   await page.waitForFunction(
-    (id) => Array.from(document.querySelectorAll("option")).some((o) => o.value === id),
+    () => !document.querySelector(".conversation-model-select")?.textContent?.includes("Checking"),
+    null,
+    { timeout: 30000 },
+  );
+  await trigger.click();
+  const search = page.getByLabel("Search models", { exact: true });
+  await search.fill(id);
+  const option = page.locator(`[role="option"][data-model-id="${id}"]`);
+  await option.waitFor({ timeout: 30000 });
+  await option.click();
+  await page.waitForFunction(
+    (expected) =>
+      document.querySelector(".conversation-model-select")?.getAttribute("data-model-id") === expected,
     id,
     { timeout: 30000 },
   );
-  await select.selectOption(id);
-  assert.equal(await select.inputValue(), id);
 }
 async function waitResult(page: Page, kind: "discovery" | "correction") {
   const ok =
@@ -252,9 +264,10 @@ export async function confirmRestored(page: Page, id: string) {
   assert.equal(await button(page, "Open library").innerText(), title);
   assert.equal(await label(page, "Edit scene title").inputValue(), sceneName);
   await page.waitForFunction(
-    (id) =>
-      document.querySelector<HTMLSelectElement>(".conversation-model-select")?.value === id &&
-      !document.querySelector<HTMLOptionElement>(".conversation-model-select option:checked")?.disabled,
+    (id) => {
+      const el = document.querySelector(".conversation-model-select");
+      return el?.getAttribute("data-model-id") === id && el.getAttribute("data-unavailable") === "false";
+    },
     id,
     { timeout: 30000 },
   );

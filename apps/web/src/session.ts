@@ -36,6 +36,7 @@ interface DesktopBridge extends Bridge {
     status: () => Promise<CredentialStatus>;
     setGeminiKey: (key: string) => Promise<CredentialStatus>;
     clearGeminiKey: () => Promise<CredentialStatus>;
+    openAuthUrl?: (url: string) => Promise<boolean>;
   };
 }
 declare global {

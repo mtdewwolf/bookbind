@@ -445,9 +445,11 @@ export function Preferences({
               <strong>
                 {
                   {
+                    antigravity: "Antigravity · Google ACP",
                     codex: "Codex · ChatGPT",
                     gemini: "Google Gemini",
                     opencode: "OpenCode Go",
+                    acp: info.agentName ? `ACP · ${info.agentName}` : "ACP Agent",
                     local: "On-device rules",
                   }[info.provider]
                 }

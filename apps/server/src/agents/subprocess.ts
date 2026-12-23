@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { addAbortListener } from "node:events";
 import { accessSync, constants, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -6,6 +6,36 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { Readable, type Writable } from "node:stream";
 import { Rejected } from "../library";
+
+export function killProcessTree(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const fallbackKill = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Ignore already-exited process races.
+    }
+  };
+  if (process.platform === "win32" && child.pid) {
+    try {
+      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      killer.once("error", fallbackKill);
+      killer.once("exit", (code) => {
+        if (code !== 0) fallbackKill();
+      });
+      killer.unref();
+      return;
+    } catch {
+      fallbackKill();
+      return;
+    }
+  }
+  fallbackKill();
+}
 
 export function isExecutableFile(candidate: string): boolean {
   try {
@@ -129,7 +159,7 @@ export async function runCli<T>(
     if (stopRequested) return;
     stopRequested = true;
     if (control) control.end();
-    else if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    else killProcessTree(child);
   };
   const exited = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);

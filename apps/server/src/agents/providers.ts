@@ -1,10 +1,24 @@
 import { addAbortListener } from "node:events";
 import type { Concept, Fact } from "@bookbind/core";
 import { analyzeProse } from "@bookbind/core/prose";
-import { type Catalog, catalog, type Model } from "@bookbind/core/protocol";
+import {
+  type AcpAgentConfig,
+  type AcpRegistryEntry,
+  type AntigravityAuthState,
+  type Catalog,
+  catalog,
+  type Model,
+  model,
+  type ProviderConfig,
+} from "@bookbind/core/protocol";
 import { Rejected } from "../library";
+import { generateAcpText, probeAcpAgent } from "./acp";
+import { searchAcpRegistry } from "./acp-registry";
+import { Antigravity } from "./antigravity";
 import { Codex } from "./codex";
+import { ProviderConfigStore } from "./config";
 import { Gemini, OpenCode } from "./remote";
+import { findCli, pathWithBinaryDir } from "./subprocess";
 import type { Discovery, Instructions, Job, Progress, Provider } from "./types";
 
 const nameToken = String.raw`([\p{Lu}][\p{L}’'-]{0,45})`;
@@ -76,27 +90,187 @@ const offline: Catalog = {
     {
       provider: "local",
       detail: "Pattern matching for named characters on the library server. No AI service.",
+      status: "ready",
     },
   ],
 };
+
+function acpEnvironment(binary: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of [
+    "HOME",
+    "PATH",
+    "SystemRoot",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "TEMP",
+    "TMPDIR",
+    "LANG",
+  ]) {
+    const value = process.env[key];
+    if (value) env[key] = value;
+  }
+  env.PATH = pathWithBinaryDir(binary, env.PATH);
+  return env;
+}
+
+async function catalogAcpAgent(agent: AcpAgentConfig): Promise<Catalog> {
+  if (!agent.enabled) return { models: [], providers: [] };
+  const binary = findCli(agent.command, { override: agent.command });
+  if (!binary) {
+    return {
+      models: [],
+      providers: [
+        {
+          provider: "acp",
+          agentId: agent.id,
+          agentName: agent.name,
+          status: "not-installed",
+          binaryPath: null,
+          detail: `Command “${agent.command}” was not found. Check Settings → ACP Agents.`,
+        },
+      ],
+    };
+  }
+  const probe = await probeAcpAgent({
+    binary,
+    args: agent.args,
+    env: acpEnvironment(binary),
+    timeoutMs: 15_000,
+  });
+  if (probe.needsAuth) {
+    return {
+      models: [],
+      providers: [
+        {
+          provider: "acp",
+          agentId: agent.id,
+          agentName: agent.name,
+          status: "needs-auth",
+          version: probe.agentVersion,
+          binaryPath: binary,
+          detail: `${agent.name} requires sign-in before listing models.`,
+        },
+      ],
+    };
+  }
+  if (probe.errorDetail && probe.models.length === 0) {
+    return {
+      models: [],
+      providers: [
+        {
+          provider: "acp",
+          agentId: agent.id,
+          agentName: agent.name,
+          status: "error",
+          version: probe.agentVersion,
+          binaryPath: binary,
+          detail: probe.errorDetail.slice(0, 260),
+        },
+      ],
+    };
+  }
+  const models: Model[] = [];
+  const discovered = probe.models.length > 0 ? probe.models : [{ id: "default", name: agent.name }];
+  for (const choice of discovered) {
+    const parsed = model.safeParse({
+      id: `acp:${agent.id}/${choice.id}`,
+      provider: "acp",
+      name: choice.name,
+      agentId: agent.id,
+      agentName: agent.name,
+    });
+    if (parsed.success) models.push(parsed.data);
+  }
+  return {
+    models,
+    providers: [
+      {
+        provider: "acp",
+        agentId: agent.id,
+        agentName: agent.name,
+        status: "ready",
+        version: probe.agentVersion,
+        binaryPath: binary,
+        detail: `${probe.agentName ?? agent.name}${probe.agentVersion ? ` ${probe.agentVersion}` : ""} · ACP connected`,
+      },
+    ],
+  };
+}
+
 export class Providers implements Provider {
-  private codex = new Codex();
+  private readonly store: ProviderConfigStore;
+  private antigravity: Antigravity;
+  private codex: Codex;
   private gemini: Gemini;
-  private opencode = new OpenCode();
+  private opencode: OpenCode;
   private cache?: Promise<Catalog>;
   private inflight?: Promise<Catalog>;
+  private catalogEpoch = 0;
   private expires = 0;
-  constructor(options?: { geminiKey?: string }) {
+  constructor(options?: { geminiKey?: string; home?: string }) {
+    this.store = new ProviderConfigStore(options?.home);
+    this.antigravity = new Antigravity({
+      home: options?.home,
+      getOverride: () => this.store.get().antigravityBinary,
+    });
+    this.codex = new Codex({
+      getOverride: () => this.store.get().codexBinary,
+    });
     this.gemini = new Gemini(options?.geminiKey);
+    this.opencode = new OpenCode({
+      getOverride: () => this.store.get().opencodeBinary,
+    });
+  }
+  private invalidateCatalog() {
+    this.catalogEpoch++;
+    this.inflight = undefined;
+    this.cache = undefined;
+    this.expires = 0;
+  }
+  getConfig(): ProviderConfig {
+    return this.store.get();
+  }
+  setConfig(next: ProviderConfig): ProviderConfig {
+    const saved = this.store.set(next);
+    this.invalidateCatalog();
+    return saved;
+  }
+  searchAcpRegistry(search?: string): Promise<AcpRegistryEntry[]> {
+    return searchAcpRegistry(search);
+  }
+  antigravityAuthStatus(): AntigravityAuthState {
+    return this.antigravity.getAuthState();
+  }
+  antigravityAuthStart(): Promise<AntigravityAuthState> {
+    return this.antigravity.startAuth();
+  }
+  async antigravityAuthSubmit(code: string): Promise<AntigravityAuthState> {
+    const state = await this.antigravity.submitAuthCode(code);
+    if (state.phase === "authenticated") this.invalidateCatalog();
+    return state;
+  }
+  antigravityAuthCancel(): AntigravityAuthState {
+    return this.antigravity.cancelAuth();
+  }
+  antigravityAuthLogout(): AntigravityAuthState {
+    const state = this.antigravity.logout();
+    this.invalidateCatalog();
+    return state;
   }
   catalog(force = false) {
     if (this.inflight) return this.inflight;
     if (force || !this.cache || Date.now() > this.expires) {
+      const epoch = this.catalogEpoch;
       this.expires = Date.now() + 60000;
+      const customAgents = this.store.get().acpAgents.filter((agent) => agent.enabled);
       const probe = Promise.allSettled([
+        this.antigravity.catalog(),
         this.codex.catalog(),
-        this.gemini.catalog(),
         this.opencode.catalog(),
+        this.gemini.catalog(),
+        ...customAgents.map((agent) => catalogAcpAgent(agent)),
       ])
         .then((results) => {
           const entries = [
@@ -110,6 +284,10 @@ export class Providers implements Provider {
         })
         .finally(() => {
           if (this.inflight === probe) this.inflight = undefined;
+          if (epoch !== this.catalogEpoch && this.cache === probe) {
+            this.cache = undefined;
+            this.expires = 0;
+          }
         });
       this.inflight = probe;
       this.cache = probe;
@@ -134,12 +312,35 @@ export class Providers implements Provider {
     signal.throwIfAborted();
     if (!active) throw new Rejected("This model is unavailable. Select another model to retry.");
     switch (active.provider) {
+      case "antigravity":
+        return this.antigravity.generate(active, prompt, signal, progress);
       case "codex":
         return this.codex.generate(active, prompt, signal, progress);
       case "gemini":
         return this.gemini.generate(active, prompt, signal, progress);
       case "opencode":
         return this.opencode.generate(active, prompt, signal, progress);
+      case "acp": {
+        const rest = active.id.slice("acp:".length);
+        const slash = rest.indexOf("/");
+        const agentId = slash >= 0 ? rest.slice(0, slash) : rest;
+        const modelSlug = slash >= 0 ? rest.slice(slash + 1) : "default";
+        const agent = this.store.get().acpAgents.find((item) => item.id === agentId && item.enabled);
+        if (!agent) throw new Rejected("This ACP agent is no longer enabled.");
+        const binary = findCli(agent.command, { override: agent.command });
+        if (!binary) throw new Rejected(`Command “${agent.command}” was not found.`);
+        return generateAcpText({
+          binary,
+          args: agent.args,
+          env: acpEnvironment(binary),
+          timeoutMs: 120_000,
+          signal,
+          modelId: modelSlug,
+          prompt,
+          progress,
+          label: agent.name,
+        });
+      }
       case "local": {
         if (job.task.skill === "discover" || job.task.skill === "character-forge")
           return extract(job.task.text);

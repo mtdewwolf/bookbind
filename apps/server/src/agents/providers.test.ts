@@ -87,11 +87,16 @@ test("a generation can cancel while another caller is awaiting shared discovery"
 test("catalog(true) bypasses the 60-second discovery cache for live refreshes", async () => {
   const providers = new Providers();
   const internal = providers as unknown as {
+    antigravity: { catalog: () => Promise<Catalog> };
     codex: { catalog: () => Promise<Catalog> };
     gemini: { catalog: () => Promise<Catalog> };
     opencode: { catalog: () => Promise<Catalog> };
   };
   let probes = 0;
+  spyOn(internal.antigravity, "catalog").mockResolvedValue({
+    models: [],
+    providers: [{ provider: "antigravity", detail: "none" }],
+  });
   spyOn(internal.codex, "catalog").mockImplementation(async () => {
     probes++;
     return {
@@ -125,12 +130,17 @@ test("catalog(true) bypasses the 60-second discovery cache for live refreshes", 
 test("overlapping forced catalog refreshes coalesce onto a single in-flight probe", async () => {
   const providers = new Providers();
   const internal = providers as unknown as {
+    antigravity: { catalog: () => Promise<Catalog> };
     codex: { catalog: () => Promise<Catalog> };
     gemini: { catalog: () => Promise<Catalog> };
     opencode: { catalog: () => Promise<Catalog> };
   };
   let probes = 0;
   const gate = Promise.withResolvers<Catalog>();
+  spyOn(internal.antigravity, "catalog").mockResolvedValue({
+    models: [],
+    providers: [{ provider: "antigravity", detail: "none" }],
+  });
   spyOn(internal.codex, "catalog").mockImplementation(() => {
     probes++;
     return gate.promise;
@@ -154,4 +164,45 @@ test("overlapping forced catalog refreshes coalesce onto a single in-flight prob
   const [resA, resB] = await Promise.all([a, b]);
   expect(resA).toEqual(resB);
   expect(probes).toBe(1);
+});
+
+test("setConfig invalidates an in-flight catalog probe so newer queries observe updated settings", async () => {
+  const providers = new Providers();
+  const internal = providers as unknown as {
+    antigravity: { catalog: () => Promise<Catalog> };
+    codex: { catalog: () => Promise<Catalog> };
+    gemini: { catalog: () => Promise<Catalog> };
+    opencode: { catalog: () => Promise<Catalog> };
+  };
+  let probes = 0;
+  const firstGate = Promise.withResolvers<Catalog>();
+  spyOn(internal.antigravity, "catalog").mockResolvedValue({
+    models: [],
+    providers: [{ provider: "antigravity", detail: "none" }],
+  });
+  spyOn(internal.codex, "catalog").mockImplementation(async () => {
+    probes++;
+    if (probes === 1) return firstGate.promise;
+    return {
+      models: [{ id: "codex:gpt-6.3-astra", provider: "codex", name: "gpt-6.3-astra" }],
+      providers: [{ provider: "codex", detail: "fresh" }],
+    };
+  });
+  spyOn(internal.gemini, "catalog").mockResolvedValue({
+    models: [],
+    providers: [{ provider: "gemini", detail: "none" }],
+  });
+  spyOn(internal.opencode, "catalog").mockResolvedValue({
+    models: [],
+    providers: [{ provider: "opencode", detail: "none" }],
+  });
+
+  const stale = providers.catalog(true);
+  expect(probes).toBe(1);
+  providers.setConfig({ acpAgents: [] });
+  const fresh = await providers.catalog(true);
+  expect(probes).toBe(2);
+  expect(fresh.models.map((item) => item.id)).toEqual(["codex:gpt-6.3-astra", "local:rules"]);
+  firstGate.resolve({ models: [], providers: [{ provider: "codex", detail: "stale" }] });
+  await stale;
 });

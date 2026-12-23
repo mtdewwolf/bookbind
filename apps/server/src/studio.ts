@@ -1,5 +1,6 @@
 import { createHash, randomUUID as uuid } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { dirname } from "node:path";
 import { currentCanon, established } from "@bookbind/core";
 import { decodeBase64Bytes, inspectRaster, MAX_ARTWORK_BYTES } from "@bookbind/core/artwork";
 import { type Spread, spreadSchemaVersion } from "@bookbind/core/layout";
@@ -315,8 +316,11 @@ export class Studio {
   private seriesCache?: { projectId: string; report: SeriesReport | null };
   constructor(
     path: string,
-    private provider: Provider = new Providers(),
+    private provider: Provider = new Providers({
+      home: path !== ":memory:" ? dirname(path) : undefined,
+    }),
     private publish: (event: Notice) => void = () => {},
+    private localAdmin = false,
   ) {
     this.library = new Library(path, (event) => {
       // Invalidate the last report on changes to membership, evidence or decisions.
@@ -332,6 +336,47 @@ export class Studio {
         return this.library.list();
       case "catalog":
         return this.provider.catalog(q.refresh === true);
+      case "providers.config.get":
+        return this.provider.getConfig ? this.provider.getConfig() : { acpAgents: [] };
+      case "providers.config.set":
+        if (!this.localAdmin)
+          throw new Rejected(
+            "Host provider configuration can only be changed from the local desktop app.",
+          );
+        if (!this.provider.setConfig)
+          throw new Rejected("Provider configuration is unavailable on this server.");
+        return this.provider.setConfig(q.config);
+      case "acp.registry.search":
+        if (!this.provider.searchAcpRegistry) return [];
+        return this.provider.searchAcpRegistry(q.search);
+      case "antigravity.auth.status":
+        return this.provider.antigravityAuthStatus
+          ? this.provider.antigravityAuthStatus()
+          : { phase: "idle", authorizationUrl: null, message: null };
+      case "antigravity.auth.start":
+        if (!this.localAdmin)
+          throw new Rejected("Antigravity sign-in is only available in the local desktop app.");
+        if (!this.provider.antigravityAuthStart)
+          throw new Rejected("Antigravity sign-in is unavailable on this server.");
+        return this.provider.antigravityAuthStart();
+      case "antigravity.auth.submit":
+        if (!this.localAdmin)
+          throw new Rejected("Antigravity sign-in is only available in the local desktop app.");
+        if (!this.provider.antigravityAuthSubmit)
+          throw new Rejected("Antigravity sign-in is unavailable on this server.");
+        return this.provider.antigravityAuthSubmit(q.code);
+      case "antigravity.auth.cancel":
+        if (!this.localAdmin)
+          throw new Rejected("Antigravity sign-in is only available in the local desktop app.");
+        return this.provider.antigravityAuthCancel
+          ? this.provider.antigravityAuthCancel()
+          : { phase: "idle", authorizationUrl: null, message: null };
+      case "antigravity.auth.logout":
+        if (!this.localAdmin)
+          throw new Rejected("Antigravity sign-in is only available in the local desktop app.");
+        return this.provider.antigravityAuthLogout
+          ? this.provider.antigravityAuthLogout()
+          : { phase: "idle", authorizationUrl: null, message: null };
       case "snapshot":
         return this.library.snapshot(q.projectId);
       case "series": {

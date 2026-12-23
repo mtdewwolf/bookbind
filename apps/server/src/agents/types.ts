@@ -1,6 +1,14 @@
 import type { Diagnostic } from "@bookbind/core";
 import { concept } from "@bookbind/core";
-import type { Book, Catalog, Model, Run } from "@bookbind/core/protocol";
+import type {
+  AcpRegistryEntry,
+  AntigravityAuthState,
+  Book,
+  Catalog,
+  Model,
+  ProviderConfig,
+  Run,
+} from "@bookbind/core/protocol";
 import { z } from "zod";
 
 export const discovery = z.strictObject({
@@ -68,4 +76,12 @@ export interface Provider {
     signal: AbortSignal,
     progress: Progress,
   ): Promise<unknown>;
+  getConfig?(): ProviderConfig;
+  setConfig?(config: ProviderConfig): ProviderConfig;
+  searchAcpRegistry?(search?: string): Promise<AcpRegistryEntry[]>;
+  antigravityAuthStatus?(): AntigravityAuthState;
+  antigravityAuthStart?(): Promise<AntigravityAuthState>;
+  antigravityAuthSubmit?(code: string): Promise<AntigravityAuthState>;
+  antigravityAuthCancel?(): AntigravityAuthState;
+  antigravityAuthLogout?(): AntigravityAuthState;
 }

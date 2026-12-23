@@ -35,13 +35,22 @@ export type ContextNotice = {
 };
 
 const PROVIDER_LABELS: Record<Model["provider"], string> = {
+  antigravity: "Antigravity",
   codex: "Codex",
-  gemini: "Gemini",
   opencode: "OpenCode",
+  gemini: "Gemini",
+  acp: "ACP",
   local: "Offline",
 };
 
-const PROVIDER_ORDER: readonly Model["provider"][] = ["codex", "opencode", "gemini", "local"];
+const PROVIDER_ORDER: readonly Model["provider"][] = [
+  "antigravity",
+  "codex",
+  "opencode",
+  "gemini",
+  "acp",
+  "local",
+];
 
 export type ModelGroup = {
   provider: Model["provider"];
@@ -55,12 +64,16 @@ export function providerLabel(provider: Model["provider"]): string {
 
 export function providerGroupLabel(provider: Model["provider"], remote = false): string {
   switch (provider) {
+    case "antigravity":
+      return "Antigravity · Google ACP";
     case "codex":
       return "Codex · ChatGPT subscription";
     case "opencode":
       return "OpenCode Go";
     case "gemini":
       return "Google Gemini";
+    case "acp":
+      return "ACP Agents";
     case "local":
       return remote ? "Server rules (non-AI)" : "On-device (non-AI)";
   }
