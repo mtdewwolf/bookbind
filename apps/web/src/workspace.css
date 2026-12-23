@@ -442,7 +442,7 @@
   width: 24px;
   height: 24px;
 }
-.topbar .brand span {
+.topbar .brand .brand-name {
   font-size: 21px;
 }
 .nav-item:not(.thread-item)[aria-current="true"] svg,

@@ -22,6 +22,7 @@ import {
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { StoryBible } from "./bible/StoryBible";
+import { BUILD_VERSION, CHANNEL_SPEC } from "./build";
 import { NewScene, NewThread } from "./Create";
 import { Brand, IconButton, Modal, Theme } from "./common";
 import { Conversation } from "./conversation/Conversation";
@@ -551,6 +552,9 @@ function Help({ onClose }: { onClose: () => void }) {
       <p className="hint">
         Use Revision history for snapshots, alternatives and rollback. Export & backup keeps a portable
         copy of all your work.
+      </p>
+      <p className="hint">
+        {CHANNEL_SPEC.productName} · {CHANNEL_SPEC.label} channel · v{BUILD_VERSION}
       </p>
     </Modal>
   );

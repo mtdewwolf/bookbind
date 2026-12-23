@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { chmod, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createPackage } from "@electron/asar";
-import { version } from "../package.json";
+import { buildApp } from "./build";
+import { assertBuildManifestMatches, resolveBuildOptions } from "./channel";
 import { isPackagePlatform, packageLayout, patchMacInfoPlist } from "./package-layout";
 import { ensureElectron } from "./runtime";
 
@@ -24,8 +25,21 @@ if (!isPackagePlatform(process.platform))
   throw new Error(`Unsupported packaging platform: ${process.platform}.`);
 
 const wantArchive = process.argv.includes("--archive");
+const skipBuild = process.argv.includes("--skip-build");
+const { channel, version } = resolveBuildOptions();
+
+if (!skipBuild) {
+  await buildApp({ channel, version });
+} else {
+  const manifest = JSON.parse(await readFile("dist/desktop/package.json", "utf8")) as {
+    channel?: unknown;
+    version?: unknown;
+  };
+  assertBuildManifestMatches(manifest, { channel, version });
+}
+
 await ensureElectron();
-const layout = packageLayout(process.platform, process.arch, version);
+const layout = packageLayout(process.platform, process.arch, version, channel);
 
 await rm(layout.releaseDir, { recursive: true, force: true });
 await mkdir(layout.releaseDir, { recursive: true });
@@ -37,7 +51,7 @@ await rename(layout.sourceExe, layout.targetExe);
 
 if (process.platform === "darwin") {
   const plistPath = join(layout.bundleRoot, "Contents", "Info.plist");
-  const patched = patchMacInfoPlist(await readFile(plistPath, "utf8"), version);
+  const patched = patchMacInfoPlist(await readFile(plistPath, "utf8"), version, channel);
   await writeFile(plistPath, patched, "utf8");
 }
 
@@ -73,7 +87,7 @@ if (process.platform === "darwin") {
   await runChecked(args);
 }
 
-console.log(`Packaged ${layout.executablePath}`);
+console.log(`Packaged ${layout.productName} (${channel} v${version}) -> ${layout.executablePath}`);
 
 if (wantArchive) {
   const artifactsDir = resolve("release", "artifacts");
@@ -87,7 +101,7 @@ if (wantArchive) {
       archivePath,
       "-C",
       dirname(layout.releaseDir),
-      `Bookbind-${layout.platform}-${layout.arch}`,
+      layout.archiveRootDir,
     ]);
   } else if (process.platform === "darwin") {
     await runChecked([
