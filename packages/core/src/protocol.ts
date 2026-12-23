@@ -327,7 +327,7 @@ export const receipt = z.strictObject({ id, sequence: z.int().positive() });
 export type Receipt = z.infer<typeof receipt>;
 export const query = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("library") }),
-  z.strictObject({ method: z.literal("catalog") }),
+  z.strictObject({ method: z.literal("catalog"), refresh: z.boolean().optional() }),
   z.strictObject({ method: z.literal("snapshot"), ...scope }),
   z.strictObject({ method: z.literal("series"), ...scope }),
   z.strictObject({ method: z.literal("asset"), ...scope, contentHash }),

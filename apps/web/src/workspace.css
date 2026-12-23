@@ -107,7 +107,8 @@
   background: color-mix(in srgb, var(--primary) 60%, transparent);
 }
 .studio[data-nav="false"] :is(#navigator, .nav-handle),
-.studio[data-chat="false"] :is(#conversation, .thread-handle) {
+.studio[data-chat="false"] :is(#conversation, .work-handle),
+.studio[data-work="false"] :is(#page, .work-handle) {
   /* biome-ignore lint/complexity/noImportantStyles: override inline panel display while preserving local drafts */
   display: none !important;
 }
@@ -404,24 +405,24 @@
   margin-bottom: 8px;
 }
 .studio .conversation-transcript {
-  padding: 19px 17px;
+  padding: 20px clamp(16px, 3vw, 32px) 16px;
 }
 .studio .conversation-empty {
-  max-width: 33ch;
+  max-width: 44ch;
   margin: auto;
   gap: 10px;
 }
 .studio .conversation-empty h2 {
-  font: 550 23px / 1.25 var(--font-serif);
+  font: 550 clamp(24px, 2.2vw, 30px) / 1.2 var(--font-serif);
   letter-spacing: -0.032em;
 }
 .studio .conversation-empty p {
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 .studio .conversation-empty-icon {
-  width: 23px;
-  height: 23px;
+  width: 24px;
+  height: 24px;
 }
 .studio .conversation-empty button {
   margin-top: 6px;
@@ -483,11 +484,12 @@
 }
 @media (max-width: 755px) {
   .studio[data-chat="true"] #page,
-  .studio .thread-handle,
+  .studio .work-handle,
   .topbar .format-label,
   .topbar .brand,
   .top-spacer,
-  .topbar [aria-label="Toggle creative thread"] {
+  .topbar [aria-label="Toggle creative thread"],
+  .topbar [aria-label="Toggle workspace"] {
     /* biome-ignore lint/complexity/noImportantStyles: override inline panel dimensions on mobile */
     display: none !important;
   }
@@ -520,10 +522,14 @@
     font-size: 18px;
   }
   .studio .conversation-transcript {
-    padding-inline: 15px;
+    padding-inline: 14px;
+  }
+  .studio .conversation-composer-wrap {
+    padding: 0 10px 10px;
   }
   .studio .conversation-composer {
-    padding: 9px 13px;
+    padding: 9px 11px;
+    border-radius: 12px;
   }
   .checks {
     max-height: 55%;

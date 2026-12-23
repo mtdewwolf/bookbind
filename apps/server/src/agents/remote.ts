@@ -1,9 +1,18 @@
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type Catalog, type Model, model } from "@bookbind/core/protocol";
 import { z } from "zod";
 import { Rejected } from "../library";
-import { inTemporaryDirectory, readCliText, runCli } from "./subprocess";
+import {
+  findCli,
+  inTemporaryDirectory,
+  isExecutableFile,
+  pathWithBinaryDir,
+  readCliText,
+  runCli,
+  userHomeDirs,
+} from "./subprocess";
 import type { Instructions, Progress } from "./types";
 
 class ModelNotReady extends Rejected {}
@@ -137,10 +146,35 @@ function openCodeSlug(slug: string) {
   return /^opencode-go\/[a-z0-9.-]{1,100}$/.test(slug) && !/claude|contributor/.test(slug);
 }
 
-function openCodeEnvironment() {
+function openCodeFallbackDirs(): string[] {
+  const dirs: string[] = [];
+  for (const home of userHomeDirs()) {
+    dirs.push(join(home, ".opencode", "bin"), join(home, ".local", "bin"));
+  }
+  if (process.platform === "win32") {
+    if (process.env.LOCALAPPDATA) {
+      dirs.push(
+        join(process.env.LOCALAPPDATA, "opencode"),
+        join(process.env.LOCALAPPDATA, "Programs", "opencode"),
+      );
+    }
+  } else {
+    dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+  }
+  return dirs;
+}
+
+function resolveOpenCodeBinary(): string | null {
+  return findCli("opencode", {
+    override: process.env.BOOKBIND_OPENCODE,
+    fallbackDirs: openCodeFallbackDirs(),
+  });
+}
+
+function openCodeEnvironment(binary: string) {
   return {
     HOME: process.env.HOME,
-    PATH: process.env.PATH,
+    PATH: pathWithBinaryDir(binary, process.env.PATH),
     SystemRoot: process.env.SystemRoot,
     USERPROFILE: process.env.USERPROFILE,
     OPENCODE_DISABLE_PROJECT_CONFIG: "1",
@@ -168,7 +202,13 @@ async function listeningPort(stdout: ReadableStream<Uint8Array>) {
 }
 
 export class OpenCode {
-  private binary = Bun.which("opencode");
+  private binary = resolveOpenCodeBinary();
+
+  private resolveBinary(): string | null {
+    if (this.binary && isExecutableFile(this.binary)) return this.binary;
+    this.binary = resolveOpenCodeBinary();
+    return this.binary;
+  }
 
   async catalog(): Promise<Catalog> {
     const models: Model[] = [];
@@ -176,13 +216,14 @@ export class OpenCode {
       models,
       providers: [{ provider: "opencode", detail }],
     });
-    const binary = this.binary;
-    if (!binary) return report("Install OpenCode 2 and sign in to use its text-only model.");
+    const binary = this.resolveBinary();
+    if (!binary)
+      return report("Install OpenCode and sign in with opencode auth login, then click Refresh.");
     try {
       const text = await inTemporaryDirectory("bookbind-models-", (cwd) =>
         runCli(
           [binary, "models", "--standalone"],
-          { cwd, env: openCodeEnvironment(), timeout: 8000 },
+          { cwd, env: openCodeEnvironment(binary), timeout: 8000 },
           readCliText,
         ),
       );
@@ -191,15 +232,17 @@ export class OpenCode {
           models.push({ provider: "opencode", id: `opencode:${slug}`, name: slug.slice(12) });
       }
       return report(
-        models.length ? "OpenCode Go · Isolated text generation" : "No connected OpenCode Go models.",
+        models.length
+          ? "OpenCode Go · Connected via local CLI"
+          : "No connected OpenCode Go models. Sign in with opencode auth login, then click Refresh.",
       );
     } catch {
-      return report("OpenCode is unavailable.");
+      return report("OpenCode is unavailable. Check opencode auth login and click Refresh.");
     }
   }
 
   async generate(selected: Model, prompt: Instructions, signal: AbortSignal, progress: Progress) {
-    const binary = this.binary;
+    const binary = this.resolveBinary();
     if (!binary) throw new Rejected("OpenCode is unavailable.");
     const slug = selected.id.slice("opencode:".length);
     if (selected.provider !== "opencode" || !selected.id.startsWith("opencode:") || !openCodeSlug(slug))
@@ -212,7 +255,7 @@ export class OpenCode {
         [binary, "serve", "--hostname", "127.0.0.1", "--port", "0"],
         {
           cwd,
-          env: { ...openCodeEnvironment(), OPENCODE_PASSWORD: password },
+          env: { ...openCodeEnvironment(binary), OPENCODE_PASSWORD: password },
           signal,
           timeout: 120000,
           service: true,

@@ -9,8 +9,10 @@ import {
   describeContextNotice,
   formatCanonStatus,
   formatFact,
+  formatGroupedModelLabel,
   formatModelBadge,
   formatModelOptionLabel,
+  groupCatalogModels,
   resolveActivityStage,
   resolveRunFailureCopy,
   resolveSelectedModel,
@@ -453,6 +455,9 @@ describe("Conversation component markup", () => {
     expect(html).toContain('aria-label="New thread"');
     expect(html).toContain('value="codex:gpt-5.4"');
     expect(html).toContain('value="local:rules"');
+    expect(html).toContain('label="Codex · ChatGPT subscription"');
+    expect(html).toContain('label="Google Gemini"');
+    expect(html).toContain('label="On-device (non-AI)"');
     expect(html).toContain("Offline rules (non-AI)");
     expect(html).toContain("never selected automatically");
     expect(html).toContain("What’s on your mind?");
@@ -637,4 +642,23 @@ test("remote rules never promise on-device privacy", () => {
   expect(remote.text).toContain("remote server");
   expect(remote.text).not.toContain("this device");
   expect(formatModelOptionLabel(rules, true)).not.toContain("Offline");
+});
+
+test("groupCatalogModels orders providers consistently and labels local vs remote cleanly", () => {
+  const local = { id: "local:rules", provider: "local" as const, name: "Offline rules" };
+  const gemini = { id: "gemini:gemini-2.5-pro", provider: "gemini" as const, name: "Gemini 2.5 Pro" };
+  const opencode = { id: "opencode:opencode-go/glm-5", provider: "opencode" as const, name: "glm-5" };
+  const codex = { id: "codex:gpt-5.4", provider: "codex" as const, name: "GPT-5.4" };
+  const models = [local, gemini, opencode, codex];
+  const localGroups = groupCatalogModels(models, false);
+  expect(localGroups.map((group) => [group.provider, group.label])).toEqual([
+    ["codex", "Codex · ChatGPT subscription"],
+    ["opencode", "OpenCode Go"],
+    ["gemini", "Google Gemini"],
+    ["local", "On-device (non-AI)"],
+  ]);
+  expect(formatGroupedModelLabel(codex, false)).toBe("GPT-5.4");
+  expect(formatGroupedModelLabel(local, false)).toBe("Offline rules (non-AI)");
+  expect(formatGroupedModelLabel(local, true)).toBe("Server rules (non-AI)");
+  expect(groupCatalogModels(models, true)[3]?.label).toBe("Server rules (non-AI)");
 });

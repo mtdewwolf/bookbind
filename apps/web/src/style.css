@@ -423,10 +423,17 @@ small {
   font-size: 14px;
 }
 .provider-line strong {
-  min-width: 72px;
+  min-width: 132px;
+  flex-shrink: 0;
 }
 .provider-line span {
+  flex: 1 1 auto;
   color: var(--muted-foreground);
+}
+.provider-line small {
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .credential-box {
   display: grid;

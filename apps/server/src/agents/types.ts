@@ -60,7 +60,7 @@ export type Job = {
 export type Instructions = { system: string; data: string; schema: Record<string, unknown> };
 export type Progress = (stage: string) => void;
 export interface Provider {
-  catalog(): Promise<Catalog>;
+  catalog(force?: boolean): Promise<Catalog>;
   generate(
     model: Model,
     job: Job,

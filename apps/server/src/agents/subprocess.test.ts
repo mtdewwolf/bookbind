@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Codex } from "./codex";
 import { OpenCode } from "./remote";
-import { readCliText, runCli } from "./subprocess";
+import { findCli, pathWithBinaryDir, readCliText, runCli } from "./subprocess";
 
 const linuxTest = process.platform === "linux" ? test : test.skip;
 const codexModel = { provider: "codex", id: "codex:gpt-test", name: "Synthetic" } as const;
@@ -227,5 +227,41 @@ linuxTest("synthetic CLI generation keeps unrelated keys out of provider environ
     if (original === undefined) delete process.env.BOOKBIND_GEMINI_KEY;
     else process.env.BOOKBIND_GEMINI_KEY = original;
     await cli.cleanup();
+  }
+});
+
+test("findCli discovers binaries in fallback dirs, resolves overrides to absolute paths, and fails closed on blank overrides", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "bookbind-cli-find-"));
+  const binName = process.platform === "win32" ? "bookbind-fake-cli.exe" : "bookbind-fake-cli";
+  const binPath = join(dir, binName);
+  try {
+    await writeFile(binPath, "#!/bin/sh\necho ok\n");
+    if (process.platform !== "win32") await chmod(binPath, 0o700);
+    const which = spyOn(Bun, "which").mockReturnValue(null);
+    try {
+      expect(findCli("bookbind-fake-cli", { fallbackDirs: [dir] })).toBe(binPath);
+      expect(findCli("bookbind-fake-cli", { override: binPath })).toBe(binPath);
+      // Whitespace-only explicit override must fail closed instead of falling back.
+      expect(findCli("bookbind-fake-cli", { override: "   ", fallbackDirs: [dir] })).toBeNull();
+      expect(
+        findCli("bookbind-fake-cli", {
+          override: join(dir, "missing-override"),
+          fallbackDirs: [dir],
+        }),
+      ).toBeNull();
+      if (process.platform === "win32") {
+        const cmdPath = join(dir, "bookbind-fake-cli.cmd");
+        await writeFile(cmdPath, "@echo off\r\n");
+        expect(findCli("bookbind-fake-cli", { override: cmdPath })).toBeNull();
+      }
+    } finally {
+      which.mockRestore();
+    }
+    const augmented = pathWithBinaryDir(binPath, "/usr/bin");
+    expect(augmented.startsWith("/usr/bin")).toBe(true);
+    expect(augmented).toContain(dir);
+    expect(pathWithBinaryDir(binPath, augmented)).toBe(augmented);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

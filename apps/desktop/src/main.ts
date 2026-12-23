@@ -29,10 +29,11 @@ import {
   nativeImage,
   protocol,
   safeStorage,
+  screen,
   session,
 } from "electron";
 import { Backend } from "./backend";
-import { assetFile, CloseRequest, isStudio, remoteEndpoint, studio } from "./policy";
+import { assetFile, CloseRequest, isStudio, remoteEndpoint, studio, windowBounds } from "./policy";
 import { savePublication } from "./save";
 import { CredentialStore } from "./secrets";
 
@@ -82,12 +83,10 @@ async function main() {
   );
   session.defaultSession.setPermissionCheckHandler(() => false);
   const remote = process.env.BOOKBIND_REMOTE;
+  const bounds = windowBounds(screen.getPrimaryDisplay().workArea);
   const win = new BrowserWindow({
     title: "Bookbind",
-    width: 1440,
-    height: 920,
-    minWidth: 720,
-    minHeight: 540,
+    ...bounds,
     show: false,
     backgroundColor: "#faf9f6",
     autoHideMenuBar: true,

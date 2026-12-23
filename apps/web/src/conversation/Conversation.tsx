@@ -99,6 +99,10 @@ export function Conversation({
     () => m.resolveSelectedModel(thread, threadId ? pendingModels[threadId] : undefined, catalog),
     [thread, threadId, pendingModels, catalog],
   );
+  const modelGroups = useMemo(
+    () => m.groupCatalogModels(catalog.models, remote),
+    [catalog.models, remote],
+  );
   const notice = useMemo(
     () =>
       catalogStatus === "loading"
@@ -670,7 +674,7 @@ export function Conversation({
   };
 
   return (
-    <aside className="conversation-pane" aria-label="Creative thread">
+    <section className="conversation-pane" aria-label="Creative thread">
       <header className="conversation-header">
         <label className="conversation-sr-only" htmlFor={threadSelectId}>
           Thread
@@ -739,219 +743,227 @@ export function Conversation({
           nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
         }}
       >
-        {!thread || timelineCount === 0 ? (
-          <div className="conversation-empty">
-            <Feather
-              size={18}
-              strokeWidth={1.75}
-              className="conversation-empty-icon"
-              aria-hidden="true"
-            />
-            <h2>{thread ? "What’s on your mind?" : "Start a creative thread"}</h2>
-            <p>
-              {thread
-                ? "Share a fragment, a character, or a question. Your original note stays here. You choose what becomes canon."
-                : "Keep rough notes, character sketches, and questions here. Nothing enters canon or your manuscript until you approve it."}
-            </p>
-            {!thread && (
-              <button type="button" className="conversation-btn" onClick={onNew}>
-                Create thread
-              </button>
-            )}
-          </div>
-        ) : (
-          feed.map((item) =>
-            item.kind === "entry" ? renderEntry(item.entry) : renderDelegationBatch(item.batch),
-          )
-        )}
+        <div className="conversation-transcript-inner">
+          {!thread || timelineCount === 0 ? (
+            <div className="conversation-empty">
+              <Feather
+                size={18}
+                strokeWidth={1.75}
+                className="conversation-empty-icon"
+                aria-hidden="true"
+              />
+              <h2>{thread ? "What’s on your mind?" : "Start a creative thread"}</h2>
+              <p>
+                {thread
+                  ? "Share a fragment, a character, or a question. Your original note stays here. You choose what becomes canon."
+                  : "Keep rough notes, character sketches, and questions here. Nothing enters canon or your manuscript until you approve it."}
+              </p>
+              {!thread && (
+                <button type="button" className="conversation-btn" onClick={onNew}>
+                  Create thread
+                </button>
+              )}
+            </div>
+          ) : (
+            feed.map((item) =>
+              item.kind === "entry" ? renderEntry(item.entry) : renderDelegationBatch(item.batch),
+            )
+          )}
+        </div>
       </div>
 
-      <form
-        className="conversation-composer"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submitIdea();
-        }}
-      >
-        <label className="conversation-sr-only" htmlFor={ideaInputId}>
-          Story idea
-        </label>
-        <div className="conversation-role-row">
-          <label className="conversation-role-label" htmlFor={roleSelectId}>
-            Partner
+      <div className="conversation-composer-wrap">
+        <form
+          className="conversation-composer"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitIdea();
+          }}
+        >
+          <label className="conversation-sr-only" htmlFor={ideaInputId}>
+            Story idea
           </label>
-          <div className="conversation-select-box conversation-role-box">
-            <select
-              id={roleSelectId}
-              aria-label="Creative partner"
-              className="conversation-select conversation-role-select"
-              value={role}
-              disabled={!thread || isSubmitting || teamOpen}
-              onChange={(e) => setRole(e.target.value as CreativeSkill)}
-            >
-              {m.CREATIVE_ROLES.map((item) => (
-                <option key={item.skill} value={item.skill}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={13} className="conversation-chevron" aria-hidden="true" />
-          </div>
-          <button
-            type="button"
-            className="conversation-btn conversation-team-toggle"
-            data-active={teamOpen}
-            aria-pressed={teamOpen}
-            disabled={!thread || isSubmitting}
-            title="Delegate this prompt to multiple partners in parallel branches"
-            onClick={() => setTeamOpen((open) => !open)}
-          >
-            <Users size={13} aria-hidden="true" />
-            Team
-          </button>
-          {thread && draft && notes.failed !== thread.id && (
-            <span className="note-status">
-              {notes.pending(thread.id) ? "Saving draft…" : "Draft saved · unsent"}
-            </span>
-          )}
-        </div>
-        {teamOpen && (
-          <fieldset className="conversation-team-panel">
-            <legend className="conversation-sr-only">Parallel creative partners</legend>
-            <div className="conversation-team-pills">
-              {m.CREATIVE_ROLES.map((item) => {
-                const picked = teamRoles.includes(item.skill);
-                const maxed = !picked && teamRoles.length >= 4;
-                return (
-                  <button
-                    key={item.skill}
-                    type="button"
-                    className="conversation-team-pill"
-                    aria-pressed={picked}
-                    disabled={maxed || isSubmitting}
-                    onClick={() => toggleTeamRole(item.skill)}
-                  >
+          <div className="conversation-role-row">
+            <label className="conversation-role-label" htmlFor={roleSelectId}>
+              Partner
+            </label>
+            <div className="conversation-select-box conversation-role-box">
+              <select
+                id={roleSelectId}
+                aria-label="Creative partner"
+                className="conversation-select conversation-role-select"
+                value={role}
+                disabled={!thread || isSubmitting || teamOpen}
+                onChange={(e) => setRole(e.target.value as CreativeSkill)}
+              >
+                {m.CREATIVE_ROLES.map((item) => (
+                  <option key={item.skill} value={item.skill}>
                     {item.label}
-                  </button>
-                );
-              })}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={13} className="conversation-chevron" aria-hidden="true" />
             </div>
-            <span className="conversation-team-hint">
-              {teamRoles.length < 2
-                ? "Select at least 2 partners to run in parallel child branches."
-                : activeRunCount + teamRoles.length > 4
-                  ? `Only ${Math.max(0, 4 - activeRunCount)} of 4 parallel run slots are free right now.`
-                  : `${teamRoles.length} parallel child branches will branch from this thread.`}
-            </span>
-          </fieldset>
-        )}
-        {thread && notes.failed === thread.id && (
-          <div className="note-status">
-            Your draft is still here.
             <button
               type="button"
-              className="conversation-link"
-              onClick={() =>
-                runBusy("recover", async () => {
-                  const id = await notes.recover(thread);
-                  if (id) onSelect(id);
-                })
-              }
-            >
-              Save in a new thread
-            </button>
-          </div>
-        )}
-        <textarea
-          ref={textareaRef}
-          id={ideaInputId}
-          className="conversation-textarea"
-          rows={3}
-          maxLength={32000}
-          placeholder={
-            thread
-              ? "Write an idea, character note, or scene fragment…"
-              : "Create or select a thread to write…"
-          }
-          value={draft}
-          disabled={!thread || isSubmitting}
-          onChange={(e) => thread && notes.edit(thread, e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-              e.preventDefault();
-              if (teamOpen ? canDelegate : canSend) submitIdea();
-            }
-          }}
-        />
-        <div className="conversation-controls">
-          <label className="conversation-sr-only" htmlFor={modelSelectId}>
-            Model
-          </label>
-          <div className="conversation-select-box conversation-model-box">
-            <select
-              id={modelSelectId}
-              className="conversation-select conversation-model-select"
-              value={activeModelId}
+              className="conversation-btn conversation-team-toggle"
+              data-active={teamOpen}
+              aria-pressed={teamOpen}
               disabled={!thread || isSubmitting}
-              onChange={(e) => onModelChange(e.target.value)}
+              title="Delegate this prompt to multiple partners in parallel branches"
+              onClick={() => setTeamOpen((open) => !open)}
             >
-              <option value="" disabled>
-                {catalogStatus === "loading"
-                  ? "Checking models…"
-                  : catalog.models.length === 0
-                    ? "No models available"
-                    : "Select a model…"}
-              </option>
-              {isUnavailable && activeModelId && (
-                <option value={activeModelId} disabled>
+              <Users size={13} aria-hidden="true" />
+              Team
+            </button>
+            {thread && draft && notes.failed !== thread.id && (
+              <span className="note-status">
+                {notes.pending(thread.id) ? "Saving draft…" : "Draft saved · unsent"}
+              </span>
+            )}
+          </div>
+          {teamOpen && (
+            <fieldset className="conversation-team-panel">
+              <legend className="conversation-sr-only">Parallel creative partners</legend>
+              <div className="conversation-team-pills">
+                {m.CREATIVE_ROLES.map((item) => {
+                  const picked = teamRoles.includes(item.skill);
+                  const maxed = !picked && teamRoles.length >= 4;
+                  return (
+                    <button
+                      key={item.skill}
+                      type="button"
+                      className="conversation-team-pill"
+                      aria-pressed={picked}
+                      disabled={maxed || isSubmitting}
+                      onClick={() => toggleTeamRole(item.skill)}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="conversation-team-hint">
+                {teamRoles.length < 2
+                  ? "Select at least 2 partners to run in parallel child branches."
+                  : activeRunCount + teamRoles.length > 4
+                    ? `Only ${Math.max(0, 4 - activeRunCount)} of 4 parallel run slots are free right now.`
+                    : `${teamRoles.length} parallel child branches will branch from this thread.`}
+              </span>
+            </fieldset>
+          )}
+          {thread && notes.failed === thread.id && (
+            <div className="note-status">
+              Your draft is still here.
+              <button
+                type="button"
+                className="conversation-link"
+                onClick={() =>
+                  runBusy("recover", async () => {
+                    const id = await notes.recover(thread);
+                    if (id) onSelect(id);
+                  })
+                }
+              >
+                Save in a new thread
+              </button>
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            id={ideaInputId}
+            className="conversation-textarea"
+            rows={3}
+            maxLength={32000}
+            placeholder={
+              thread
+                ? "Write an idea, character note, or scene fragment…"
+                : "Create or select a thread to write…"
+            }
+            value={draft}
+            disabled={!thread || isSubmitting}
+            onChange={(e) => thread && notes.edit(thread, e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                if (teamOpen ? canDelegate : canSend) submitIdea();
+              }
+            }}
+          />
+          <div className="conversation-controls">
+            <label className="conversation-sr-only" htmlFor={modelSelectId}>
+              Model
+            </label>
+            <div className="conversation-select-box conversation-model-box">
+              <select
+                id={modelSelectId}
+                className="conversation-select conversation-model-select"
+                value={activeModelId}
+                disabled={!thread || isSubmitting}
+                onChange={(e) => onModelChange(e.target.value)}
+              >
+                <option value="" disabled>
                   {catalogStatus === "loading"
                     ? "Checking models…"
-                    : `${m.formatModelBadge(activeModelId, catalog, remote)} (Unavailable)`}
+                    : catalog.models.length === 0
+                      ? "No models available"
+                      : "Select a model…"}
                 </option>
-              )}
-              {catalog.models.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {m.formatModelOptionLabel(item, remote)}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={14} className="conversation-chevron" aria-hidden="true" />
+                {isUnavailable && activeModelId && (
+                  <option value={activeModelId} disabled>
+                    {catalogStatus === "loading"
+                      ? "Checking models…"
+                      : `${m.formatModelBadge(activeModelId, catalog, remote)} (Unavailable)`}
+                  </option>
+                )}
+                {modelGroups.map((group) => (
+                  <optgroup key={group.provider} label={group.label}>
+                    {group.models.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {m.formatGroupedModelLabel(item, remote)}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              <ChevronDown size={14} className="conversation-chevron" aria-hidden="true" />
+            </div>
+            <button
+              type="button"
+              className="conversation-icon-btn"
+              aria-label="Provider settings"
+              title="Provider settings"
+              onClick={onSettings}
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="submit"
+              className="conversation-btn conversation-send"
+              data-variant="primary"
+              disabled={teamOpen ? !canDelegate : !canSend}
+            >
+              {teamOpen ? `Delegate (${teamRoles.length})` : "Send idea"}
+            </button>
           </div>
-          <button
-            type="button"
-            className="conversation-icon-btn"
-            aria-label="Provider settings"
-            title="Provider settings"
-            onClick={onSettings}
-          >
-            <SlidersHorizontal size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="submit"
-            className="conversation-btn conversation-send"
-            data-variant="primary"
-            disabled={teamOpen ? !canDelegate : !canSend}
-          >
-            {teamOpen ? `Delegate (${teamRoles.length})` : "Send idea"}
-          </button>
-        </div>
-        <div className="conversation-disclosure">
-          {notice.tone === "external" && (
-            <Globe size={13} className="conversation-disclosure-icon" aria-hidden="true" />
-          )}
-          {notice.tone === "local" && (
-            <Laptop size={13} className="conversation-disclosure-icon" aria-hidden="true" />
-          )}
-          <span>
-            {notice.text}
-            {notice.showSettings && (
-              <button type="button" className="conversation-link" onClick={onSettings}>
-                Open settings
-              </button>
+          <div className="conversation-disclosure">
+            {notice.tone === "external" && (
+              <Globe size={13} className="conversation-disclosure-icon" aria-hidden="true" />
             )}
-          </span>
-        </div>
-      </form>
-    </aside>
+            {notice.tone === "local" && (
+              <Laptop size={13} className="conversation-disclosure-icon" aria-hidden="true" />
+            )}
+            <span>
+              {notice.text}
+              {notice.showSettings && (
+                <button type="button" className="conversation-link" onClick={onSettings}>
+                  Open settings
+                </button>
+              )}
+            </span>
+          </div>
+        </form>
+      </div>
+    </section>
   );
 }
