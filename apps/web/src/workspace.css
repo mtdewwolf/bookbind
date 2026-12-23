@@ -114,8 +114,8 @@
 }
 .studio[data-work="false"] #conversation,
 .studio[data-chat="false"] #page {
-  /* biome-ignore lint/complexity/noImportantStyles: expand the single open pane to fill the studio area */
-  flex: 1 1 100% !important;
+  /* biome-ignore lint/complexity/noImportantStyles: expand the single open pane to fill remaining studio width beside the navigator */
+  flex: 1 1 0% !important;
   /* biome-ignore lint/complexity/noImportantStyles: clear inline panel width when companion pane is collapsed */
   max-width: none !important;
 }
