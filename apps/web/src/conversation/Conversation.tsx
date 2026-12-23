@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Notes } from "../notes";
+import { ModelPicker } from "./ModelPicker";
 import * as m from "./model.ts";
 import "./Conversation.css";
 
@@ -48,7 +49,7 @@ export type ConversationProps = {
   onSelect: (id: string) => void;
   onCanon: (id: string) => void;
   onChangeReview: (id: string) => void;
-  onSettings: () => void;
+  onSettings: (tab?: "providers" | "acp") => void;
 };
 
 export function Conversation({
@@ -98,10 +99,6 @@ export function Conversation({
   const { activeModelId, selectedModel, isUnavailable } = useMemo(
     () => m.resolveSelectedModel(thread, threadId ? pendingModels[threadId] : undefined, catalog),
     [thread, threadId, pendingModels, catalog],
-  );
-  const modelGroups = useMemo(
-    () => m.groupCatalogModels(catalog.models, remote),
-    [catalog.models, remote],
   );
   const notice = useMemo(
     () =>
@@ -531,7 +528,12 @@ export function Conversation({
             </>
           )}
           {run.status === "failed" && (
-            <button type="button" className="conversation-btn" data-variant="ghost" onClick={onSettings}>
+            <button
+              type="button"
+              className="conversation-btn"
+              data-variant="ghost"
+              onClick={() => onSettings("providers")}
+            >
               Provider settings
             </button>
           )}
@@ -894,46 +896,24 @@ export function Conversation({
             <label className="conversation-sr-only" htmlFor={modelSelectId}>
               Model
             </label>
-            <div className="conversation-select-box conversation-model-box">
-              <select
-                id={modelSelectId}
-                className="conversation-select conversation-model-select"
-                value={activeModelId}
-                disabled={!thread || isSubmitting}
-                onChange={(e) => onModelChange(e.target.value)}
-              >
-                <option value="" disabled>
-                  {catalogStatus === "loading"
-                    ? "Checking models…"
-                    : catalog.models.length === 0
-                      ? "No models available"
-                      : "Select a model…"}
-                </option>
-                {isUnavailable && activeModelId && (
-                  <option value={activeModelId} disabled>
-                    {catalogStatus === "loading"
-                      ? "Checking models…"
-                      : `${m.formatModelBadge(activeModelId, catalog, remote)} (Unavailable)`}
-                  </option>
-                )}
-                {modelGroups.map((group) => (
-                  <optgroup key={group.provider} label={group.label}>
-                    {group.models.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {m.formatGroupedModelLabel(item, remote)}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-              <ChevronDown size={14} className="conversation-chevron" aria-hidden="true" />
-            </div>
+            <ModelPicker
+              id={modelSelectId}
+              catalog={catalog}
+              catalogStatus={catalogStatus}
+              activeModelId={activeModelId}
+              selectedModel={selectedModel}
+              isUnavailable={isUnavailable}
+              remote={remote}
+              disabled={!thread || isSubmitting}
+              onSelect={onModelChange}
+              onOpenSettings={onSettings}
+            />
             <button
               type="button"
               className="conversation-icon-btn"
               aria-label="Provider settings"
               title="Provider settings"
-              onClick={onSettings}
+              onClick={() => onSettings("providers")}
             >
               <SlidersHorizontal size={14} aria-hidden="true" />
             </button>
@@ -956,7 +936,11 @@ export function Conversation({
             <span>
               {notice.text}
               {notice.showSettings && (
-                <button type="button" className="conversation-link" onClick={onSettings}>
+                <button
+                  type="button"
+                  className="conversation-link"
+                  onClick={() => onSettings("providers")}
+                >
                   Open settings
                 </button>
               )}

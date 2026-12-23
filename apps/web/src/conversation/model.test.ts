@@ -4,6 +4,7 @@ import type { Catalog, Change, Message, Run, Snapshot, Thread } from "@bookbind/
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Conversation } from "./Conversation.tsx";
+import { buildProviderTabs } from "./ModelPicker.tsx";
 import {
   buildThreadTimeline,
   describeContextNotice,
@@ -451,17 +452,48 @@ describe("Conversation component markup", () => {
     );
     expect(html).toContain(">Story idea</label>");
     expect(html).toContain(">Model</label>");
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('aria-label="Model"');
+    expect(html).toContain("Select a model…");
     expect(html).toContain(">Send idea</button>");
     expect(html).toContain('aria-label="New thread"');
-    expect(html).toContain('value="codex:gpt-5.4"');
-    expect(html).toContain('value="local:rules"');
-    expect(html).toContain('label="Codex · ChatGPT subscription"');
-    expect(html).toContain('label="Google Gemini"');
-    expect(html).toContain('label="On-device (non-AI)"');
-    expect(html).toContain("Offline rules (non-AI)");
     expect(html).toContain("never selected automatically");
     expect(html).toContain("What’s on your mind?");
     expect(html.match(/aria-label="New thread"/g)?.length).toBe(1);
+  });
+
+  test("buildProviderTabs includes Antigravity, built-in providers, and custom ACP agents in order", () => {
+    const richCatalog: Catalog = {
+      models: [
+        { id: "antigravity:gemini-4-neon", provider: "antigravity", name: "Gemini Neon" },
+        { id: "codex:gpt-6.3-astra", provider: "codex", name: "GPT-6.3-Astra" },
+        {
+          id: "acp:kimi/k2",
+          provider: "acp",
+          name: "Kimi K2",
+          agentId: "kimi",
+          agentName: "Kimi ACP",
+        },
+        { id: "local:rules", provider: "local", name: "Offline rules" },
+      ],
+      providers: [
+        { provider: "antigravity", detail: "Antigravity 1.6.2 · Signed in", status: "ready" },
+        { provider: "codex", detail: "Signed in", status: "ready" },
+        { provider: "gemini", detail: "Add API key", status: "needs-auth" },
+        {
+          provider: "acp",
+          agentId: "kimi",
+          agentName: "Kimi ACP",
+          detail: "ACP connected",
+          status: "ready",
+        },
+        { provider: "local", detail: "Offline rules", status: "ready" },
+      ],
+    };
+    const tabs = buildProviderTabs(richCatalog, false);
+    expect(tabs.map((tab) => tab.key)).toEqual(["antigravity", "codex", "gemini", "local", "acp:kimi"]);
+    expect(tabs[0]?.models.map((item) => item.id)).toEqual(["antigravity:gemini-4-neon"]);
+    expect(tabs[4]?.label).toBe("ACP · Kimi ACP");
   });
 
   test("renders proposals, changes, active progress, failed recovery, and external context notice", () => {

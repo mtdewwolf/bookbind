@@ -21,17 +21,73 @@ import { seriesReport } from "./series";
 
 const timestamp = z.int().min(0).max(8.64e15);
 const shortText = z.string().max(4000);
-const provider = z.enum(["codex", "gemini", "opencode", "local"]);
+export const provider = z.enum(["antigravity", "codex", "opencode", "gemini", "acp", "local"]);
+export type ProviderKind = z.infer<typeof provider>;
 const modelId = z
   .string()
   .min(1)
   .max(180)
   .regex(/^[a-z0-9._:/-]+$/i);
-export const model = z.strictObject({ id: modelId, provider, name: title });
+export const acpAgentId = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9._-]*$/);
+export const model = z.strictObject({
+  id: modelId,
+  provider,
+  name: title,
+  agentId: acpAgentId.optional(),
+  agentName: title.optional(),
+});
+export const providerState = z.enum(["ready", "needs-auth", "not-installed", "error"]);
+export const providerInfo = z.strictObject({
+  provider,
+  detail: z.string().max(300),
+  status: providerState.optional(),
+  version: z.string().max(80).nullable().optional(),
+  binaryPath: z.string().max(512).nullable().optional(),
+  agentId: acpAgentId.optional(),
+  agentName: title.optional(),
+});
 export const catalog = z.strictObject({
   models: z.array(model).max(500),
-  providers: z.array(z.strictObject({ provider, detail: z.string().max(300) })).max(10),
+  providers: z.array(providerInfo).max(32),
 });
+export const acpAgentConfig = z.strictObject({
+  id: acpAgentId,
+  name: title,
+  command: z.string().trim().min(1).max(512),
+  args: z.array(z.string().max(256)).max(32),
+  enabled: z.boolean(),
+  registryId: z.string().max(128).optional(),
+  description: z.string().max(400).optional(),
+});
+export type AcpAgentConfig = z.infer<typeof acpAgentConfig>;
+export const providerConfig = z.strictObject({
+  antigravityBinary: z.string().max(512).optional(),
+  codexBinary: z.string().max(512).optional(),
+  opencodeBinary: z.string().max(512).optional(),
+  acpAgents: z.array(acpAgentConfig).max(20),
+});
+export type ProviderConfig = z.infer<typeof providerConfig>;
+export const acpRegistryEntry = z.strictObject({
+  id: z.string().min(1).max(128),
+  name: z.string().min(1).max(160),
+  version: z.string().max(80),
+  description: z.string().max(500),
+  repository: z.string().max(512).optional(),
+  distributions: z.array(z.string().max(32)).max(8),
+  command: z.string().max(256).optional(),
+  args: z.array(z.string().max(256)).max(16).optional(),
+});
+export type AcpRegistryEntry = z.infer<typeof acpRegistryEntry>;
+export const antigravityAuthState = z.strictObject({
+  phase: z.enum(["idle", "starting", "waiting", "verifying", "authenticated", "error"]),
+  authorizationUrl: z.string().max(4096).nullable(),
+  message: z.string().max(500).nullable(),
+});
+export type AntigravityAuthState = z.infer<typeof antigravityAuthState>;
 export const project = z.strictObject({
   id,
   title,
@@ -328,6 +384,17 @@ export type Receipt = z.infer<typeof receipt>;
 export const query = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("library") }),
   z.strictObject({ method: z.literal("catalog"), refresh: z.boolean().optional() }),
+  z.strictObject({ method: z.literal("providers.config.get") }),
+  z.strictObject({ method: z.literal("providers.config.set"), config: providerConfig }),
+  z.strictObject({ method: z.literal("acp.registry.search"), search: z.string().max(120).optional() }),
+  z.strictObject({ method: z.literal("antigravity.auth.status") }),
+  z.strictObject({ method: z.literal("antigravity.auth.start") }),
+  z.strictObject({
+    method: z.literal("antigravity.auth.submit"),
+    code: z.string().trim().min(1).max(4096),
+  }),
+  z.strictObject({ method: z.literal("antigravity.auth.cancel") }),
+  z.strictObject({ method: z.literal("antigravity.auth.logout") }),
   z.strictObject({ method: z.literal("snapshot"), ...scope }),
   z.strictObject({ method: z.literal("series"), ...scope }),
   z.strictObject({ method: z.literal("asset"), ...scope, contentHash }),
@@ -339,6 +406,14 @@ export const query = z.discriminatedUnion("method", [
 export const results = {
   library: z.array(project),
   catalog,
+  "providers.config.get": providerConfig,
+  "providers.config.set": providerConfig,
+  "acp.registry.search": z.array(acpRegistryEntry),
+  "antigravity.auth.status": antigravityAuthState,
+  "antigravity.auth.start": antigravityAuthState,
+  "antigravity.auth.submit": antigravityAuthState,
+  "antigravity.auth.cancel": antigravityAuthState,
+  "antigravity.auth.logout": antigravityAuthState,
   snapshot,
   series: seriesReport.nullable(),
   asset: archivedAsset,

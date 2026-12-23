@@ -31,9 +31,18 @@ import {
   safeStorage,
   screen,
   session,
+  shell,
 } from "electron";
 import { Backend } from "./backend";
-import { assetFile, CloseRequest, isStudio, remoteEndpoint, studio, windowBounds } from "./policy";
+import {
+  assetFile,
+  CloseRequest,
+  isStudio,
+  isTrustedAuthUrl,
+  remoteEndpoint,
+  studio,
+  windowBounds,
+} from "./policy";
 import { savePublication } from "./save";
 import { CredentialStore } from "./secrets";
 
@@ -167,6 +176,14 @@ async function main() {
         envGeminiKey: process.env.BOOKBIND_GEMINI_KEY,
       });
     });
+  });
+  ipcMain.handle("studio:credentials:openAuthUrl", async (event, rawUrl: unknown) => {
+    if (!trusted(event)) throw new Error("Unauthorized frame.");
+    if (typeof rawUrl !== "string" || !isTrustedAuthUrl(rawUrl)) {
+      throw new Error("Refused to open an untrusted sign-in URL.");
+    }
+    await shell.openExternal(rawUrl);
+    return true;
   });
   ipcMain.handle("studio:request", async (event, input: unknown) => {
     if (!trusted(event)) throw new Error("Unauthorized frame.");

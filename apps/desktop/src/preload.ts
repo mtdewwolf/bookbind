@@ -16,6 +16,7 @@ const api: Bridge & {
     status: () => Promise<CredentialStatus>;
     setGeminiKey: (key: string) => Promise<CredentialStatus>;
     clearGeminiKey: () => Promise<CredentialStatus>;
+    openAuthUrl: (url: string) => Promise<boolean>;
   };
 } = {
   remoteHost: process.argv.find((arg) => arg.startsWith(hostFlag))?.slice(hostFlag.length) ?? null,
@@ -46,6 +47,7 @@ const api: Bridge & {
     status: () => ipcRenderer.invoke("studio:credentials:status"),
     setGeminiKey: (key) => ipcRenderer.invoke("studio:credentials:setGemini", key),
     clearGeminiKey: () => ipcRenderer.invoke("studio:credentials:clearGemini"),
+    openAuthUrl: (url) => ipcRenderer.invoke("studio:credentials:openAuthUrl", url),
   },
 };
 contextBridge.exposeInMainWorld("bookbind", api);
