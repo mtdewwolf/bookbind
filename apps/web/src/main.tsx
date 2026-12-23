@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
+import { CHANNEL_SPEC } from "./build";
 import { Brand } from "./common";
 import { Welcome } from "./library";
 import { session } from "./session";
@@ -13,6 +14,7 @@ import "./style.css";
 import "./workspace.css";
 import "./review.css";
 
+document.title = CHANNEL_SPEC.productName;
 document.documentElement.classList.toggle("dark", localStorage.getItem("bookbind.theme") === "dark");
 function App() {
   const data = useSyncExternalStore(session.subscribe, session.snapshot);

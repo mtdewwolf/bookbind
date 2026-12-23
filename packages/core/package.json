@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./artwork": "./src/artwork.ts",
+    "./channel": "./src/channel.ts",
     "./png": "./src/png.ts",
     "./compiler": "./src/compiler.ts",
     "./cbz": "./src/cbz.ts",

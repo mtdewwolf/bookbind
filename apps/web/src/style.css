@@ -252,10 +252,31 @@ small {
   color: var(--primary);
   user-select: none;
 }
-.brand span {
+.brand .brand-name {
   font: 600 23px / 1.2 var(--font-serif);
   letter-spacing: -1.15px;
   color: var(--foreground);
+}
+.brand .channel-badge {
+  font: 600 11px / 1 var(--font-sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+.brand .channel-badge[data-channel="nightly"] {
+  color: #8a5210;
+  background: color-mix(in srgb, #d97706 14%, transparent);
+}
+.brand .channel-badge[data-channel="dev"] {
+  color: var(--primary);
+  background: var(--accent);
+}
+:root.dark .brand .channel-badge[data-channel="nightly"] {
+  color: #f6c478;
+  background: color-mix(in srgb, #f59e0b 18%, transparent);
 }
 .welcome {
   height: 100%;

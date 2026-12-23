@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
 import { _electron, chromium, type ElectronApplication, type Page } from "playwright";
 import { serveStudio } from "../apps/server/src/http";
-import { version } from "../package.json";
+import { getChannelSpec, RELEASE_CHANNELS, type ReleaseChannel } from "../packages/core/src/channel";
 import { decodePngRgba } from "../packages/core/src/png";
 import {
   button,
@@ -18,10 +18,14 @@ import {
   observe,
   shoot,
 } from "../tests/journey";
+import { resolveBuildOptions, stripChannelFlags } from "./channel";
 import { isPackagePlatform, packageLayout } from "./package-layout";
 
-const selected = process.argv[2] ?? "all";
-const model = process.argv[3] ?? "local:rules";
+const positional = stripChannelFlags(process.argv.slice(2));
+const selected = positional[0] ?? "all";
+const model = positional[1] ?? "local:rules";
+const { channel, version } = resolveBuildOptions();
+const channelSpec = getChannelSpec(channel);
 
 /** Verifies the CBZ spread page contains the uploaded cobalt (#1c4b82) artwork pixels. */
 function assertCbzHasArtworkPixels(cbzBytes: Buffer) {
@@ -154,8 +158,9 @@ async function failure(page: Page, mode: string) {
   await shoot(page, `${mode}-failure`).catch(() => {});
 }
 
-async function launch(home: string) {
-  const env: Record<string, string> = { BOOKBIND_HOME: home };
+function baseElectronEnv(home?: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  if (home) env.BOOKBIND_HOME = home;
   for (const key of [
     "PATH",
     "HOME",
@@ -177,9 +182,38 @@ async function launch(home: string) {
     const value = process.env[key];
     if (value) env[key] = value;
   }
+  return env;
+}
+
+/**
+ * Configures isolated OS/channel data paths for packaged Electron checks.
+ * - On Linux, Electron honors XDG_CONFIG_HOME for app.getPath("appData"), so we
+ *   leave BOOKBIND_HOME unset and verify the real default channel path.
+ * - On Windows/macOS, Electron queries OS known-folder APIs (ignoring APPDATA/HOME),
+ *   so we NEVER launch without an explicit synthetic override; instead we verify
+ *   channel-scoped BOOKBIND_<CHANNEL>_HOME precedence over BOOKBIND_HOME.
+ */
+function isolateChannelEnv(
+  env: Record<string, string>,
+  root: string,
+  targetChannel: ReleaseChannel,
+): string {
+  const spec = getChannelSpec(targetChannel);
+  const expectedDir = resolve(join(root, spec.userDataDirName));
+  if (process.platform === "linux") {
+    env.XDG_CONFIG_HOME = root;
+    return expectedDir;
+  }
+  env.BOOKBIND_HOME = resolve(join(root, "ignored-global-home"));
+  env[`BOOKBIND_${targetChannel.toUpperCase()}_HOME`] = expectedDir;
+  return expectedDir;
+}
+
+async function launch(home: string) {
+  const env = baseElectronEnv(home);
   if (!isPackagePlatform(process.platform))
     throw new Error(`Unsupported E2E platform: ${process.platform}`);
-  const layout = packageLayout(process.platform, process.arch, version);
+  const layout = packageLayout(process.platform, process.arch, version, channel);
   const executablePath = process.env.BOOKBIND_EXECUTABLE
     ? resolve(process.env.BOOKBIND_EXECUTABLE)
     : resolve(layout.executablePath);
@@ -196,23 +230,134 @@ async function launch(home: string) {
   return { app, page, errors };
 }
 
+/**
+ * Verifies the packaged binary resolves an isolated channel userData directory
+ * (real XDG_CONFIG_HOME default on Linux; channel-scoped env override on
+ * Windows/macOS so real OS user folders are never touched).
+ */
+async function checkDefaultUserData() {
+  if (!isPackagePlatform(process.platform))
+    throw new Error(`Unsupported E2E platform: ${process.platform}`);
+  const layout = packageLayout(process.platform, process.arch, version, channel);
+  const executablePath = process.env.BOOKBIND_EXECUTABLE
+    ? resolve(process.env.BOOKBIND_EXECUTABLE)
+    : resolve(layout.executablePath);
+  const isolatedRoot = await mkdtemp(join(tmpdir(), "bookbind-default-home-"));
+  const env = baseElectronEnv();
+  const expectedDir = isolateChannelEnv(env, isolatedRoot, channel);
+  const app = await _electron.launch({
+    executablePath,
+    env,
+    chromiumSandbox: true,
+    args: process.platform === "linux" ? ["--disable-dev-shm-usage"] : [],
+    timeout: 30000,
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.locator(".brand").waitFor();
+    const info = await app.evaluate(({ app, BrowserWindow }) => ({
+      name: app.getName(),
+      userData: app.getPath("userData"),
+      title: BrowserWindow.getAllWindows()[0]?.getTitle(),
+    }));
+    assert.equal(info.name, channelSpec.productName);
+    assert.equal(info.title, channelSpec.productName);
+    assert.equal(resolve(info.userData), expectedDir);
+    console.log(`Channel userData isolation passed for ${channelSpec.productName}`);
+  } finally {
+    await app.close().catch(() => {});
+    await rm(isolatedRoot, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Launches every packaged channel present under release/ concurrently in an
+ * isolated temp root to prove side-by-side userData and single-instance lock
+ * isolation without ever touching real user libraries.
+ */
+async function isolationRun() {
+  if (!isPackagePlatform(process.platform))
+    throw new Error(`Unsupported E2E platform: ${process.platform}`);
+  const available: { ch: ReleaseChannel; exe: string }[] = [];
+  for (const ch of RELEASE_CHANNELS) {
+    const layout = packageLayout(process.platform, process.arch, version, ch);
+    const exe = resolve(layout.executablePath);
+    try {
+      await access(exe);
+      available.push({ ch, exe });
+    } catch {
+      // Skip channels not packaged in this workspace.
+    }
+  }
+  assert(
+    available.length >= 2,
+    `Expected at least two packaged channels under release/ for isolation check, found ${available.length}.`,
+  );
+  const isolatedRoot = await mkdtemp(join(tmpdir(), "bookbind-channel-isolation-"));
+  const apps: ElectronApplication[] = [];
+  try {
+    const seenDirs = new Set<string>();
+    for (const { ch, exe } of available) {
+      const spec = getChannelSpec(ch);
+      const env = baseElectronEnv();
+      const expectedDir = isolateChannelEnv(env, isolatedRoot, ch);
+      const app = await _electron.launch({
+        executablePath: exe,
+        env,
+        chromiumSandbox: true,
+        args: process.platform === "linux" ? ["--disable-dev-shm-usage"] : [],
+        timeout: 30000,
+      });
+      apps.push(app);
+      const page = await app.firstWindow();
+      await page.locator(".brand").waitFor();
+      const info = await app.evaluate(({ app, BrowserWindow }) => ({
+        name: app.getName(),
+        userData: app.getPath("userData"),
+        title: BrowserWindow.getAllWindows()[0]?.getTitle(),
+      }));
+      assert.equal(info.name, spec.productName);
+      assert.equal(info.title, spec.productName);
+      assert.equal(resolve(info.userData), expectedDir);
+      assert(!seenDirs.has(expectedDir), `Duplicate userData directory across channels: ${expectedDir}`);
+      seenDirs.add(expectedDir);
+    }
+    console.log(
+      `Concurrent side-by-side channel isolation passed (${available.map((a) => a.ch).join(", ")})`,
+    );
+  } finally {
+    for (const app of apps) await app.close().catch(() => {});
+    await rm(isolatedRoot, { recursive: true, force: true });
+  }
+}
+
 async function checkDesktop(app: ElectronApplication, page: Page) {
   const state = await app.evaluate(({ app, BrowserWindow }) => {
-    const contents = BrowserWindow.getAllWindows()[0]?.webContents as
+    const win = BrowserWindow.getAllWindows()[0];
+    const contents = win?.webContents as
       | { getLastWebPreferences: () => import("electron").WebPreferences; getURL: () => string }
       | undefined;
     return {
       packaged: app.isPackaged,
+      name: app.getName(),
+      title: win?.getTitle(),
       preferences: contents?.getLastWebPreferences(),
       url: contents?.getURL(),
     };
   });
   assert(state.packaged);
+  assert.equal(state.name, channelSpec.productName);
+  assert.equal(state.title, channelSpec.productName);
   assert(state.url?.startsWith("bookbind://studio/"));
   assert.equal(state.preferences?.sandbox, true);
   assert.equal(state.preferences?.nodeIntegration, false);
   assert.equal(state.preferences?.contextIsolation, true);
   assert.equal(state.preferences?.webSecurity, true);
+  const badgeText = await page.evaluate(() => {
+    const badge = document.querySelector(".channel-badge");
+    return badge ? (badge.textContent?.trim() ?? null) : null;
+  });
+  assert.equal(badgeText, channelSpec.badge);
   assert.deepEqual(
     await page.evaluate(() => ({
       node: typeof globalThis.process,
@@ -333,13 +478,18 @@ async function desktopRun(home: string) {
   } finally {
     await reopened.app.close();
   }
+  await checkDefaultUserData();
 }
 
 const home = await mkdtemp(join(tmpdir(), "bookbind-journey-"));
 try {
-  assert(["browser", "desktop", "all"].includes(selected));
-  if (selected !== "desktop") await browserRun(home);
-  if (selected !== "browser") await desktopRun(home);
+  assert(["browser", "desktop", "isolation", "all"].includes(selected));
+  if (selected === "isolation") {
+    await isolationRun();
+  } else {
+    if (selected !== "desktop") await browserRun(home);
+    if (selected !== "browser") await desktopRun(home);
+  }
 } finally {
   await rm(home, { recursive: true, force: true });
 }

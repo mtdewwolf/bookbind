@@ -1,12 +1,17 @@
 import { join } from "node:path";
+import { getChannelSpec, isValidSemver, type ReleaseChannel } from "../packages/core/src/channel";
 
 export type PackagePlatform = "linux" | "darwin" | "win32";
 
 export interface PackageLayout {
+  channel: ReleaseChannel;
+  productName: string;
+  packageSlug: string;
   platform: PackagePlatform;
   arch: string;
   version: string;
   releaseDir: string;
+  archiveRootDir: string;
   bundleRoot: string;
   electronSource: string;
   sourceExe: string;
@@ -23,66 +28,85 @@ export function isPackagePlatform(value: string): value is PackagePlatform {
   return value === "linux" || value === "darwin" || value === "win32";
 }
 
-export function packageLayout(platform: PackagePlatform, arch: string, version: string): PackageLayout {
+export function packageLayout(
+  platform: PackagePlatform,
+  arch: string,
+  version: string,
+  channel: ReleaseChannel = "stable",
+): PackageLayout {
   if (!/^[a-z0-9._-]+$/i.test(arch)) throw new Error(`Unsupported architecture: ${arch}`);
-  if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/.test(version))
-    throw new Error(`Invalid package version: ${version}`);
+  if (!isValidSemver(version)) throw new Error(`Invalid package version: ${version}`);
 
-  const releaseDir = join("release", `Bookbind-${platform}-${arch}`);
+  const spec = getChannelSpec(channel);
+  const archiveRootDir = `${spec.packageSlug}-${platform}-${arch}`;
+  const releaseDir = join("release", archiveRootDir);
+
   if (platform === "darwin") {
-    const bundleRoot = join(releaseDir, "Bookbind.app");
+    const bundleRoot = join(releaseDir, spec.macAppName);
     const resourcesDir = join(bundleRoot, "Contents", "Resources");
     return {
+      channel,
+      productName: spec.productName,
+      packageSlug: spec.packageSlug,
       platform,
       arch,
       version,
       releaseDir,
+      archiveRootDir: spec.macAppName,
       bundleRoot,
       electronSource: join("node_modules", "electron", "dist", "Electron.app"),
       sourceExe: join(bundleRoot, "Contents", "MacOS", "Electron"),
-      targetExe: join(bundleRoot, "Contents", "MacOS", "Bookbind"),
-      executablePath: join(bundleRoot, "Contents", "MacOS", "Bookbind"),
+      targetExe: join(bundleRoot, "Contents", "MacOS", spec.productName),
+      executablePath: join(bundleRoot, "Contents", "MacOS", spec.productName),
       resourcesDir,
       noticesDirs: [releaseDir, resourcesDir],
       bunName: "bun",
-      archiveName: `Bookbind-${version}-darwin-${arch}.zip`,
+      archiveName: `${spec.packageSlug}-${version}-darwin-${arch}.zip`,
       archiveKind: "zip",
     };
   }
   if (platform === "win32") {
     const resourcesDir = join(releaseDir, "resources");
     return {
+      channel,
+      productName: spec.productName,
+      packageSlug: spec.packageSlug,
       platform,
       arch,
       version,
       releaseDir,
+      archiveRootDir,
       bundleRoot: releaseDir,
       electronSource: join("node_modules", "electron", "dist"),
       sourceExe: join(releaseDir, "electron.exe"),
-      targetExe: join(releaseDir, "Bookbind.exe"),
-      executablePath: join(releaseDir, "Bookbind.exe"),
+      targetExe: join(releaseDir, spec.winExecutable),
+      executablePath: join(releaseDir, spec.winExecutable),
       resourcesDir,
       noticesDirs: [releaseDir],
       bunName: "bun.exe",
-      archiveName: `Bookbind-${version}-win32-${arch}.zip`,
+      archiveName: `${spec.packageSlug}-${version}-win32-${arch}.zip`,
       archiveKind: "zip",
     };
   }
   const resourcesDir = join(releaseDir, "resources");
   return {
+    channel,
+    productName: spec.productName,
+    packageSlug: spec.packageSlug,
     platform,
     arch,
     version,
     releaseDir,
+    archiveRootDir,
     bundleRoot: releaseDir,
     electronSource: join("node_modules", "electron", "dist"),
     sourceExe: join(releaseDir, "electron"),
-    targetExe: join(releaseDir, "bookbind"),
-    executablePath: join(releaseDir, "bookbind"),
+    targetExe: join(releaseDir, spec.linuxExecutable),
+    executablePath: join(releaseDir, spec.linuxExecutable),
     resourcesDir,
     noticesDirs: [releaseDir],
     bunName: "bun",
-    archiveName: `Bookbind-${version}-linux-${arch}.tar.gz`,
+    archiveName: `${spec.packageSlug}-${version}-linux-${arch}.tar.gz`,
     archiveKind: "tar.gz",
   };
 }
@@ -105,12 +129,17 @@ function setPlistString(xml: string, key: string, value: string): string {
   return xml.replace("</dict>", insert);
 }
 
-export function patchMacInfoPlist(xml: string, version: string): string {
+export function patchMacInfoPlist(
+  xml: string,
+  version: string,
+  channel: ReleaseChannel = "stable",
+): string {
+  const spec = getChannelSpec(channel);
   let next = xml;
-  next = setPlistString(next, "CFBundleName", "Bookbind");
-  next = setPlistString(next, "CFBundleDisplayName", "Bookbind");
-  next = setPlistString(next, "CFBundleExecutable", "Bookbind");
-  next = setPlistString(next, "CFBundleIdentifier", "com.bookbind.studio");
+  next = setPlistString(next, "CFBundleName", spec.productName);
+  next = setPlistString(next, "CFBundleDisplayName", spec.productName);
+  next = setPlistString(next, "CFBundleExecutable", spec.productName);
+  next = setPlistString(next, "CFBundleIdentifier", spec.appId);
   next = setPlistString(next, "CFBundleShortVersionString", version);
   next = setPlistString(next, "CFBundleVersion", version);
   return next;

@@ -39,3 +39,8 @@
 
 - **Decision:** Generate print-ready PDF 1.4 (`@bookbind/core/pdf`) and comic proof `.cbz` (`@bookbind/core/cbz`, with embedded Source Sans glyph coverage and live fit checks shared with Storyboard) purely in TypeScript in both Electron main and the browser, publishing desktop exports atomically via `apps/desktop/src/save.ts`.
 - **Rejected alternative:** Printing via an offscreen BrowserWindow or shelling out to host font/PDF binaries, which would introduce host-font nondeterminism, extra sandbox/IPC attack surface, and platform packaging drift.
+
+## ADR-009: Three isolated release channels (`stable`, `nightly`, `dev`)
+
+- **Decision:** Define `stable` (`main`), `nightly` (`nightly`), and `dev` (`dev`) in `@bookbind/core/channel` with distinct product names (`Bookbind`, `Bookbind Nightly`, `Bookbind Dev`), macOS bundle IDs, Windows AppUserModelIDs, default OS user-data directories, executable/archive names, and UI channel badges, backed by unified CI and release workflows.
+- **Rejected alternative:** Sharing a single `Bookbind` app identity and `userData` directory across branches, which causes single-instance lock collisions and lets experimental or nightly builds mutate an author's stable SQLite library.

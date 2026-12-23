@@ -5,12 +5,104 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel to build (stable, nightly, or dev)"
+        type: choice
+        default: nightly
+        options:
+          - stable
+          - nightly
+          - dev
+      publish:
+        description: "Publish/update rolling GitHub pre-release (nightly or dev only)"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      channel:
+        description: "Release channel to build (stable, nightly, or dev)"
+        type: string
+        required: true
+      publish:
+        description: "Publish/update rolling GitHub pre-release (nightly or dev only)"
+        type: boolean
+        default: false
+      ref:
+        description: "Git ref or commit SHA to build"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      channel: ${{ steps.meta.outputs.channel }}
+      channel_branch: ${{ steps.meta.outputs.channel_branch }}
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      product_name: ${{ steps.meta.outputs.product_name }}
+      package_slug: ${{ steps.meta.outputs.package_slug }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      rolling: ${{ steps.meta.outputs.rolling }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+      linux_dir: ${{ steps.meta.outputs.linux_dir }}
+      linux_exe: ${{ steps.meta.outputs.linux_exe }}
+      win_dir: ${{ steps.meta.outputs.win_dir }}
+      win_exe: ${{ steps.meta.outputs.win_exe }}
+      mac_app: ${{ steps.meta.outputs.mac_app }}
+      mac_exe: ${{ steps.meta.outputs.mac_exe }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || '' }}
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          BOOKBIND_INPUT_CHANNEL: ${{ inputs.channel || '' }}
+          BOOKBIND_INPUT_PUBLISH: ${{ inputs.publish && 'true' || 'false' }}
+          BOOKBIND_INPUT_REF: ${{ inputs.ref || '' }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          META="$(BOOKBIND_SHA="${HEAD_SHA}" bun scripts/channel.ts release-env)"
+          echo "$META" >> "$GITHUB_OUTPUT"
+
+          # Verify required outputs are present and non-empty.
+          for key in channel channel_branch version release_tag product_name package_slug prerelease rolling should_publish linux_dir linux_exe win_dir win_exe mac_app mac_exe; do
+            val="$(echo "$META" | awk -F= -v k="$key" '$1 == k { print substr($0, length(k) + 2); exit }')"
+            if [ -z "$val" ]; then
+              echo "Missing required release metadata output: ${key}" >&2
+              exit 1
+            fi
+          done
+
+          SHOULD_PUBLISH="$(echo "$META" | awk -F= '$1 == "should_publish" { print $2; exit }')"
+          CHANNEL_BRANCH="$(echo "$META" | awk -F= '$1 == "channel_branch" { print $2; exit }')"
+          CHANNEL="$(echo "$META" | awk -F= '$1 == "channel" { print $2; exit }')"
+
+          # Enforce that any published build belongs to its channel's branch.
+          if [ "$SHOULD_PUBLISH" = "true" ]; then
+            git fetch origin "+refs/heads/${CHANNEL_BRANCH}:refs/remotes/origin/${CHANNEL_BRANCH}"
+            if ! git merge-base --is-ancestor "${HEAD_SHA}" "origin/${CHANNEL_BRANCH}"; then
+              echo "Commit ${HEAD_SHA} is not on origin/${CHANNEL_BRANCH}; refusing to publish ${CHANNEL} release." >&2
+              exit 1
+            fi
+          fi
+
   package:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -28,62 +120,78 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
-      - name: Verify release tag matches package.json version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          pkg_ver="$(bun -e 'import pkg from "./package.json"; console.log(pkg.version)')"
-          expected="v${pkg_ver}"
-          if [ "${GITHUB_REF_NAME}" != "${expected}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${expected}." >&2
-            exit 1
-          fi
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Run lint, typecheck, and unit/integration tests
         run: bun run check
       - name: Package desktop build and distributable archive
+        env:
+          BOOKBIND_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          BOOKBIND_VERSION: ${{ needs.prepare.outputs.version }}
         run: bun run package -- --archive
       - name: Verify extracted Linux archive with packaged Electron restart
         if: matrix.platform == 'linux'
         shell: bash
+        env:
+          BOOKBIND_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          BOOKBIND_VERSION: ${{ needs.prepare.outputs.version }}
+          PACKAGE_SLUG: ${{ needs.prepare.outputs.package_slug }}
+          LINUX_DIR: ${{ needs.prepare.outputs.linux_dir }}
+          LINUX_EXE: ${{ needs.prepare.outputs.linux_exe }}
         run: |
           mkdir -p verify-extract
-          tar -xzf release/artifacts/Bookbind-*-linux-x64.tar.gz -C verify-extract
-          sudo chown root:root verify-extract/Bookbind-linux-x64/chrome-sandbox
-          sudo chmod 4755 verify-extract/Bookbind-linux-x64/chrome-sandbox
-          BOOKBIND_EXECUTABLE="verify-extract/Bookbind-linux-x64/bookbind" xvfb-run -a bun scripts/e2e.ts desktop
+          tar -xzf "release/artifacts/${PACKAGE_SLUG}-${BOOKBIND_VERSION}-linux-x64.tar.gz" -C verify-extract
+          sudo chown root:root "verify-extract/${LINUX_DIR}/chrome-sandbox"
+          sudo chmod 4755 "verify-extract/${LINUX_DIR}/chrome-sandbox"
+          BOOKBIND_EXECUTABLE="verify-extract/${LINUX_DIR}/${LINUX_EXE}" xvfb-run -a bun scripts/e2e.ts desktop
       - name: Verify extracted macOS archive with packaged Electron restart
         if: matrix.platform == 'darwin'
         shell: bash
+        env:
+          BOOKBIND_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          BOOKBIND_VERSION: ${{ needs.prepare.outputs.version }}
+          PACKAGE_SLUG: ${{ needs.prepare.outputs.package_slug }}
+          MAC_APP: ${{ needs.prepare.outputs.mac_app }}
+          MAC_EXE: ${{ needs.prepare.outputs.mac_exe }}
         run: |
           mkdir -p verify-extract
-          ditto -x -k release/artifacts/Bookbind-*-darwin-arm64.zip verify-extract
-          codesign --verify --deep --strict verify-extract/Bookbind.app
-          BOOKBIND_EXECUTABLE="verify-extract/Bookbind.app/Contents/MacOS/Bookbind" bun scripts/e2e.ts desktop
+          ditto -x -k "release/artifacts/${PACKAGE_SLUG}-${BOOKBIND_VERSION}-darwin-arm64.zip" verify-extract
+          codesign --verify --deep --strict "verify-extract/${MAC_APP}"
+          BOOKBIND_EXECUTABLE="verify-extract/${MAC_APP}/Contents/MacOS/${MAC_EXE}" bun scripts/e2e.ts desktop
       - name: Verify extracted Windows archive with packaged Electron restart
         if: matrix.platform == 'win32'
         shell: pwsh
+        env:
+          BOOKBIND_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          BOOKBIND_VERSION: ${{ needs.prepare.outputs.version }}
+          PACKAGE_SLUG: ${{ needs.prepare.outputs.package_slug }}
+          WIN_DIR: ${{ needs.prepare.outputs.win_dir }}
+          WIN_EXE: ${{ needs.prepare.outputs.win_exe }}
         run: |
-          $archive = Get-ChildItem release/artifacts/Bookbind-*-win32-x64.zip | Select-Object -First 1
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath verify-extract -Force
-          $env:BOOKBIND_EXECUTABLE = "verify-extract/Bookbind-win32-x64/Bookbind.exe"
+          $archive = "release/artifacts/$($env:PACKAGE_SLUG)-$($env:BOOKBIND_VERSION)-win32-x64.zip"
+          Expand-Archive -LiteralPath $archive -DestinationPath verify-extract -Force
+          $env:BOOKBIND_EXECUTABLE = "verify-extract/$($env:WIN_DIR)/$($env:WIN_EXE)"
           bun scripts/e2e.ts desktop
       - name: Upload packaged release artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: bookbind-${{ matrix.platform }}-${{ matrix.arch }}
+          name: bookbind-${{ needs.prepare.outputs.channel }}-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
             release/artifacts/*
           if-no-files-found: error
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: package
+    if: needs.prepare.outputs.should_publish == 'true'
+    needs: [prepare, package]
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ needs.prepare.outputs.release_tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -98,14 +206,64 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRODUCT_NAME: ${{ needs.prepare.outputs.product_name }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          ROLLING: ${{ needs.prepare.outputs.rolling }}
+          TARGET_SHA: ${{ needs.prepare.outputs.sha }}
+          LINUX_DIR: ${{ needs.prepare.outputs.linux_dir }}
         run: |
-          args=(--generate-notes)
-          if echo "$TAG" | grep -Eq -- '-(alpha|beta|rc)'; then
-            args+=(--prerelease)
+          set -euo pipefail
+          SHORT_SHA="${TARGET_SHA:0:7}"
+          NOTES="${PRODUCT_NAME} (${CHANNEL} channel, v${VERSION}, commit \`${SHORT_SHA}\`). Desktop archives for Linux (x64) and Windows (x64), each verified from the extracted archive with packaged Electron restart checks (macOS arm64 builds can be built locally with \`BOOKBIND_CHANNEL=${CHANNEL} bun run package -- --archive\`). Side-by-side install: ${PRODUCT_NAME} uses an isolated data directory separate from other channels. Note: builds are currently unsigned on Windows; on Ubuntu 24.04+ with restricted user namespaces, run \`sudo chown root:root ${LINUX_DIR}/chrome-sandbox && sudo chmod 4755 ${LINUX_DIR}/chrome-sandbox\` before first launch."
+
+          update_tag_ref() {
+            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" -f sha="$TARGET_SHA" -F force=true >/dev/null
+            else
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$TARGET_SHA" >/dev/null
+            fi
+          }
+
+          if [ "$ROLLING" = "true" ]; then
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              # Upload, edit, and clean stale assets BEFORE advancing the tag ref so
+              # a failed publish never tricks scheduled nightly runs into skipping.
+              mapfile -t old_assets < <(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+              gh release upload "$TAG" dist-artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "${PRODUCT_NAME} (v${VERSION})" \
+                --notes "$NOTES" \
+                --prerelease
+              for asset in "${old_assets[@]}"; do
+                if [ -n "$asset" ] && [ ! -f "dist-artifacts/${asset}" ]; then
+                  gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+                fi
+              done
+              update_tag_ref
+            else
+              # If an orphaned tag already exists without a release, point it at TARGET_SHA first.
+              if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+                update_tag_ref
+              fi
+              gh release create "$TAG" dist-artifacts/* \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$TARGET_SHA" \
+                --title "${PRODUCT_NAME} (v${VERSION})" \
+                --notes "$NOTES" \
+                --prerelease
+            fi
+          else
+            args=(--generate-notes)
+            if [ "$PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$TAG" dist-artifacts/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "${PRODUCT_NAME} ${TAG}" \
+              --notes "$NOTES" \
+              "${args[@]}"
           fi
-          gh release create "$TAG" dist-artifacts/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Bookbind $TAG" \
-            --notes "Pre-release desktop archives for Linux (x64) and Windows (x64), each verified from the extracted archive with packaged Electron restart checks (macOS arm64 builds are paused in CI for now and can be built locally with \`bun run package -- --archive\`). Note: alpha builds are unsigned on Windows; on Ubuntu 24.04+ with restricted user namespaces, run \`sudo chown root:root Bookbind-linux-x64/chrome-sandbox && sudo chmod 4755 Bookbind-linux-x64/chrome-sandbox\` before first launch." \
-            "${args[@]}"
