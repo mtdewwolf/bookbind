@@ -41,8 +41,46 @@ const PROVIDER_LABELS: Record<Model["provider"], string> = {
   local: "Offline",
 };
 
+const PROVIDER_ORDER: readonly Model["provider"][] = ["codex", "opencode", "gemini", "local"];
+
+export type ModelGroup = {
+  provider: Model["provider"];
+  label: string;
+  models: Model[];
+};
+
 export function providerLabel(provider: Model["provider"]): string {
   return PROVIDER_LABELS[provider];
+}
+
+export function providerGroupLabel(provider: Model["provider"], remote = false): string {
+  switch (provider) {
+    case "codex":
+      return "Codex · ChatGPT subscription";
+    case "opencode":
+      return "OpenCode Go";
+    case "gemini":
+      return "Google Gemini";
+    case "local":
+      return remote ? "Server rules (non-AI)" : "On-device (non-AI)";
+  }
+}
+
+export function groupCatalogModels(models: readonly Model[], remote = false): ModelGroup[] {
+  const byProvider = new Map<Model["provider"], Model[]>();
+  for (const item of models) {
+    const list = byProvider.get(item.provider);
+    if (list) list.push(item);
+    else byProvider.set(item.provider, [item]);
+  }
+  const groups: ModelGroup[] = [];
+  for (const provider of PROVIDER_ORDER) {
+    const list = byProvider.get(provider);
+    if (list && list.length > 0) {
+      groups.push({ provider, label: providerGroupLabel(provider, remote), models: list });
+    }
+  }
+  return groups;
 }
 
 export function isLocalModel(model: Pick<Model, "id" | "provider">): boolean {
@@ -56,6 +94,11 @@ export function formatModelOptionLabel(model: Model, remote = false): string {
     return model.name;
   }
   return `${prefix} · ${model.name}`;
+}
+
+export function formatGroupedModelLabel(model: Model, remote = false): string {
+  if (isLocalModel(model)) return remote ? "Server rules (non-AI)" : "Offline rules (non-AI)";
+  return model.name;
 }
 
 export function formatModelBadge(modelId: string, catalog: Catalog, remote = false): string {

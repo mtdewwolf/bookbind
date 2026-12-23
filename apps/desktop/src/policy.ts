@@ -26,6 +26,20 @@ export function remoteEndpoint(raw: string) {
   return url.href;
 }
 
+export type DisplayRect = { x: number; y: number; width: number; height: number };
+
+export function windowBounds(workArea: DisplayRect) {
+  const safeWidth = Math.max(320, Math.floor(workArea.width));
+  const safeHeight = Math.max(320, Math.floor(workArea.height));
+  const width = Math.min(1440, safeWidth);
+  const height = Math.min(920, safeHeight);
+  const minWidth = Math.min(720, width);
+  const minHeight = Math.min(480, height);
+  const x = Math.round(workArea.x + Math.max(0, (safeWidth - width) / 2));
+  const y = Math.round(workArea.y + Math.max(0, (safeHeight - height) / 2));
+  return { x, y, width, height, minWidth, minHeight };
+}
+
 export class CloseRequest {
   private pending: string | null = null;
   begin() {

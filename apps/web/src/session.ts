@@ -83,6 +83,7 @@ export class Session {
     error: null,
   };
   private serial = 0;
+  private catalogSerial = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private queue: Promise<void> = Promise.resolve();
   private catalogPending = false;
@@ -142,15 +143,20 @@ export class Session {
       });
     this.models();
   }
-  models() {
-    if (this.catalogPending) return;
+  models(refresh = false) {
+    if (this.catalogPending && !refresh) return;
+    const seq = ++this.catalogSerial;
     this.catalogPending = true;
     this.set({ catalogStatus: "loading" });
-    read({ method: "catalog" })
-      .then((catalog) => this.set({ catalog, catalogStatus: "ready" }))
-      .catch(() => this.set({ catalogStatus: "error" }))
+    read({ method: "catalog", ...(refresh ? { refresh: true } : {}) })
+      .then((catalog) => {
+        if (seq === this.catalogSerial) this.set({ catalog, catalogStatus: "ready" });
+      })
+      .catch(() => {
+        if (seq === this.catalogSerial) this.set({ catalogStatus: "error" });
+      })
       .finally(() => {
-        this.catalogPending = false;
+        if (seq === this.catalogSerial) this.catalogPending = false;
       });
   }
   private refresh() {

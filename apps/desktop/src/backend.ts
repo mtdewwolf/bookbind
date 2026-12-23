@@ -133,6 +133,7 @@ export class Backend {
       "LANG",
       "CODEX_HOME",
       "BOOKBIND_CODEX",
+      "BOOKBIND_OPENCODE",
       "BOOKBIND_GEMINI_KEY",
       "BOOKBIND_OPENCODE_KEY",
       "BOOKBIND_OPENCODE_MODELS",

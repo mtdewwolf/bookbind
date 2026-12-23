@@ -172,6 +172,7 @@ async function launch(home: string) {
     "TEMP",
     "CODEX_HOME",
     "BOOKBIND_CODEX",
+    "BOOKBIND_OPENCODE",
   ]) {
     const value = process.env[key];
     if (value) env[key] = value;

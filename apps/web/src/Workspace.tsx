@@ -98,10 +98,12 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const single = useNarrow(755);
   const [showNav, setNav] = useState(true);
   const [showAgent, setAgent] = useState(true);
+  const [showWork, setWork] = useState(() => book.scenes.length > 0);
   const [mobile, setMobile] = useState<"work" | "nav" | "chat">("work");
   const navOpen = narrow ? mobile === "nav" : showNav;
   const chatOpen = single ? mobile === "chat" : showAgent;
-  const layout = useDefaultLayout({ id: "bookbind.studio.v1", onlySaveAfterUserInteractions: true });
+  const workOpen = single ? mobile !== "chat" : showWork;
+  const layout = useDefaultLayout({ id: "bookbind.studio.v2", onlySaveAfterUserInteractions: true });
   const scene = book.scenes.find((s) => s.sceneId === sceneId) ?? book.scenes[0];
   const thread = book.threads.find((t) => t.id === threadId) ?? book.threads[0];
   const change = book.changes.find((c) => c.id === changeId);
@@ -131,11 +133,13 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
       if (next === "bible") setEntry(id);
       if (next === "scene" && id) pinScene(id);
       setView(next);
+      setWork(true);
       setMobile("work");
     });
   const selectScene = (id: string) => {
     pinScene(id);
     setView("scene");
+    setWork(true);
     setMobile("work");
     close();
   };
@@ -166,7 +170,22 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
     });
   const bible = (id: string) => navigate("bible", id);
   const toggleNav = () => (narrow ? setMobile(navOpen ? "work" : "nav") : setNav(!showNav));
-  const toggleChat = () => (single ? setMobile(chatOpen ? "work" : "chat") : setAgent(!showAgent));
+  const toggleChat = () => {
+    if (single) {
+      setMobile(chatOpen ? "work" : "chat");
+      return;
+    }
+    if (showAgent && !showWork) setWork(true);
+    setAgent(!showAgent);
+  };
+  const toggleWork = () => {
+    if (single) {
+      setMobile(workOpen ? "chat" : "work");
+      return;
+    }
+    if (showWork && !showAgent) setAgent(true);
+    setWork(!showWork);
+  };
 
   useEffect(() => {
     const unsubscribe = window.bookbind?.onClose(flush);
@@ -196,7 +215,8 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
           break;
         case "j":
           e.preventDefault();
-          toggleChat();
+          if (e.shiftKey) toggleWork();
+          else toggleChat();
           break;
         case "\\":
           e.preventDefault();
@@ -223,6 +243,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
       aria-busy={switching}
       data-nav={navOpen}
       data-chat={chatOpen}
+      data-work={workOpen}
       data-mobile={mobile}
     >
       <header className="topbar">
@@ -250,10 +271,11 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
         <Theme />
         <IconButton
           label="Toggle creative thread"
-          icon={PanelRight}
+          icon={MessagesSquare}
           onClick={toggleChat}
           pressed={chatOpen}
         />
+        <IconButton label="Toggle workspace" icon={PanelRight} onClick={toggleWork} pressed={workOpen} />
       </header>
       <div className="panel-area">
         {narrow && navOpen && (
@@ -267,7 +289,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                   <button
                     type="button"
                     className="nav-item"
-                    aria-current={view === "scene" && !scene}
+                    aria-current={workOpen && view === "scene" && !scene}
                     onClick={() => navigate("scene")}
                   >
                     <BookOpen />
@@ -277,7 +299,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                   <button
                     type="button"
                     className="nav-item"
-                    aria-current={view === "bible"}
+                    aria-current={workOpen && view === "bible"}
                     onClick={() => navigate("bible")}
                   >
                     <BookMarked />
@@ -287,7 +309,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                   <button
                     type="button"
                     className="nav-item"
-                    aria-current={view === "map"}
+                    aria-current={workOpen && view === "map"}
                     onClick={() => navigate("map")}
                   >
                     <Network />
@@ -296,7 +318,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                   <button
                     type="button"
                     className="nav-item"
-                    aria-current={view === "storyboard"}
+                    aria-current={workOpen && view === "storyboard"}
                     onClick={() => navigate("storyboard")}
                   >
                     <LayoutGrid />
@@ -306,7 +328,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                   <button
                     type="button"
                     className="nav-item"
-                    aria-current={view === "changes"}
+                    aria-current={workOpen && view === "changes"}
                     onClick={() => navigate("changes")}
                   >
                     <FileDiff />
@@ -333,7 +355,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                         key={item.sceneId}
                         title={item.title}
                         className="nav-item"
-                        aria-current={view === "scene" && scene?.sceneId === item.sceneId}
+                        aria-current={workOpen && view === "scene" && scene?.sceneId === item.sceneId}
                         onClick={() => navigate("scene", item.sceneId)}
                       >
                         {forked ? <GitBranch /> : <FileText />}
@@ -387,7 +409,25 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
             </nav>
           </Panel>
           <Separator className="resize-bar nav-handle" aria-label="Resize navigation" />
-          <Panel id="page" className="work-panel" minSize={352}>
+          <Panel id="conversation" defaultSize="52%" minSize={320} className="chat-panel">
+            <Conversation
+              notes={notes}
+              remote={Boolean(window.bookbind?.remoteHost)}
+              catalogStatus={catalogStatus}
+              book={book}
+              thread={thread}
+              catalog={catalog}
+              progress={progress}
+              dispatch={session.dispatch}
+              onNew={() => open("thread")}
+              onSelect={selectThread}
+              onCanon={bible}
+              onChangeReview={review}
+              onSettings={() => open("preferences")}
+            />
+          </Panel>
+          <Separator className="resize-bar work-handle" aria-label="Resize workspace" />
+          <Panel id="page" defaultSize="48%" minSize={340} className="work-panel">
             {view === "bible" ? (
               <StoryBible
                 book={book}
@@ -426,30 +466,6 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
             ) : (
               <EmptyManuscript book={book} onNew={() => open("scene")} />
             )}
-          </Panel>
-          <Separator className="resize-bar thread-handle" aria-label="Resize creative thread" />
-          <Panel
-            id="conversation"
-            defaultSize="31%"
-            minSize={316}
-            maxSize={single ? "100%" : "58%"}
-            className="chat-panel"
-          >
-            <Conversation
-              notes={notes}
-              remote={Boolean(window.bookbind?.remoteHost)}
-              catalogStatus={catalogStatus}
-              book={book}
-              thread={thread}
-              catalog={catalog}
-              progress={progress}
-              dispatch={session.dispatch}
-              onNew={() => open("thread")}
-              onSelect={selectThread}
-              onCanon={bible}
-              onChangeReview={review}
-              onSettings={() => open("preferences")}
-            />
           </Panel>
         </Group>
       </div>
@@ -492,7 +508,9 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
         </Modal>
       )}
       {popup === "export" && <Exports book={book} onClose={close} />}
-      {popup === "preferences" && <Preferences book={book} catalog={catalog} onClose={close} />}
+      {popup === "preferences" && (
+        <Preferences book={book} catalog={catalog} catalogStatus={catalogStatus} onClose={close} />
+      )}
       {popup === "history" && scene && (
         <RevisionHistory scene={scene} book={book} onClose={close} onFork={selectScene} />
       )}
@@ -515,6 +533,7 @@ function Help({ onClose }: { onClose: () => void }) {
           ["Save now", "Ctrl S"],
           ["Toggle navigation", "Ctrl \\"],
           ["Toggle thread", "Ctrl J"],
+          ["Toggle workspace", "Ctrl Shift J"],
           ["Open settings", "Ctrl ,"],
           ["Inspect an underlined word", "Alt Enter"],
         ].map(([label, keys]) => (

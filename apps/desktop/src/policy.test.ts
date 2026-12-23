@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { assetFile, isStudio, remoteEndpoint } from "./policy";
+import { assetFile, isStudio, remoteEndpoint, windowBounds } from "./policy";
 
 test("only the trusted top-level studio page can invoke desktop capabilities", () => {
   expect(isStudio("bookbind://studio/")).toBe(true);
@@ -50,4 +50,39 @@ test("only the latest flush can authorize a close", async () => {
   expect(close.complete(one)).toBe(false);
   expect(close.complete(two)).toBe(true);
   expect(close.complete(two)).toBe(false);
+});
+
+test("window bounds stay inside the display workArea so taskbars never cover controls", () => {
+  expect(windowBounds({ x: 0, y: 0, width: 1280, height: 756 })).toEqual({
+    x: 0,
+    y: 0,
+    width: 1280,
+    height: 756,
+    minWidth: 720,
+    minHeight: 480,
+  });
+  expect(windowBounds({ x: 0, y: 0, width: 1920, height: 1040 })).toEqual({
+    x: 240,
+    y: 60,
+    width: 1440,
+    height: 920,
+    minWidth: 720,
+    minHeight: 480,
+  });
+  expect(windowBounds({ x: 64, y: 32, width: 1216, height: 740 })).toEqual({
+    x: 64,
+    y: 32,
+    width: 1216,
+    height: 740,
+    minWidth: 720,
+    minHeight: 480,
+  });
+  expect(windowBounds({ x: 0, y: 0, width: 640, height: 420 })).toEqual({
+    x: 0,
+    y: 0,
+    width: 640,
+    height: 420,
+    minWidth: 640,
+    minHeight: 420,
+  });
 });

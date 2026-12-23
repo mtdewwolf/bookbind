@@ -331,10 +331,12 @@ export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void
 export function Preferences({
   onClose,
   catalog,
+  catalogStatus = "ready",
   book,
 }: {
   onClose: () => void;
   catalog: Catalog;
+  catalogStatus?: "loading" | "ready" | "error";
   book: Snapshot;
 }) {
   const [base] = useState(() => ({
@@ -381,7 +383,7 @@ export function Preferences({
       setCredStatus(next);
       setGeminiDraft("");
       setCredNotice("Saved encrypted in your OS keychain. Refreshing available models…");
-      session.models();
+      session.models(true);
     } catch (error) {
       const refreshed = await desktopCreds.status().catch(() => null);
       if (refreshed) {
@@ -406,7 +408,7 @@ export function Preferences({
           ? "Removed from OS keychain. Still using BOOKBIND_GEMINI_KEY from your environment."
           : "Removed Gemini API key from OS keychain.",
       );
-      session.models();
+      session.models(true);
     } catch (error) {
       const refreshed = await desktopCreds.status().catch(() => null);
       if (refreshed) setCredStatus(refreshed);
@@ -421,19 +423,47 @@ export function Preferences({
       <section className="stack tight">
         <div className="row-between">
           <h3>Creative providers</h3>
-          <Button variant="ghost" size="sm" onClick={() => session.models()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={catalogStatus === "loading"}
+            onClick={() => session.models(true)}
+          >
             <RotateCcw />
-            Refresh
+            {catalogStatus === "loading" ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
-        {catalog.providers.map((info) => (
-          <div className="provider-line" key={info.provider}>
-            <strong>
-              {{ codex: "Codex", gemini: "Gemini", opencode: "OpenCode", local: "Rules" }[info.provider]}
-            </strong>
-            <span>{info.detail}</span>
-          </div>
-        ))}
+        {catalogStatus === "error" && (
+          <p className="hint" role="alert">
+            Could not refresh providers. Check your CLI sign-in or network connection and try again.
+          </p>
+        )}
+        {catalog.providers.map((info) => {
+          const count = catalog.models.filter((item) => item.provider === info.provider).length;
+          return (
+            <div className="provider-line" key={info.provider}>
+              <strong>
+                {
+                  {
+                    codex: "Codex · ChatGPT",
+                    gemini: "Google Gemini",
+                    opencode: "OpenCode Go",
+                    local: "On-device rules",
+                  }[info.provider]
+                }
+              </strong>
+              <span>{info.detail}</span>
+              <small>
+                {count > 0 ? `${count} ${count === 1 ? "model" : "models"}` : "Not connected"}
+              </small>
+            </div>
+          );
+        })}
+        <p className="hint">
+          Subscription providers reuse your local CLI sign-in: run <code>codex login</code> for
+          ChatGPT/Codex or <code>opencode auth login</code> for OpenCode Go, then click Refresh. Pick a
+          model in the composer bar at the bottom of any thread.
+        </p>
         {desktopCreds && credStatus && (
           <div className="credential-box">
             <div className="row-between">

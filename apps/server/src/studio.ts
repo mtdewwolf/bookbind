@@ -331,7 +331,7 @@ export class Studio {
       case "library":
         return this.library.list();
       case "catalog":
-        return this.provider.catalog();
+        return this.provider.catalog(q.refresh === true);
       case "snapshot":
         return this.library.snapshot(q.projectId);
       case "series": {

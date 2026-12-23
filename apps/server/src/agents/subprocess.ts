@@ -1,10 +1,69 @@
 import { spawn } from "node:child_process";
 import { addAbortListener } from "node:events";
+import { accessSync, constants, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { Readable, type Writable } from "node:stream";
 import { Rejected } from "../library";
+
+export function isExecutableFile(candidate: string): boolean {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    // runCli spawns directly without a shell, so Windows requires a directly spawnable .exe.
+    if (process.platform === "win32") return /\.exe$/i.test(candidate);
+    accessSync(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findCli(
+  name: string,
+  options?: { override?: string; fallbackDirs?: readonly string[] },
+): string | null {
+  if (options?.override !== undefined) {
+    const override = options.override.trim();
+    if (!override) return null;
+    const resolved = Bun.which(override);
+    if (resolved && isExecutableFile(resolved)) return resolve(resolved);
+    const absolute = resolve(override);
+    return isExecutableFile(absolute) ? absolute : null;
+  }
+  const onPath = Bun.which(name);
+  if (onPath && isExecutableFile(onPath)) return resolve(onPath);
+  const filenames = process.platform === "win32" ? [`${name}.exe`] : [name];
+  for (const dir of options?.fallbackDirs ?? []) {
+    if (!dir) continue;
+    for (const file of filenames) {
+      const candidate = resolve(join(dir, file));
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+export function userHomeDirs(): string[] {
+  const dirs = new Set<string>();
+  for (const raw of [process.env.HOME, process.env.USERPROFILE, homedir()]) {
+    if (raw?.trim()) dirs.add(raw.trim());
+  }
+  return [...dirs];
+}
+
+export function pathWithBinaryDir(binary: string, currentPath = process.env.PATH): string {
+  const dir = dirname(resolve(binary));
+  if (!currentPath) return dir;
+  const parts = currentPath.split(delimiter).filter(Boolean);
+  const exists =
+    process.platform === "win32"
+      ? parts.some((part) => part.toLowerCase() === dir.toLowerCase())
+      : parts.includes(dir);
+  if (exists) return currentPath;
+  // Append rather than prepend so custom binary directories cannot shadow system utilities.
+  return `${currentPath}${delimiter}${dir}`;
+}
 
 // The guard stays in the new process group after the CLI exits. EOF asks it to signal its own
 // group, so cleanup also works after the leader is reaped or the Bookbind server exits.

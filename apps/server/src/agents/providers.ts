@@ -84,27 +84,35 @@ export class Providers implements Provider {
   private gemini: Gemini;
   private opencode = new OpenCode();
   private cache?: Promise<Catalog>;
+  private inflight?: Promise<Catalog>;
   private expires = 0;
   constructor(options?: { geminiKey?: string }) {
     this.gemini = new Gemini(options?.geminiKey);
   }
-  catalog() {
-    if (!this.cache || Date.now() > this.expires) {
+  catalog(force = false) {
+    if (this.inflight) return this.inflight;
+    if (force || !this.cache || Date.now() > this.expires) {
       this.expires = Date.now() + 60000;
-      this.cache = Promise.allSettled([
+      const probe = Promise.allSettled([
         this.codex.catalog(),
         this.gemini.catalog(),
         this.opencode.catalog(),
-      ]).then((results) => {
-        const entries = [
-          ...results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
-          offline,
-        ];
-        return catalog.parse({
-          models: entries.flatMap((c) => c.models),
-          providers: entries.flatMap((c) => c.providers),
+      ])
+        .then((results) => {
+          const entries = [
+            ...results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
+            offline,
+          ];
+          return catalog.parse({
+            models: entries.flatMap((c) => c.models),
+            providers: entries.flatMap((c) => c.providers),
+          });
+        })
+        .finally(() => {
+          if (this.inflight === probe) this.inflight = undefined;
         });
-      });
+      this.inflight = probe;
+      this.cache = probe;
     }
     return this.cache;
   }

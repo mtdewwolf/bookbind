@@ -3,7 +3,15 @@ import { join } from "node:path";
 import { type Catalog, type Model, model } from "@bookbind/core/protocol";
 import { z } from "zod";
 import { Rejected } from "../library";
-import { inTemporaryDirectory, readCliText, runCli } from "./subprocess";
+import {
+  findCli,
+  inTemporaryDirectory,
+  isExecutableFile,
+  pathWithBinaryDir,
+  readCliText,
+  runCli,
+  userHomeDirs,
+} from "./subprocess";
 import type { Instructions, Progress } from "./types";
 
 const disabled = [
@@ -114,7 +122,27 @@ export async function parseEvents(body: AsyncIterable<Uint8Array>, progress: Pro
 const manifest = z.object({
   models: z.array(z.looseObject({ slug: z.string(), visibility: z.string(), display_name: z.string() })),
 });
-function environment() {
+function codexFallbackDirs(): string[] {
+  const dirs: string[] = [];
+  for (const home of userHomeDirs()) {
+    dirs.push(join(home, ".local", "bin"), join(home, ".npm-global", "bin"));
+  }
+  if (process.platform === "win32") {
+    if (process.env.LOCALAPPDATA) dirs.push(join(process.env.LOCALAPPDATA, "Programs", "codex"));
+  } else {
+    dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+  }
+  return dirs;
+}
+
+function resolveCodexBinary(): string | null {
+  return findCli("codex", {
+    override: process.env.BOOKBIND_CODEX,
+    fallbackDirs: codexFallbackDirs(),
+  });
+}
+
+function environment(binary: string) {
   const env: Record<string, string> = {};
   for (const key of [
     "HOME",
@@ -129,27 +157,38 @@ function environment() {
     const value = process.env[key];
     if (value) env[key] = value;
   }
+  env.PATH = pathWithBinaryDir(binary, env.PATH);
   return env;
 }
 export class Codex {
-  private readonly binary = Bun.which(process.env.BOOKBIND_CODEX || "codex");
+  private binary = resolveCodexBinary();
   private entries = new Map<string, Record<string, unknown>>();
+
+  private resolveBinary(): string | null {
+    if (this.binary && isExecutableFile(this.binary)) return this.binary;
+    this.binary = resolveCodexBinary();
+    return this.binary;
+  }
 
   async catalog(): Promise<Catalog> {
     const models: Model[] = [];
     const report = (detail: string): Catalog => ({ models, providers: [{ provider: "codex", detail }] });
-    const binary = this.binary;
-    if (!binary) return report("Install the Codex CLI and sign in with codex login.");
-    this.entries = new Map();
+    const binary = this.resolveBinary();
+    if (!binary) {
+      this.entries = new Map();
+      return report("Install the Codex CLI and sign in with codex login.");
+    }
     return inTemporaryDirectory("bookbind-probe-", async (cwd) => {
       try {
         const probe = (...args: string[]) =>
-          runCli([binary, ...args], { cwd, env: environment(), timeout: 9000 }, readCliText);
+          runCli([binary, ...args], { cwd, env: environment(binary), timeout: 9000 }, readCliText);
         const version = (await probe("--version")).trim();
-        if (!/^codex-cli 0\.179\.\d+$/.test(version))
+        if (!/^codex-cli 0\.179\.\d+$/.test(version)) {
+          this.entries = new Map();
           return report(
             "Bookbind has verified text-only access with Codex CLI 0.179.x. Other versions are disabled.",
           );
+        }
         await probe("login", "status");
         const data = manifest.parse(JSON.parse(await probe("debug", "models")));
         const entries = new Map<string, Record<string, unknown>>();
@@ -165,16 +204,17 @@ export class Codex {
           entries.set(option.data.id, entry);
         }
         this.entries = entries;
-        return report(`${version} · Signed in`);
+        return report(`${version} · Signed in via ChatGPT subscription`);
       } catch {
-        return report("Codex discovery failed. Check codex login status and reconnect.");
+        this.entries = new Map();
+        return report("Codex discovery failed. Run codex login, then click Refresh.");
       }
     });
   }
 
   async generate(selected: Model, prompt: Instructions, signal: AbortSignal, progress: Progress) {
     const entry = this.entries.get(selected.id);
-    const binary = this.binary;
+    const binary = this.resolveBinary();
     if (selected.provider !== "codex" || !entry || !binary)
       throw new Rejected("Refresh the model list and select an available Codex model.");
     signal.throwIfAborted();
@@ -185,7 +225,7 @@ export class Codex {
       await writeFile(catalog, JSON.stringify(restrictedCatalog(entry, prompt.system)), { mode: 0o600 });
       return runCli(
         [binary, ...codexArguments(selected.id.slice("codex:".length), schema, catalog)],
-        { cwd, env: environment(), input: prompt.data, signal, timeout: 120000 },
+        { cwd, env: environment(binary), input: prompt.data, signal, timeout: 120000 },
         (stdout) => parseEvents(stdout, progress),
       );
     });
