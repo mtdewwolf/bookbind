@@ -112,6 +112,13 @@
   /* biome-ignore lint/complexity/noImportantStyles: override inline panel display while preserving local drafts */
   display: none !important;
 }
+.studio[data-work="false"] #conversation,
+.studio[data-chat="false"] #page {
+  /* biome-ignore lint/complexity/noImportantStyles: expand the single open pane to fill the studio area */
+  flex: 1 1 100% !important;
+  /* biome-ignore lint/complexity/noImportantStyles: clear inline panel width when companion pane is collapsed */
+  max-width: none !important;
+}
 .navigator {
   background: var(--rail);
   padding-top: 9px;
