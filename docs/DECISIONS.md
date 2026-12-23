@@ -20,10 +20,10 @@
 - **Decision:** Use Tiptap/ProseMirror constrained to `doc`, `paragraph`, `text`, `bold`, and `italic`, mapping cleanly to `{ text, marks }` with plain-text paste sanitization and ProseMirror inline diagnostic decorations.
 - **Rejected alternative:** Raw `<textarea>` (no inline diagnostics or rich formatting) or storing raw HTML/Markdown as the internal state (injection surface and brittle offset mapping).
 
-## ADR-005: Deterministic compiler separated from probabilistic agent skills
+## ADR-005: Deterministic compiler paired with orchestrated creative & manuscript-writing skills
 
-- **Decision:** Run deterministic canon contradiction detection synchronously in `@bookbind/core/compiler`, and invoke LLM providers only on explicit author action via strict read-only Bstack skills (`discover`, `continuity-check`) that return schema-validated JSON proposals.
-- **Rejected alternative:** Allowing agents to mutate canon or scenes directly, or relying solely on LLM calls to flag factual contradictions.
+- **Decision:** Run deterministic canon contradiction detection synchronously in `@bookbind/core/compiler`, and invoke LLM providers on explicit author action through typed Bstack skills—covering both read-only advisory/discovery skills (`discover`, `continuity-check`, `prose-refine`, `dialogue-review`, specialist partners) and author-directed manuscript-writing/orchestration skills that produce provenance-tagged, append-only scene revisions with full diff and rollback.
+- **Rejected alternative:** Destructive in-place prose overwrites without revision provenance, or relying solely on LLM calls to flag factual contradictions.
 
 ## ADR-006: Zero Claude Code dependency; multi-provider runtime discovery
 
