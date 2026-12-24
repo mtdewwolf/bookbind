@@ -61,6 +61,16 @@ type Popup =
   | "draftReview"
   | "help"
   | null;
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  return trimmed ? trimmed.split(/\s+/).length : 0;
+}
+
+function formatCompactWords(words: number): string {
+  if (words >= 1000) return `${(words / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${words}w`;
+}
 function usePinnedId(projectId: string, key: string) {
   const storageKey = `bookbind.${projectId}.${key}`;
   const [value, setValue] = useState(() => localStorage.getItem(storageKey) ?? "");
@@ -115,9 +125,16 @@ export function Workspace({
   const [showNav, setNav] = useState(true);
   const [showAgent, setAgent] = useState(true);
   const [showWork, setWork] = useState(() => book.scenes.length > 0);
+  const [scenesOpen, setScenesOpen] = useState(true);
+  const [threadsOpen, setThreadsOpen] = useState(true);
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [mobile, setMobile] = useState<"work" | "nav" | "chat">("work");
   const threadTree = useMemo(() => buildThreadTree(book.threads), [book.threads]);
+  const sceneStats = book.scenes.map((item) => {
+    const value = drafts.value(item);
+    return { item, title: value.title, words: countWords(value.doc.text) };
+  });
+  const totalWords = sceneStats.reduce((sum, entry) => sum + entry.words, 0);
   const navOpen = narrow ? mobile === "nav" : showNav;
   const chatOpen = single ? mobile === "chat" : showAgent;
   const workOpen = single ? mobile !== "chat" : showWork;
@@ -313,7 +330,7 @@ export function Workspace({
           <button type="button" aria-label="Dismiss navigation" className="scrim" onClick={toggleNav} />
         )}
         <Group {...layout} id="studio" className="studio-grid" orientation="horizontal">
-          <Panel id="navigator" defaultSize={229} minSize={183} maxSize={347} className="nav-panel">
+          <Panel id="navigator" defaultSize={244} minSize={196} maxSize={360} className="nav-panel">
             <nav className="navigator" aria-label="Book navigation">
               <div className="nav-scroll">
                 <div className="nav-section shortcuts">
@@ -325,7 +342,7 @@ export function Workspace({
                   >
                     <BookOpen />
                     <span>Manuscript</span>
-                    <small>{book.scenes.length}</small>
+                    {book.scenes.length > 0 && <small>{book.scenes.length}</small>}
                   </button>
                   <button
                     type="button"
@@ -335,7 +352,7 @@ export function Workspace({
                   >
                     <BookMarked />
                     <span>Story bible</span>
-                    <small>{entries.length}</small>
+                    {entries.length > 0 && <small>{entries.length}</small>}
                   </button>
                   <button
                     type="button"
@@ -367,145 +384,225 @@ export function Workspace({
                     {pending > 0 && <small className="pending">{pending}</small>}
                   </button>
                 </div>
-                <div className="nav-section">
+                <div className="nav-section nav-section-divided">
                   <div className="section-title">
-                    <h3>Scenes</h3>
-                    <IconButton icon={Plus} label="Add scene" onClick={() => open("scene")} />
-                  </div>
-                  {book.scenes.length === 0 && (
-                    <button type="button" className="nav-item light" onClick={() => open("scene")}>
-                      <FileText />
-                      Create a scene
+                    <button
+                      type="button"
+                      className="section-toggle"
+                      aria-expanded={scenesOpen}
+                      onClick={() => setScenesOpen((openNow) => !openNow)}
+                    >
+                      {scenesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      <span>Scenes</span>
+                      {book.scenes.length > 0 && (
+                        <small className="section-count">{book.scenes.length}</small>
+                      )}
                     </button>
-                  )}
-                  {book.scenes.map((item) => {
-                    const forked = book.revisions.find((r) => r.sceneId === item.sceneId)?.sourceId;
-                    return (
-                      <button
-                        type="button"
-                        key={item.sceneId}
-                        title={item.title}
-                        className="nav-item"
-                        aria-current={workOpen && view === "scene" && scene?.sceneId === item.sceneId}
-                        onClick={() => navigate("scene", item.sceneId)}
-                      >
-                        {forked ? <GitBranch /> : <FileText />}
-                        <span>{drafts.value(item).title}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="nav-section">
-                  <div className="section-title">
-                    <h3>Threads</h3>
-                    <IconButton icon={Plus} label="Add creative thread" onClick={() => open("thread")} />
+                    <IconButton
+                      icon={Plus}
+                      label="Add scene"
+                      className="nav-section-add"
+                      onClick={() => open("scene")}
+                    />
                   </div>
-                  {book.threads.length === 0 && (
-                    <button type="button" className="nav-item light" onClick={() => open("thread")}>
-                      <MessageSquare />
-                      Start a thread
-                    </button>
-                  )}
-                  {threadTree.map(({ thread: parent, children }) => {
-                    const hasChildren = children.length > 0;
-                    const activeChild = children.some((c) => c.id === thread?.id);
-                    const childRunningCount = children.filter((c) =>
-                      book.runs.some(
-                        (r) => r.threadId === c.id && (r.status === "running" || r.status === "queued"),
-                      ),
-                    ).length;
-                    const parentRunning = book.runs.some(
-                      (r) => r.threadId === parent.id && r.status === "running",
-                    );
-                    const explicit = expandedThreads[parent.id];
-                    const expanded = explicit !== undefined ? explicit : activeChild;
-                    const toggleExpanded = () =>
-                      setExpandedThreads((prev) => ({ ...prev, [parent.id]: !expanded }));
-
-                    return (
-                      <div key={parent.id} className="thread-group">
-                        <div
-                          className="thread-row"
-                          data-active={parent.id === thread?.id && chatOpen}
-                          data-has-children={hasChildren}
-                        >
-                          {hasChildren && (
-                            <button
-                              type="button"
-                              className="thread-toggle"
-                              aria-expanded={expanded}
-                              aria-label={`${expanded ? "Collapse" : "Expand"} partner threads for ${parent.title}`}
-                              onClick={toggleExpanded}
-                            >
-                              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                            </button>
-                          )}
+                  {scenesOpen && (
+                    <>
+                      {book.scenes.length === 0 && (
+                        <button type="button" className="nav-item light" onClick={() => open("scene")}>
+                          <FileText />
+                          <span>Create a scene</span>
+                        </button>
+                      )}
+                      {sceneStats.map(({ item, title, words }) => {
+                        const forked = book.revisions.find((r) => r.sceneId === item.sceneId)?.sourceId;
+                        return (
                           <button
                             type="button"
-                            className="nav-item thread-item"
-                            title={parent.title}
-                            aria-current={parent.id === thread?.id && chatOpen}
-                            onClick={() => selectThread(parent.id)}
+                            key={item.sceneId}
+                            title={
+                              words > 0 ? `${title} · ${words} ${words === 1 ? "word" : "words"}` : title
+                            }
+                            className="nav-item"
+                            aria-current={
+                              workOpen && view === "scene" && scene?.sceneId === item.sceneId
+                            }
+                            onClick={() => navigate("scene", item.sceneId)}
                           >
-                            <MessageSquare />
-                            <span>{parent.title}</span>
-                            {parentRunning || childRunningCount > 0 ? (
-                              <small className="activity">
-                                {childRunningCount > 0 ? `Running (${childRunningCount})` : "Running"}
-                              </small>
-                            ) : hasChildren ? (
-                              <small
-                                className="thread-child-count"
-                                title={`${children.length} partner ${children.length === 1 ? "thread" : "threads"}`}
-                              >
-                                {children.length}
-                              </small>
-                            ) : null}
+                            {forked ? <GitBranch /> : <FileText />}
+                            <span>{title}</span>
+                            {words > 0 && (
+                              <small className="nav-words">{formatCompactWords(words)}</small>
+                            )}
                           </button>
-                        </div>
-                        {hasChildren && expanded && (
-                          <ul
-                            className="thread-children"
-                            aria-label={`Partner threads of ${parent.title}`}
-                          >
-                            {children.map((child) => {
-                              const childRunning = book.runs.some(
-                                (r) =>
-                                  r.threadId === child.id &&
-                                  (r.status === "running" || r.status === "queued"),
-                              );
-                              return (
-                                <li key={child.id}>
-                                  <button
-                                    type="button"
-                                    className="nav-item thread-item thread-child"
-                                    title={child.title}
-                                    aria-current={child.id === thread?.id && chatOpen}
-                                    onClick={() => selectThread(child.id)}
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+                <div className="nav-section nav-section-divided">
+                  <div className="section-title">
+                    <button
+                      type="button"
+                      className="section-toggle"
+                      aria-expanded={threadsOpen}
+                      onClick={() => setThreadsOpen((openNow) => !openNow)}
+                    >
+                      {threadsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      <span>Threads</span>
+                      {threadTree.length > 0 && (
+                        <small className="section-count">{threadTree.length}</small>
+                      )}
+                    </button>
+                    <IconButton
+                      icon={Plus}
+                      label="Add creative thread"
+                      className="nav-section-add"
+                      onClick={() => open("thread")}
+                    />
+                  </div>
+                  {threadsOpen && (
+                    <>
+                      {book.threads.length === 0 && (
+                        <button type="button" className="nav-item light" onClick={() => open("thread")}>
+                          <MessageSquare />
+                          <span>Start a thread</span>
+                        </button>
+                      )}
+                      {threadTree.map(({ thread: parent, children }) => {
+                        const hasChildren = children.length > 0;
+                        const activeChild = children.some((c) => c.id === thread?.id);
+                        const childRunningCount = children.filter((c) =>
+                          book.runs.some(
+                            (r) =>
+                              r.threadId === c.id && (r.status === "running" || r.status === "queued"),
+                          ),
+                        ).length;
+                        const parentRunning = book.runs.some(
+                          (r) => r.threadId === parent.id && r.status === "running",
+                        );
+                        const explicit = expandedThreads[parent.id];
+                        const expanded = explicit !== undefined ? explicit : activeChild;
+                        const toggleExpanded = () =>
+                          setExpandedThreads((prev) => ({ ...prev, [parent.id]: !expanded }));
+                        const isParentActive = parent.id === thread?.id && chatOpen;
+
+                        return (
+                          <div key={parent.id} className="thread-group">
+                            <div
+                              className="thread-row"
+                              data-active={isParentActive}
+                              data-has-children={hasChildren}
+                            >
+                              {hasChildren && (
+                                <button
+                                  type="button"
+                                  className="thread-toggle"
+                                  aria-expanded={expanded}
+                                  aria-label={`${expanded ? "Collapse" : "Expand"} partner threads for ${parent.title}`}
+                                  onClick={toggleExpanded}
+                                >
+                                  {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="nav-item thread-item"
+                                title={parent.title}
+                                aria-current={isParentActive}
+                                onClick={() => selectThread(parent.id)}
+                              >
+                                {!hasChildren && <MessageSquare />}
+                                <span>{parent.title}</span>
+                                {parentRunning || childRunningCount > 0 ? (
+                                  <small
+                                    className="activity-pill"
+                                    title={
+                                      childRunningCount > 0
+                                        ? `Running (${childRunningCount})`
+                                        : "Running"
+                                    }
                                   >
-                                    <GitBranch />
-                                    <span>{formatNestedThreadLabel(child)}</span>
-                                    {childRunning && <small className="activity">Running</small>}
-                                  </button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
-                      </div>
-                    );
-                  })}
+                                    <span className="activity-dot" aria-hidden="true" />
+                                    {childRunningCount > 0 ? childRunningCount : null}
+                                  </small>
+                                ) : hasChildren ? (
+                                  <small
+                                    className="thread-child-count"
+                                    title={`${children.length} partner ${children.length === 1 ? "thread" : "threads"}`}
+                                  >
+                                    {children.length}
+                                  </small>
+                                ) : null}
+                              </button>
+                            </div>
+                            {hasChildren && expanded && (
+                              <ul
+                                className="thread-children"
+                                aria-label={`Partner threads of ${parent.title}`}
+                              >
+                                {children.map((child) => {
+                                  const childRunning = book.runs.some(
+                                    (r) =>
+                                      r.threadId === child.id &&
+                                      (r.status === "running" || r.status === "queued"),
+                                  );
+                                  return (
+                                    <li key={child.id}>
+                                      <button
+                                        type="button"
+                                        className="nav-item thread-item thread-child"
+                                        title={child.title}
+                                        aria-current={child.id === thread?.id && chatOpen}
+                                        onClick={() => selectThread(child.id)}
+                                      >
+                                        <GitBranch />
+                                        <span>{formatNestedThreadLabel(child)}</span>
+                                        {childRunning && (
+                                          <small className="activity-pill" title="Running">
+                                            <span className="activity-dot" aria-hidden="true" />
+                                          </small>
+                                        )}
+                                      </button>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
                 </div>
               </div>
               <div className="nav-footer">
-                <button type="button" className="nav-item" onClick={() => open("help")}>
-                  <CircleHelp />
-                  <span>Shortcuts & help</span>
-                </button>
-                <button type="button" className="nav-item" onClick={() => openSettings("book")}>
-                  <Settings2 />
-                  <span>Book settings</span>
-                </button>
+                {book.scenes.length > 0 && (
+                  <div className="nav-book-stats">
+                    <span>
+                      {book.scenes.length} {book.scenes.length === 1 ? "scene" : "scenes"}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {totalWords.toLocaleString()} {totalWords === 1 ? "word" : "words"}
+                    </span>
+                  </div>
+                )}
+                <div className="nav-footer-row">
+                  <button
+                    type="button"
+                    className="nav-item nav-footer-settings"
+                    onClick={() => openSettings("book")}
+                  >
+                    <Settings2 />
+                    <span>Book settings</span>
+                  </button>
+                  <IconButton
+                    icon={CircleHelp}
+                    label="Shortcuts & help"
+                    className="nav-footer-help"
+                    onClick={() => open("help")}
+                  />
+                </div>
               </div>
             </nav>
           </Panel>
