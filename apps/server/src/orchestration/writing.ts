@@ -12,7 +12,7 @@ import type {
   WritingMode,
   WritingSkill,
 } from "@bookbind/core/protocol";
-import type { ManuscriptDraftOutput, TextPatch } from "../agents/types";
+import type { ChapterArcOutput, ManuscriptDraftOutput, TextPatch } from "../agents/types";
 import { type Library, Rejected, requireValue } from "../library";
 
 export const MAX_WHOLE_SCENE_REVISION_CHARS = 12_000;
@@ -322,6 +322,8 @@ export function stageOrCommitDraft(
     readonly batchId: string | null;
     readonly output: ManuscriptDraftOutput;
     readonly precomputedDoc?: { readonly doc: Manuscript; readonly lossy: boolean };
+    readonly sequenceOrder?: number;
+    readonly chapterGroupId?: string;
   },
 ): DraftProposal {
   const now = Date.now();
@@ -344,12 +346,15 @@ export function stageOrCommitDraft(
       ? preserveMarksOnRevision(baseRevision.doc, input.output.text)
       : { doc: { text: input.output.text, marks: [] }, lossy: false };
   const doc = preserved.doc;
-  const rationale = preserved.lossy
-    ? `${input.output.rationale} (Note: original scene contained bold/italic formatting that could not all be mapped automatically; staged for review.)`.slice(
-        0,
-        1600,
-      )
-    : input.output.rationale;
+  const safeTitle = input.output.title.trim().slice(0, 140) || "Drafted Scene";
+  const safeBeatSummary = input.output.beatSummary.trim().slice(0, 800);
+  const rationale = (
+    preserved.lossy
+      ? `${input.output.rationale} (Note: original scene contained bold/italic formatting that could not all be mapped automatically; staged for review.)`
+      : input.output.rationale
+  )
+    .trim()
+    .slice(0, 1600);
 
   const establishedCanon = currentCanon(book.canon).filter((entry) => established(entry));
   const continuityWarnings = diagnose(doc.text, establishedCanon).slice(0, 24);
@@ -371,7 +376,7 @@ export function stageOrCommitDraft(
         mode: input.mode,
         sceneId: input.sceneId,
         baseRevisionId: input.baseRevisionId,
-        title: input.output.title,
+        title: safeTitle,
         doc,
         provenance: {
           origin: "agent",
@@ -380,7 +385,7 @@ export function stageOrCommitDraft(
           proposalId,
           skill: input.skill,
           modelId: input.run.modelId,
-          summary: input.output.beatSummary.slice(0, 400) || rationale.slice(0, 400),
+          summary: safeBeatSummary.slice(0, 400) || rationale.slice(0, 400),
         },
       });
       status = "accepted";
@@ -410,16 +415,18 @@ export function stageOrCommitDraft(
     mode: input.mode,
     sceneId: input.sceneId,
     baseRevisionId: input.baseRevisionId,
-    proposedTitle: input.output.title,
+    proposedTitle: safeTitle,
     proposedDoc: doc,
     rationale,
-    beatSummary: input.output.beatSummary,
+    beatSummary: safeBeatSummary,
     continuityWarnings,
     status,
     createdAt: now,
     decidedAt,
     appliedSceneId,
     appliedRevisionId,
+    ...(input.sequenceOrder !== undefined ? { sequenceOrder: input.sequenceOrder } : {}),
+    ...(input.chapterGroupId ? { chapterGroupId: input.chapterGroupId } : {}),
   };
 
   book.draftProposals ??= [];
@@ -476,6 +483,99 @@ export function decideDraftProposal(
   proposal.appliedSceneId = committed.sceneId;
   proposal.appliedRevisionId = committed.revisionId;
   return committed.revisionId;
+}
+
+/**
+ * Stages an ordered multi-scene chapter arc produced by `chapter-writer` as
+ * linked `DraftProposal` entries sharing `chapterGroupId` and `sequenceOrder`
+ * (or immediately commits all scenes in order when `writingMode === "direct-commit"`).
+ */
+export function stageOrCommitChapterArc(
+  db: Library,
+  book: Book,
+  input: {
+    readonly run: Run;
+    readonly writingMode: WritingMode;
+    readonly batchId: string | null;
+    readonly output: ChapterArcOutput;
+  },
+): DraftProposal[] {
+  const chapterGroupId = uuid();
+  const staged: DraftProposal[] = [];
+  input.output.scenes.forEach((sceneItem, idx) => {
+    const order = idx + 1;
+    const rationale = sceneItem.handoffNote
+      ? `${input.output.rationale} Handoff: ${sceneItem.handoffNote}`.slice(0, 1600)
+      : input.output.rationale;
+    const proposal = stageOrCommitDraft(db, book, {
+      run: input.run,
+      skill: "chapter-writer",
+      mode: "create-scene",
+      sceneId: null,
+      baseRevisionId: null,
+      writingMode: input.writingMode,
+      batchId: input.batchId,
+      sequenceOrder: order,
+      chapterGroupId,
+      output: {
+        title: sceneItem.title,
+        text: sceneItem.text,
+        rationale,
+        beatSummary: sceneItem.beatSummary,
+        suggestedCanonNotes: idx === 0 ? input.output.suggestedCanonNotes : [],
+      },
+    });
+    staged.push(proposal);
+  });
+  return staged;
+}
+
+/**
+ * Accepts or rejects all pending draft proposals belonging to an orchestration batch
+ * in exact `sequenceOrder` so multi-scene chapter arcs can be approved in one click.
+ */
+export function decideDraftBatch(
+  db: Library,
+  book: Book,
+  cmd: Extract<Command, { type: "draft.decideBatch" }>,
+): string {
+  const pending = (book.draftProposals ?? [])
+    .filter((item) => item.batchId === cmd.batchId && item.status === "pending")
+    .sort((a, b) => (a.sequenceOrder ?? 999) - (b.sequenceOrder ?? 999) || a.createdAt - b.createdAt);
+  if (pending.length === 0) {
+    throw new Rejected("No pending manuscript drafts remain for this batch.");
+  }
+  let lastId = cmd.batchId;
+  for (const proposal of pending) {
+    lastId = decideDraftProposal(db, book, {
+      type: "draft.decide",
+      projectId: cmd.projectId,
+      proposalId: proposal.id,
+      decision: cmd.decision,
+    });
+  }
+  return lastId;
+}
+
+export function formatChapterArcSummaryMessage(
+  chapterTitle: string,
+  proposals: readonly DraftProposal[],
+  rationale: string,
+  suggestedCanonNotes: readonly string[],
+): string {
+  const totalWords = proposals.reduce((sum, p) => sum + wordCount(p.proposedDoc.text), 0);
+  const allAccepted = proposals.every((p) => p.status === "accepted");
+  const header = allAccepted
+    ? `Committed ${proposals.length}-scene chapter arc “${chapterTitle}” (${totalWords} words total) with provenance and rollback.`
+    : `Staged ${proposals.length}-scene chapter arc “${chapterTitle}” (${totalWords} words total) — review each scene diff or accept all scenes in order.`;
+  const sceneLines = proposals.map(
+    (p, i) => `${i + 1}. ${p.proposedTitle} (${wordCount(p.proposedDoc.text)} words) — ${p.beatSummary}`,
+  );
+  const sections = [header, sceneLines.join("\n"), rationale];
+  if (suggestedCanonNotes.length > 0) {
+    sections.push(`Optional canon follow-ups:\n${suggestedCanonNotes.map((n) => `• ${n}`).join("\n")}`);
+  }
+  return sections.join("\n\n");
 }
 
 export function formatDraftSummaryMessage(

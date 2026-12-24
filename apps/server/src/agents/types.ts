@@ -1,5 +1,5 @@
 import type { Diagnostic } from "@bookbind/core";
-import { concept, entityKinds, title } from "@bookbind/core";
+import { concept, entityKinds } from "@bookbind/core";
 import type { EntityKind } from "@bookbind/core/orchestration";
 import type {
   AcpRegistryEntry,
@@ -114,24 +114,43 @@ export const textPatch = z.strictObject({
 });
 
 export const manuscriptPatchOutput = z.strictObject({
-  title,
+  title: z.string().trim().min(1).max(240),
   patches: z.array(textPatch).min(1).max(12),
-  rationale: z.string().trim().min(1).max(1600),
-  beatSummary: z.string().trim().max(800),
-  suggestedCanonNotes: z.array(z.string().trim().min(1).max(300)).max(6),
+  rationale: z.string().trim().min(1).max(3200),
+  beatSummary: z.string().trim().max(1600),
+  suggestedCanonNotes: z.array(z.string().trim().min(1).max(600)).max(10),
 });
 
 export const manuscriptDraftOutput = z.strictObject({
-  title,
+  title: z.string().trim().min(1).max(240),
   text: z
     .string()
     .trim()
     .min(1)
     .max(120_000)
     .refine((value) => !value.includes("\r") && !value.includes("\0")),
-  rationale: z.string().trim().min(1).max(1600),
-  beatSummary: z.string().trim().max(800),
-  suggestedCanonNotes: z.array(z.string().trim().min(1).max(300)).max(6),
+  rationale: z.string().trim().min(1).max(3200),
+  beatSummary: z.string().trim().max(1600),
+  suggestedCanonNotes: z.array(z.string().trim().min(1).max(600)).max(10),
+});
+
+export const chapterArcScene = z.strictObject({
+  title: z.string().trim().min(1).max(240),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60_000)
+    .refine((value) => !value.includes("\r") && !value.includes("\0")),
+  beatSummary: z.string().trim().min(1).max(1600),
+  handoffNote: z.string().trim().max(1200),
+});
+
+export const chapterArcOutput = z.strictObject({
+  chapterTitle: z.string().trim().min(1).max(240),
+  scenes: z.array(chapterArcScene).min(1).max(5),
+  rationale: z.string().trim().min(1).max(3200),
+  suggestedCanonNotes: z.array(z.string().trim().min(1).max(600)).max(10),
 });
 
 export type Discovery = z.infer<typeof discovery>;
@@ -145,6 +164,8 @@ export type LeadEditorDeepSynthesisOutput = z.infer<typeof leadEditorDeepSynthes
 export type TextPatch = z.infer<typeof textPatch>;
 export type ManuscriptPatchOutput = z.infer<typeof manuscriptPatchOutput>;
 export type ManuscriptDraftOutput = z.infer<typeof manuscriptDraftOutput>;
+export type ChapterArcScene = z.infer<typeof chapterArcScene>;
+export type ChapterArcOutput = z.infer<typeof chapterArcOutput>;
 
 export interface SpecialistBriefContext {
   readonly focus: string;
@@ -285,7 +306,7 @@ export type Job = {
 };
 
 export type Instructions = { system: string; data: string; schema: Record<string, unknown> };
-export type Progress = (stage: string) => void;
+export type Progress = (stage: string, preview?: string) => void;
 export interface Provider {
   catalog(force?: boolean): Promise<Catalog>;
   generate(

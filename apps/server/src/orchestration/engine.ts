@@ -22,6 +22,7 @@ import type {
 } from "@bookbind/core/protocol";
 import { instructions, skills } from "../agents/skills";
 import {
+  chapterArcOutput,
   discovery,
   type Job,
   leadEditorDeepSynthesisOutput,
@@ -41,8 +42,10 @@ import {
 } from "./scheduler";
 import {
   applyTextPatches,
+  formatChapterArcSummaryMessage,
   formatDraftSummaryMessage,
   MAX_WHOLE_SCENE_REVISION_CHARS,
+  stageOrCommitChapterArc,
   stageOrCommitDraft,
 } from "./writing";
 
@@ -1043,7 +1046,7 @@ export class OrchestrationEngine {
     model: Model,
     job: Job,
     stop: AbortSignal,
-    progress: (stage: string) => void,
+    progress: (stage: string, preview?: string) => void,
   ): Promise<unknown> {
     const providerKey = model.provider;
     const prompt = instructions(job);
@@ -1294,9 +1297,15 @@ export class OrchestrationEngine {
     runId: string,
     stop: AbortSignal,
   ): Promise<void> {
-    const progress = (stage: string) => {
+    const progress = (stage: string, preview?: string) => {
       if (!stop.aborted && !this.closed) {
-        this.publish({ type: "progress", projectId, runId, stage });
+        this.publish({
+          type: "progress",
+          projectId,
+          runId,
+          stage,
+          ...(preview ? { preview: preview.slice(0, 1200) } : {}),
+        });
       }
     };
     const started = this.markRunRunning(projectId, runId, (book) => {
@@ -1455,78 +1464,137 @@ export class OrchestrationEngine {
       const durationMs = Math.max(0, Date.now() - taskStartedAt);
 
       if (isWritingRole(task.role)) {
-        const parsedDraft = patchMode
-          ? (() => {
-              const patched = manuscriptPatchOutput.parse(raw);
-              const baseHead = targetSceneId ? this.library.head(projectId, targetSceneId) : null;
-              if (!baseHead) {
-                throw new Rejected("Target scene not found for targeted patch revision.");
-              }
-              const applied = applyTextPatches(baseHead.doc, patched.patches);
-              return {
-                output: {
-                  title: patched.title,
-                  text: applied.doc.text,
-                  rationale: patched.rationale,
-                  beatSummary: patched.beatSummary,
-                  suggestedCanonNotes: patched.suggestedCanonNotes,
-                },
-                precomputedDoc: applied,
-              };
-            })()
-          : { output: skills[task.role].output.parse(raw), precomputedDoc: undefined };
-        const parsed = parsedDraft.output;
-        this.library.write(uuid(), "run.completed", { projectId, runId }, () => {
-          const book = this.library.get(projectId);
-          const liveRun = book.runs.find((r) => r.id === runId && r.status === "running");
-          const liveBatch = book.batches?.find((b) => b.id === batchId);
-          const liveTask = liveBatch?.tasks.find((t) => t.taskId === taskId);
-          if (!liveRun || liveBatch?.status !== "executing" || liveTask?.runId !== runId) {
-            return { projectId, id: runId };
-          }
+        const parsedArc =
+          task.role === "chapter-writer" && writingDraftMode === "create-scene"
+            ? chapterArcOutput.safeParse(raw)
+            : null;
+        if (parsedArc?.success) {
+          const arc = parsedArc.data;
+          this.library.write(uuid(), "run.completed", { projectId, runId }, () => {
+            const book = this.library.get(projectId);
+            const liveRun = book.runs.find((r) => r.id === runId && r.status === "running");
+            const liveBatch = book.batches?.find((b) => b.id === batchId);
+            const liveTask = liveBatch?.tasks.find((t) => t.taskId === taskId);
+            if (!liveRun || liveBatch?.status !== "executing" || liveTask?.runId !== runId) {
+              return { projectId, id: runId };
+            }
 
-          if (fallbackFromModelId) {
-            liveRun.modelId = effectiveModelId;
-            liveTask.modelId = effectiveModelId;
-            liveTask.fallbackFromModelId = fallbackFromModelId;
-          }
-          const proposal = stageOrCommitDraft(this.library, book, {
-            run: liveRun,
-            skill: task.role as WritingSkill,
-            mode: writingDraftMode,
-            sceneId: targetSceneId,
-            baseRevisionId: targetBaseId,
-            writingMode: liveBatch.writingMode,
-            batchId: liveBatch.id,
-            output: parsed,
-            ...(parsedDraft.precomputedDoc ? { precomputedDoc: parsedDraft.precomputedDoc } : {}),
+            if (fallbackFromModelId) {
+              liveRun.modelId = effectiveModelId;
+              liveTask.modelId = effectiveModelId;
+              liveTask.fallbackFromModelId = fallbackFromModelId;
+            }
+            const stagedArc = stageOrCommitChapterArc(this.library, book, {
+              run: liveRun,
+              writingMode: liveBatch.writingMode,
+              batchId: liveBatch.id,
+              output: arc,
+            });
+            const messageText = formatChapterArcSummaryMessage(
+              arc.chapterTitle,
+              stagedArc,
+              arc.rationale,
+              arc.suggestedCanonNotes,
+            );
+            const now = Date.now();
+            book.messages.push({
+              id: uuid(),
+              threadId: liveRun.threadId,
+              text: clip(messageText, 32_000),
+              role: "agent",
+              createdAt: now,
+              runId: liveRun.id,
+            });
+            liveRun.status = "completed";
+            liveRun.finishedAt = now;
+            liveTask.status = "completed";
+            liveTask.durationMs = durationMs;
+            liveTask.summary = clip(
+              `${arc.chapterTitle} (${stagedArc.length} scenes): ${arc.rationale}`,
+              1600,
+            );
+            liveTask.crossRoleNotes = clipList(arc.suggestedCanonNotes, 8, 400);
+            liveTask.stagedProposals = [];
+            liveTask.finishedAt = now;
+            liveBatch.updatedAt = now;
+            book.project.updatedAt = now;
+            this.library.save(book);
+            return { projectId, id: runId };
           });
-          const messageText = formatDraftSummaryMessage(proposal, parsed.suggestedCanonNotes);
-          const now = Date.now();
-          book.messages.push({
-            id: uuid(),
-            threadId: liveRun.threadId,
-            text: messageText,
-            role: "agent",
-            createdAt: now,
-            runId: liveRun.id,
+        } else {
+          const parsedDraft = patchMode
+            ? (() => {
+                const patched = manuscriptPatchOutput.parse(raw);
+                const baseHead = targetSceneId ? this.library.head(projectId, targetSceneId) : null;
+                if (!baseHead) {
+                  throw new Rejected("Target scene not found for targeted patch revision.");
+                }
+                const applied = applyTextPatches(baseHead.doc, patched.patches);
+                return {
+                  output: {
+                    title: patched.title,
+                    text: applied.doc.text,
+                    rationale: patched.rationale,
+                    beatSummary: patched.beatSummary,
+                    suggestedCanonNotes: patched.suggestedCanonNotes,
+                  },
+                  precomputedDoc: applied,
+                };
+              })()
+            : { output: skills[task.role].output.parse(raw), precomputedDoc: undefined };
+          const parsed = parsedDraft.output;
+          this.library.write(uuid(), "run.completed", { projectId, runId }, () => {
+            const book = this.library.get(projectId);
+            const liveRun = book.runs.find((r) => r.id === runId && r.status === "running");
+            const liveBatch = book.batches?.find((b) => b.id === batchId);
+            const liveTask = liveBatch?.tasks.find((t) => t.taskId === taskId);
+            if (!liveRun || liveBatch?.status !== "executing" || liveTask?.runId !== runId) {
+              return { projectId, id: runId };
+            }
+
+            if (fallbackFromModelId) {
+              liveRun.modelId = effectiveModelId;
+              liveTask.modelId = effectiveModelId;
+              liveTask.fallbackFromModelId = fallbackFromModelId;
+            }
+            const proposal = stageOrCommitDraft(this.library, book, {
+              run: liveRun,
+              skill: task.role as WritingSkill,
+              mode: writingDraftMode,
+              sceneId: targetSceneId,
+              baseRevisionId: targetBaseId,
+              writingMode: liveBatch.writingMode,
+              batchId: liveBatch.id,
+              output: parsed,
+              ...(parsedDraft.precomputedDoc ? { precomputedDoc: parsedDraft.precomputedDoc } : {}),
+            });
+            const messageText = formatDraftSummaryMessage(proposal, parsed.suggestedCanonNotes);
+            const now = Date.now();
+            book.messages.push({
+              id: uuid(),
+              threadId: liveRun.threadId,
+              text: messageText,
+              role: "agent",
+              createdAt: now,
+              runId: liveRun.id,
+            });
+            liveRun.status = "completed";
+            liveRun.finishedAt = now;
+            liveTask.status = "completed";
+            liveTask.durationMs = durationMs;
+            liveTask.summary = clip(
+              `${proposal.proposedTitle}: ${parsed.beatSummary || parsed.rationale}`,
+              1600,
+            );
+            liveTask.crossRoleNotes = clipList(parsed.suggestedCanonNotes, 8, 400);
+            liveTask.stagedProposals = [];
+            liveTask.finishedAt = now;
+            liveBatch.updatedAt = now;
+            book.project.updatedAt = now;
+            this.library.save(book);
+            return { projectId, id: runId };
           });
-          liveRun.status = "completed";
-          liveRun.finishedAt = now;
-          liveTask.status = "completed";
-          liveTask.durationMs = durationMs;
-          liveTask.summary = clip(
-            `${proposal.proposedTitle}: ${parsed.beatSummary || parsed.rationale}`,
-            1600,
-          );
-          liveTask.crossRoleNotes = clipList(parsed.suggestedCanonNotes, 8, 400);
-          liveTask.stagedProposals = [];
-          liveTask.finishedAt = now;
-          liveBatch.updatedAt = now;
-          book.project.updatedAt = now;
-          this.library.save(book);
-          return { projectId, id: runId };
-        });
+        }
       } else {
         const parsedRich = specialistDiscovery.safeParse(raw);
         const parsed: SpecialistDiscovery = parsedRich.success
@@ -2234,13 +2302,14 @@ export class OrchestrationEngine {
     readonly teamConstraints?: readonly string[];
     readonly signal: AbortSignal;
   }): Promise<void> {
-    const progress = (stage: string) => {
+    const progress = (stage: string, preview?: string) => {
       if (!input.signal.aborted && !this.closed) {
         this.publish({
           type: "progress",
           projectId: input.projectId,
           runId: input.runId,
           stage,
+          ...(preview ? { preview: preview.slice(0, 1200) } : {}),
         });
       }
     };
@@ -2290,6 +2359,52 @@ export class OrchestrationEngine {
       };
       const raw = await this.generateWithBackoff(model, job, input.signal, progress);
       input.signal.throwIfAborted();
+      const parsedArc =
+        input.skill === "chapter-writer" && input.mode === "create-scene"
+          ? chapterArcOutput.safeParse(raw)
+          : null;
+      if (parsedArc?.success) {
+        const arc = parsedArc.data;
+        this.library.write(
+          uuid(),
+          "run.completed",
+          { projectId: input.projectId, runId: input.runId },
+          () => {
+            const book = this.library.get(input.projectId);
+            const liveRun = book.runs.find((r) => r.id === input.runId && r.status === "running");
+            if (!liveRun) return { projectId: input.projectId, id: input.runId };
+            const stagedArc = stageOrCommitChapterArc(this.library, book, {
+              run: liveRun,
+              writingMode: input.writingMode,
+              batchId: input.batchId ?? null,
+              output: arc,
+            });
+            const now = Date.now();
+            book.messages.push({
+              id: uuid(),
+              threadId: liveRun.threadId,
+              text: clip(
+                formatChapterArcSummaryMessage(
+                  arc.chapterTitle,
+                  stagedArc,
+                  arc.rationale,
+                  arc.suggestedCanonNotes,
+                ),
+                32_000,
+              ),
+              role: "agent",
+              createdAt: now,
+              runId: liveRun.id,
+            });
+            liveRun.status = "completed";
+            liveRun.finishedAt = now;
+            book.project.updatedAt = now;
+            this.library.save(book);
+            return { projectId: input.projectId, id: input.runId };
+          },
+        );
+        return;
+      }
       const resolved = patchMode
         ? (() => {
             const patched = manuscriptPatchOutput.parse(raw);

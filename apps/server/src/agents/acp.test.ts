@@ -3,7 +3,14 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Studio } from "../studio";
-import { acpPoolSize, closeAcpPool, extractJsonAnswer, generateAcpText, probeAcpAgent } from "./acp";
+import {
+  acpPoolSize,
+  closeAcpPool,
+  extractJsonAnswer,
+  extractStreamingProsePreview,
+  generateAcpText,
+  probeAcpAgent,
+} from "./acp";
 import { inferSuggestedCommand } from "./acp-registry";
 import {
   Antigravity,
@@ -26,6 +33,24 @@ test("extractJsonAnswer strips markdown fences, repairs trailing commas, and rej
     list: [1, 2],
   });
   expect(() => extractJsonAnswer("not json at all")).toThrow();
+});
+
+test("extractStreamingProsePreview streams partial text and reply fields safely", () => {
+  expect(extractStreamingProsePreview('{"title":"Ch 1","text":"Too short')).toBeUndefined();
+  expect(
+    extractStreamingProsePreview(
+      '{"title":"Ch 1","text":"Mara gripped the rail.\\n\\n\\"Hold fast,\\" she whispered',
+    ),
+  ).toBe('Mara gripped the rail.\n\n"Hold fast," she whispered');
+  expect(
+    extractStreamingProsePreview('{"reply":"The opening stakes tighten once the foghorn dies.'),
+  ).toBe("The opening stakes tighten once the foghorn dies.");
+  // Multi-scene chapter arc streams the latest scene's prose
+  expect(
+    extractStreamingProsePreview(
+      '{"chapterTitle":"Act 1","scenes":[{"title":"S1","text":"First scene finished."},{"title":"S2","text":"Second scene is actively streaming across Salt Pier',
+    ),
+  ).toBe("Second scene is actively streaming across Salt Pier");
 });
 
 test("Antigravity Google OAuth URL and login code validation fail closed", () => {

@@ -45,6 +45,7 @@ type Props = {
   catalog: Catalog;
   catalogStatus: "loading" | "ready" | "error";
   progress: Record<string, string>;
+  previews?: Record<string, string>;
   online: boolean;
 };
 type View = "scene" | "bible" | "map" | "storyboard" | "changes";
@@ -83,7 +84,15 @@ function useNarrow(width: number) {
   );
 }
 
-export function Workspace({ book, projects, catalog, catalogStatus, progress, online }: Props) {
+export function Workspace({
+  book,
+  projects,
+  catalog,
+  catalogStatus,
+  progress,
+  previews,
+  online,
+}: Props) {
   const projectId = book.project.id;
   const [sceneId, pinScene] = usePinnedId(projectId, "scene");
   const [threadId, pinThread] = usePinnedId(projectId, "thread");
@@ -510,6 +519,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
               thread={thread}
               catalog={catalog}
               progress={progress}
+              previews={previews}
               dispatch={session.dispatch}
               onNew={() => open("thread")}
               onSelect={selectThread}

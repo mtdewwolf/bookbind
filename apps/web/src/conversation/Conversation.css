@@ -907,6 +907,21 @@
   text-overflow: ellipsis;
 }
 
+.conversation-orch-stream {
+  margin-top: 0.3rem;
+  padding: 0.45rem 0.6rem;
+  border-left: 2px solid var(--primary);
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, var(--accent) 45%, var(--panel));
+  font-family: var(--font-serif, Georgia, serif);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  max-height: 8.5rem;
+  overflow-y: auto;
+}
+
 .conversation-orch-row-actions {
   flex: none;
   display: inline-flex;

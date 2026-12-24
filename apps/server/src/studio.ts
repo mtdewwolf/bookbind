@@ -14,7 +14,7 @@ import { restoreCopy, validateSpreadReferences } from "./archive";
 import { canonName, checkEstablishedTraits, editCanon, editScene, inspect } from "./editing";
 import { Library, Rejected, requireValue } from "./library";
 import { OrchestrationEngine } from "./orchestration/engine";
-import { decideDraftProposal } from "./orchestration/writing";
+import { decideDraftBatch, decideDraftProposal } from "./orchestration/writing";
 
 function buildStarterSpread(
   db: Library,
@@ -671,6 +671,10 @@ export class Studio {
         }
         case "draft.decide": {
           id = decideDraftProposal(db, book, cmd);
+          break;
+        }
+        case "draft.decideBatch": {
+          id = decideDraftBatch(db, book, cmd);
           break;
         }
         case "run.cancel": {

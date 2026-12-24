@@ -68,6 +68,7 @@ type State = {
   catalog: Catalog;
   catalogStatus: "loading" | "ready" | "error";
   progress: Record<string, string>;
+  previews: Record<string, string>;
   error: string | null;
 };
 export class Session {
@@ -81,6 +82,7 @@ export class Session {
     catalogStatus: "loading",
     catalog: { models: [], providers: [] },
     progress: {},
+    previews: {},
     error: null,
   };
   private serial = 0;
@@ -116,8 +118,14 @@ export class Session {
         this.load();
       }
     } else if (n.type === "progress") {
-      if (n.projectId === this.selected)
-        this.set({ progress: { ...this.state.progress, [n.runId]: n.stage } });
+      if (n.projectId === this.selected) {
+        this.set({
+          progress: { ...this.state.progress, [n.runId]: n.stage },
+          ...(n.preview !== undefined
+            ? { previews: { ...this.state.previews, [n.runId]: n.preview } }
+            : {}),
+        });
+      }
     } else {
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.refresh().catch(this.report), 50);
@@ -175,8 +183,14 @@ export class Session {
     const book = this.selected ? await read({ method: "snapshot", projectId: this.selected }) : null;
     if (book && book.project.id !== this.selected) return;
     const progress = { ...this.state.progress };
-    for (const run of book?.runs ?? []) if (run.status !== "running") delete progress[run.id];
-    this.set({ projects, book, progress, loading: false });
+    const previews = { ...this.state.previews };
+    for (const run of book?.runs ?? []) {
+      if (run.status !== "running") {
+        delete progress[run.id];
+        delete previews[run.id];
+      }
+    }
+    this.set({ projects, book, progress, previews, loading: false });
   }
   open = async (id: string) => {
     const previous = this.selected;

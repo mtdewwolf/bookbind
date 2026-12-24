@@ -1450,3 +1450,262 @@ export function analyzeProse(text: string, options?: ProseOptions): ProseReport 
     notes,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Automatic Author Voice Profiling
+// ---------------------------------------------------------------------------
+
+export const authorVoiceProfile = z.strictObject({
+  sampledWords: z.int().nonnegative(),
+  cadence: z.enum(["punchy", "balanced", "lyrical"]),
+  avgSentenceWords: z.number().nonnegative(),
+  pov: z.enum(["first-person", "close-third", "second-person", "mixed"]),
+  tense: z.enum(["past", "present", "mixed"]),
+  dialogueDensity: z.enum(["sparse", "balanced", "dialogue-heavy"]),
+  paragraphPacing: z.enum(["brisk", "steady", "expansive"]),
+  traits: z.array(z.string().min(1).max(160)).max(6),
+  summary: z.string().min(1).max(320),
+  excerpts: z.array(z.string().min(1).max(320)).max(2),
+});
+export type AuthorVoiceProfile = z.infer<typeof authorVoiceProfile>;
+
+const PAST_TENSE_MARKERS = new Set([
+  "was",
+  "were",
+  "had",
+  "did",
+  "said",
+  "stood",
+  "walked",
+  "looked",
+  "turned",
+  "watched",
+  "heard",
+  "felt",
+  "knew",
+  "thought",
+  "went",
+  "came",
+  "took",
+  "gave",
+  "held",
+  "stepped",
+  "stopped",
+  "moved",
+  "pulled",
+  "pushed",
+  "kept",
+  "left",
+  "ran",
+  "sat",
+]);
+
+const PRESENT_TENSE_MARKERS = new Set([
+  "is",
+  "are",
+  "am",
+  "has",
+  "does",
+  "says",
+  "stands",
+  "walks",
+  "looks",
+  "turns",
+  "watches",
+  "hears",
+  "feels",
+  "knows",
+  "thinks",
+  "goes",
+  "comes",
+  "takes",
+  "gives",
+  "holds",
+  "steps",
+  "stops",
+  "moves",
+  "pulls",
+  "pushes",
+  "keeps",
+  "leaves",
+  "runs",
+  "sits",
+]);
+
+function stripQuotedDialogue(text: string): string {
+  return text.replace(/["“][^"”\n]{0,1200}["”]/g, " ");
+}
+
+function clampExcerptUtf16(text: string, max: number): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= max) return collapsed;
+  let end = max - 1;
+  const code = collapsed.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end--;
+  return `${collapsed.slice(0, end).trimEnd()}…`;
+}
+
+/**
+ * Deterministically profiles an author's writing voice from their existing manuscript
+ * scenes and optional voice sample (zero LLM calls, strictly read-only).
+ * Returns `null` when fewer than 25 words of author prose exist to avoid guessing.
+ */
+export function profileAuthorVoice(input: {
+  readonly texts: readonly string[];
+  readonly sample?: string;
+  readonly format?: Format;
+}): AuthorVoiceProfile | null {
+  const parts: string[] = [];
+  if (input.sample?.trim()) parts.push(input.sample.trim());
+  for (const text of input.texts) {
+    if (text.trim()) parts.push(text.trim());
+  }
+  if (parts.length === 0) return null;
+
+  // Bound total inspected text so large novels profile in milliseconds.
+  let combined = "";
+  for (const part of parts) {
+    if (combined.length >= 28_000) break;
+    combined = combined ? `${combined}\n\n${part}` : part;
+  }
+  if (combined.length > 30_000) combined = combined.slice(0, 30_000);
+
+  const report = analyzeProse(combined, { format: input.format, maxNotes: 0 });
+  if (report.metrics.words < 25) return null;
+
+  const avg = report.metrics.avgSentenceWords;
+  const cadence: AuthorVoiceProfile["cadence"] =
+    avg > 0 && avg < 11.5 ? "punchy" : avg > 18.5 ? "lyrical" : "balanced";
+
+  const dialogueShare = report.metrics.dialogueShare;
+  const dialogueDensity: AuthorVoiceProfile["dialogueDensity"] =
+    dialogueShare < 0.12 ? "sparse" : dialogueShare > 0.35 ? "dialogue-heavy" : "balanced";
+
+  const paragraphs = combined
+    .split(/\n\n+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  const sentencesPerPara =
+    paragraphs.length > 0 ? report.metrics.sentences / paragraphs.length : report.metrics.sentences;
+  const paragraphPacing: AuthorVoiceProfile["paragraphPacing"] =
+    sentencesPerPara <= 2.2 ? "brisk" : sentencesPerPara >= 4.5 ? "expansive" : "steady";
+
+  // POV & tense detection strictly on narration outside dialogue quotes.
+  const narration = stripQuotedDialogue(combined);
+  const words = narration.toLowerCase().match(/\b[a-z]+(?:'[a-z]+)?\b/g) ?? [];
+  let firstCount = 0;
+  let secondCount = 0;
+  let thirdCount = 0;
+  let pastCount = 0;
+  let presentCount = 0;
+  let contractionCount = 0;
+
+  for (const w of words) {
+    if (w === "i" || w === "me" || w === "my" || w === "myself" || w.startsWith("i'")) firstCount++;
+    else if (w === "you" || w === "your" || w === "yourself" || w.startsWith("you'")) secondCount++;
+    else if (
+      w === "he" ||
+      w === "him" ||
+      w === "his" ||
+      w === "she" ||
+      w === "her" ||
+      w === "hers" ||
+      w === "they" ||
+      w === "them" ||
+      w === "their"
+    )
+      thirdCount++;
+
+    if (PAST_TENSE_MARKERS.has(w) || (w.length > 4 && w.endsWith("ed"))) pastCount++;
+    else if (PRESENT_TENSE_MARKERS.has(w)) presentCount++;
+
+    if (w.includes("'") && !w.endsWith("'s")) contractionCount++;
+  }
+
+  let pov: AuthorVoiceProfile["pov"] = "close-third";
+  if (firstCount >= 2 && firstCount >= thirdCount * 1.4 && firstCount >= secondCount * 1.4) {
+    pov = "first-person";
+  } else if (secondCount >= 2 && secondCount >= firstCount * 1.5 && secondCount >= thirdCount * 1.5) {
+    pov = "second-person";
+  } else if (thirdCount >= 1 && thirdCount >= firstCount * 1.2) {
+    pov = "close-third";
+  } else if (firstCount > 0 && thirdCount > 0) {
+    pov = "mixed";
+  }
+
+  let tense: AuthorVoiceProfile["tense"] = "past";
+  if (presentCount >= 2 && presentCount > pastCount * 1.35) tense = "present";
+  else if (pastCount >= 2 && pastCount > presentCount * 1.35) tense = "past";
+  else if (pastCount > 0 && presentCount > 0) tense = "mixed";
+
+  const emDashCount = (narration.match(/—|--/g) ?? []).length;
+  const traits: string[] = [];
+  if (cadence === "punchy") {
+    traits.push(`Short, crisp sentence cadence (~${Math.round(avg)} words/sentence)`);
+  } else if (cadence === "lyrical") {
+    traits.push(`Flowing, layered sentence rhythm (~${Math.round(avg)} words/sentence)`);
+  } else {
+    traits.push(`Balanced sentence rhythm (~${Math.round(avg)} words/sentence)`);
+  }
+  if (report.metrics.lengthSpread >= 7) {
+    traits.push("Strong contrast between short impact lines and longer beats");
+  }
+  if (paragraphPacing === "brisk") {
+    traits.push("Brisk 1–2 sentence paragraphs for momentum");
+  } else if (paragraphPacing === "expansive") {
+    traits.push("Longer immersive paragraphs");
+  }
+  if (emDashCount >= Math.max(2, Math.floor(report.metrics.sentences / 6))) {
+    traits.push("Uses em-dash pivots inside narration");
+  }
+  if (contractionCount >= Math.max(2, Math.floor(words.length / 80))) {
+    traits.push("Natural contractions in narrative voice");
+  } else if (words.length >= 100 && contractionCount === 0) {
+    traits.push("Formal narration with minimal contractions");
+  }
+  if (dialogueDensity === "sparse") {
+    traits.push("Atmosphere and interiority lead over dialogue");
+  } else if (dialogueDensity === "dialogue-heavy") {
+    traits.push("Dialogue-driven scenes carrying subtext");
+  }
+
+  // Pick up to 2 representative author paragraphs as rhythm exemplars.
+  const excerpts: string[] = [];
+  if (!input.sample?.trim()) {
+    const candidates = paragraphs.filter((p) => p.length >= 60 && p.length <= 500);
+    for (const para of candidates.slice(0, 2)) {
+      excerpts.push(clampExcerptUtf16(para, 280));
+    }
+  }
+
+  const povLabel =
+    pov === "first-person"
+      ? "First-person"
+      : pov === "second-person"
+        ? "Second-person"
+        : pov === "close-third"
+          ? "Close-third"
+          : "Mixed-POV";
+  const tenseLabel =
+    tense === "past" ? "past tense" : tense === "present" ? "present tense" : "mixed tense";
+  const dialogueLabel =
+    dialogueDensity === "sparse"
+      ? "sparse dialogue"
+      : dialogueDensity === "dialogue-heavy"
+        ? "dialogue-heavy"
+        : "balanced dialogue";
+  const summary = `${povLabel} ${tenseLabel} · ${cadence} cadence (~${Math.round(avg)} words/sentence) · ${dialogueLabel} · ${paragraphPacing} paragraphs.`;
+
+  return authorVoiceProfile.parse({
+    sampledWords: report.metrics.words,
+    cadence,
+    avgSentenceWords: Math.round(avg * 10) / 10,
+    pov,
+    tense,
+    dialogueDensity,
+    paragraphPacing,
+    traits: traits.slice(0, 6),
+    summary,
+    excerpts,
+  });
+}

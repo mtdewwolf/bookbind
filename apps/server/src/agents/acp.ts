@@ -765,6 +765,54 @@ function formatCharProgress(chars: number): string {
   return `${chars} chars`;
 }
 
+/**
+ * Extracts a live, human-readable prose preview from a partial streaming JSON
+ * buffer by reading the latest `"text"` (for manuscript writers) or `"reply"`
+ * string field without executing or requiring complete JSON.
+ */
+export function extractStreamingProsePreview(buffer: string, maxChars = 900): string | undefined {
+  // Prefer the last `"text"` field (handles both single-scene and multi-scene chapter arrays),
+  // falling back to `"reply"` for specialist partners.
+  const keys = ['"text"', '"reply"'] as const;
+  let valueStart = -1;
+  for (const key of keys) {
+    const idx = buffer.lastIndexOf(key);
+    if (idx < 0) continue;
+    let cursor = idx + key.length;
+    while (cursor < buffer.length && /\s/.test(buffer[cursor] ?? "")) cursor++;
+    if (buffer[cursor] !== ":") continue;
+    cursor++;
+    while (cursor < buffer.length && /\s/.test(buffer[cursor] ?? "")) cursor++;
+    if (buffer[cursor] !== '"') continue;
+    valueStart = cursor + 1;
+    break;
+  }
+  if (valueStart < 0) return undefined;
+
+  let out = "";
+  let escaped = false;
+  for (let i = valueStart; i < buffer.length; i++) {
+    const ch = buffer[i] ?? "";
+    if (escaped) {
+      escaped = false;
+      if (ch === "n") out += "\n";
+      else if (ch === "t") out += " ";
+      else if (ch === '"' || ch === "\\" || ch === "/") out += ch;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') break;
+    out += ch;
+  }
+  const trimmed = out.trim();
+  if (trimmed.length < 16) return undefined;
+  if (trimmed.length <= maxChars) return trimmed;
+  return `…${trimmed.slice(trimmed.length - (maxChars - 1)).trimStart()}`;
+}
+
 export async function generateAcpText(
   options: AcpLaunchOptions & {
     modelId: string;
@@ -828,7 +876,8 @@ export async function generateAcpText(
       const now = Date.now();
       if (totalChars > 0 && now - lastProgressAt >= STREAM_PROGRESS_INTERVAL_MS) {
         lastProgressAt = now;
-        options.progress(`Streaming from ${options.label} (${formatCharProgress(totalChars)})`);
+        const preview = extractStreamingProsePreview([...messages.values()].join(""));
+        options.progress(`Streaming from ${options.label} (${formatCharProgress(totalChars)})`, preview);
       }
     });
 

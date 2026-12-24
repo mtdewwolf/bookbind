@@ -1115,4 +1115,137 @@ describe("Creative Orchestration Layer V1", () => {
     expect(studio.library.snapshot(pid).draftProposals?.length).toBe(2);
     studio.close();
   });
+
+  test("V3 orchestration: chapter-writer multi-scene arc drafting, bulk accept, authorVoiceProfile injection, and streaming preview notices", async () => {
+    let seenVoiceSummary = "";
+    const seenPreviews: string[] = [];
+
+    const arcProvider: Provider = {
+      async catalog() {
+        return {
+          models: [
+            { id: "antigravity:gemini-4-neon-medium", provider: "antigravity", name: "Gemini Neon" },
+          ],
+          providers: [{ provider: "antigravity", detail: "ready", status: "ready" }],
+        };
+      },
+      async generate(_model, job: Job, prompt, _signal, progress) {
+        const data = JSON.parse(prompt.data) as Record<string, unknown>;
+        switch (job.task.skill) {
+          case "lead-editor-plan":
+            return {
+              planSummary: "Draft a 2-scene chapter arc matching the author's close-third voice.",
+              assignments: [
+                {
+                  role: "chapter-writer",
+                  focus: "Write a 2-scene storm sequence with tight continuity handoff.",
+                  deliverable: "Two ordered scenes.",
+                  questionsToResolve: [],
+                  outOfScope: [],
+                },
+              ],
+            };
+          case "chapter-writer": {
+            const vp = data.authorVoiceProfile as { summary?: string } | undefined;
+            seenVoiceSummary = vp?.summary ?? "";
+            progress(
+              "Streaming from Antigravity (0.4k chars)",
+              "Mara climbed the slick iron ladder as the wind tore at her hood.",
+            );
+            return {
+              chapterTitle: "Chapter 2 · The Lockhouse",
+              scenes: [
+                {
+                  title: "Chapter 2 · Scene 1: The Broken Valve",
+                  text: "Mara climbed the slick iron ladder as the wind tore at her hood. Below her, the brine cistern groaned.",
+                  beatSummary: "Mara discovers the tampered bleed valve.",
+                  handoffNote: "Mara is soaked, holding the brass wrench, alarm bell ringing.",
+                },
+                {
+                  title: "Chapter 2 · Scene 2: The Collier's Bow",
+                  text: "Still gripping the brass wrench, Mara ran down the wet planks as the collier's bow lantern broke through the fog.",
+                  beatSummary: "Mara races to signal the inbound collier.",
+                  handoffNote: "Ends on her flare shot into the storm.",
+                },
+              ],
+              rationale:
+                "Maintained close-third past tense cadence and carried the brass wrench across scenes.",
+              suggestedCanonNotes: ["Track the brass wrench in Mara's possession."],
+            };
+          }
+          case "lead-editor-synthesize":
+            return {
+              summary: "Staged a cohesive 2-scene chapter arc ready for review or bulk acceptance.",
+              openDecisions: ["Accept both scenes in order or tweak Scene 2's ending beat."],
+              conflicts: [],
+            };
+          default:
+            throw new Error(`Unexpected skill: ${job.task.skill}`);
+        }
+      },
+    };
+
+    const studio = new Studio(":memory:", arcProvider, (notice) => {
+      if (notice.type === "progress" && notice.preview) seenPreviews.push(notice.preview);
+    });
+    const send = (cmd: Command) => studio.dispatch(cmd);
+    const pid = (await send({ type: "project.create", title: "Salt Harbor", format: "Novel" })).id;
+    // Seed an author scene (>= 25 words) so automatic Author Voice profiling triggers!
+    await send({
+      type: "scene.create",
+      projectId: pid,
+      title: "Chapter 1 · Salt Pier",
+      doc: {
+        text: "Mara stood on the wet planks of Salt Pier. Rain hammered her oilskin coat—cold, relentless, blinding. She watched the harbor lantern drown in fog while the bronze bell tolled twelve slow beats across the basin.",
+        marks: [],
+      },
+    });
+    const tid = (await send({ type: "thread.create", projectId: pid, title: "Chapter 2 Arc" })).id;
+    await send({
+      type: "thread.model",
+      projectId: pid,
+      threadId: tid,
+      modelId: "antigravity:gemini-4-neon-medium",
+    });
+
+    const batchId = (
+      await send({
+        type: "orchestration.start",
+        projectId: pid,
+        parentThreadId: tid,
+        coordinatorModelId: "antigravity:gemini-4-neon-medium",
+        roles: ["chapter-writer"],
+        depth: "quick",
+        writingMode: "propose",
+        goal: "Draft Chapter 2 as a two-scene storm arc.",
+      })
+    ).id;
+
+    await studio.idle();
+    // Automatic Author Voice profile was injected into chapter-writer!
+    expect(seenVoiceSummary).toContain("Close-third past tense");
+    // Live streaming prose preview flowed through the progress notice pipeline!
+    expect(seenPreviews.some((p) => p.includes("Mara climbed the slick iron ladder"))).toBe(true);
+
+    const snap = studio.library.snapshot(pid);
+    const proposals = (snap.draftProposals ?? []).filter((d) => d.batchId === batchId);
+    expect(proposals).toHaveLength(2);
+    expect(proposals.map((p) => p.sequenceOrder)).toEqual([1, 2]);
+    expect(proposals[0]?.chapterGroupId).toBeDefined();
+    expect(proposals[0]?.chapterGroupId).toBe(proposals[1]?.chapterGroupId);
+
+    // 1-click bulk accept commits both scenes in exact sequence order!
+    await send({
+      type: "draft.decideBatch",
+      projectId: pid,
+      batchId,
+      decision: "accept",
+    });
+    const afterAccept = studio.library.snapshot(pid);
+    expect(afterAccept.scenes).toHaveLength(3);
+    expect(afterAccept.scenes[1]?.title).toBe("Chapter 2 · Scene 1: The Broken Valve");
+    expect(afterAccept.scenes[2]?.title).toBe("Chapter 2 · Scene 2: The Collier's Bow");
+    expect(afterAccept.scenes[1]?.provenance?.skill).toBe("chapter-writer");
+    studio.close();
+  });
 });

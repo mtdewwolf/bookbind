@@ -415,6 +415,12 @@ export const command = z.discriminatedUnion("type", [
     decision: z.enum(["accept", "fork", "reject"]),
     title: title.optional(),
   }),
+  z.strictObject({
+    type: z.literal("draft.decideBatch"),
+    ...scope,
+    batchId: id,
+    decision: z.enum(["accept", "reject"]),
+  }),
   z.strictObject({ type: z.literal("run.cancel"), ...scope, runId: id }),
   z.strictObject({ type: z.literal("canon.create"), ...scope, concept }),
   z.strictObject({ type: z.literal("canon.edit"), ...entity, concept }),
@@ -501,7 +507,13 @@ export const event = z.strictObject({
 });
 export const notice = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("committed"), event }),
-  z.strictObject({ type: z.literal("progress"), projectId: id, runId: id, stage: z.string().max(180) }),
+  z.strictObject({
+    type: z.literal("progress"),
+    projectId: id,
+    runId: id,
+    stage: z.string().max(180),
+    preview: z.string().max(1200).optional(),
+  }),
   z.strictObject({ type: z.literal("connection"), online: z.boolean() }),
 ]);
 export type Notice = z.infer<typeof notice>;

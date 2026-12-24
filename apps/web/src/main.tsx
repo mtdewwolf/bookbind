@@ -42,6 +42,7 @@ function App() {
           catalog={data.catalog}
           catalogStatus={data.catalogStatus}
           progress={data.progress}
+          previews={data.previews}
           online={data.online}
         />
       ) : (

@@ -25,6 +25,7 @@ export type OrchestrationBatchCardProps = {
   batch: OrchestrationBatch;
   catalog: Catalog;
   progress: Record<string, string>;
+  previews?: Record<string, string>;
   remote: boolean;
   busyKeys: ReadonlySet<string>;
   runBusy: (key: string, work: () => Promise<unknown>) => void;
@@ -114,6 +115,7 @@ export function OrchestrationBatchCard({
   batch,
   catalog,
   progress,
+  previews,
   remote,
   busyKeys,
   runBusy,
@@ -136,9 +138,11 @@ export function OrchestrationBatchCard({
     !inFlight &&
     batch.tasks.some((task) => task.status === "completed") &&
     batch.synthesis?.status !== "completed";
-  const batchDrafts: DraftProposal[] = (book.draftProposals ?? []).filter(
-    (item) => item.batchId === batch.id,
-  );
+  const batchDrafts: DraftProposal[] = (book.draftProposals ?? [])
+    .filter((item) => item.batchId === batch.id)
+    .sort((a, b) => (a.sequenceOrder ?? 999) - (b.sequenceOrder ?? 999) || a.createdAt - b.createdAt);
+  const pendingDraftCount = batchDrafts.filter((item) => item.status === "pending").length;
+  const acceptingAllDrafts = busyKeys.has(`accept-all-drafts:${batch.id}`);
   const completedCount = batch.tasks.filter((t) => t.status === "completed").length;
   const critiqueCount =
     (batch.critique?.tensions.length ?? 0) +
@@ -219,12 +223,38 @@ export function OrchestrationBatchCard({
 
       {batchDrafts.length > 0 && (
         <div className="conversation-section">
-          <span className="conversation-label">Manuscript drafts · {batchDrafts.length}</span>
+          <div className="conversation-orch-section-head">
+            <span className="conversation-label">Manuscript drafts · {batchDrafts.length}</span>
+            {pendingDraftCount > 1 && (
+              <button
+                type="button"
+                className="conversation-btn"
+                data-variant="primary"
+                disabled={acceptingAllDrafts}
+                onClick={() =>
+                  runBusy(`accept-all-drafts:${batch.id}`, () =>
+                    dispatch({
+                      type: "draft.decideBatch",
+                      projectId,
+                      batchId: batch.id,
+                      decision: "accept",
+                    }),
+                  )
+                }
+              >
+                <CheckCircle2 size={12} aria-hidden="true" />
+                {acceptingAllDrafts ? "Accepting scenes…" : `Accept all scenes (${pendingDraftCount})`}
+              </button>
+            )}
+          </div>
           <ul className="conversation-list">
             {batchDrafts.map((proposal) => (
               <li key={proposal.id}>
                 <article className="conversation-card">
                   <div className="conversation-card-head">
+                    {proposal.sequenceOrder && (
+                      <span className="conversation-card-kind">Scene {proposal.sequenceOrder}</span>
+                    )}
                     <span className="conversation-card-title">{proposal.proposedTitle}</span>
                     <span className="conversation-card-kind">{m.formatSkillRole(proposal.skill)}</span>
                     <span className="conversation-status" data-tone={proposal.status}>
@@ -290,6 +320,7 @@ export function OrchestrationBatchCard({
                 ? (progress[task.runId] ??
                   (task.status === "queued" ? "Queued…" : `${m.formatSkillRole(task.role)} working…`))
                 : null;
+            const livePreview = active && task.runId ? previews?.[task.runId] : undefined;
             const preview = stage ?? task.error ?? task.focus;
 
             return (
@@ -329,6 +360,11 @@ export function OrchestrationBatchCard({
                     <p className="conversation-orch-preview" title={preview}>
                       {preview}
                     </p>
+                    {livePreview && (
+                      <div className="conversation-orch-stream" aria-live="polite">
+                        {livePreview}
+                      </div>
+                    )}
                   </div>
                   <div className="conversation-orch-row-actions">
                     <button

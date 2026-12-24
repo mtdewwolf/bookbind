@@ -408,6 +408,28 @@ export class Providers implements Provider {
             job.task.sceneTitle ??
             (job.task.skill === "chapter-writer" ? "Drafted Chapter" : "Drafted Scene");
           const promptLine = job.task.instruction.replace(/\s+/g, " ").trim();
+          if (job.task.skill === "chapter-writer" && job.task.mode === "create-scene") {
+            return {
+              chapterTitle: baseTitle,
+              scenes: [
+                {
+                  title: `${baseTitle} · Scene 1`,
+                  text: `${promptLine}\n\n[Offline placeholder scene 1 — connect an AI provider for full multi-scene chapter drafting.]`,
+                  beatSummary: `Opening beat: ${promptLine.slice(0, 140)}`,
+                  handoffNote: "Carries immediate storm pressure and unresolved signal into Scene 2.",
+                },
+                {
+                  title: `${baseTitle} · Scene 2`,
+                  text: `Following directly from Scene 1: ${promptLine}\n\n[Offline placeholder scene 2 — connect an AI provider for full multi-scene chapter drafting.]`,
+                  beatSummary: "Escalation and chapter turning point.",
+                  handoffNote: "Closes chapter on an irreversible author choice.",
+                },
+              ],
+              rationale:
+                "Offline 2-scene chapter arc generated locally to exercise multi-scene diff review, bulk accept, and rollback.",
+              suggestedCanonNotes: [],
+            };
+          }
           if (job.task.skill === "scene-reviser" && job.task.patchMode && job.task.sceneText) {
             const firstPara =
               job.task.sceneText.split(/\n\n+/)[0]?.trim() || job.task.sceneText.slice(0, 120);

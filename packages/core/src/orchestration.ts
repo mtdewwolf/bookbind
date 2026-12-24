@@ -285,6 +285,8 @@ export const draftProposal = z.strictObject({
   decidedAt: timestamp.nullable(),
   appliedSceneId: id.nullable(),
   appliedRevisionId: id.nullable(),
+  sequenceOrder: z.int().positive().max(12).optional(),
+  chapterGroupId: id.optional(),
 });
 export type DraftProposal = z.infer<typeof draftProposal>;
 

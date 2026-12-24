@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type Canon, type Diagnostic, entityKinds } from "@bookbind/core";
 import type { Book, Message, Run, Thread } from "@bookbind/core/protocol";
 import {
+  chapterArcSchema,
   continuityCheckInput,
   dialogueReviewInput,
   discoverInput,
@@ -307,6 +308,7 @@ describe("Bstack skill registry and metadata", () => {
     assertOpenAiStrictSchema(specialistDiscoverySchema);
     assertOpenAiStrictSchema(leadEditorDeepSynthesisSchema);
     assertOpenAiStrictSchema(manuscriptPatchSchema);
+    assertOpenAiStrictSchema(chapterArcSchema);
 
     const proposalProps = (
       (discoverPrompt.schema.properties as Record<string, Record<string, unknown>>).proposals

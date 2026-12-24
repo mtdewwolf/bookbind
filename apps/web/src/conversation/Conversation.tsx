@@ -1,6 +1,7 @@
 import type { Canon } from "@bookbind/core";
 import { buildDelegationBatches, type DelegationBatch } from "@bookbind/core/lineage";
 import { isListedThread, isWritingRole } from "@bookbind/core/orchestration";
+import { profileAuthorVoice } from "@bookbind/core/prose";
 import type {
   Catalog,
   Change,
@@ -51,6 +52,7 @@ export type ConversationProps = {
   thread: Thread | undefined;
   catalog: Catalog;
   progress: Record<string, string>;
+  previews?: Record<string, string>;
   dispatch: (command: Command) => Promise<Receipt>;
   onNew: () => void;
   onSelect: (id: string) => void;
@@ -117,6 +119,7 @@ export function Conversation({
   thread,
   catalog,
   progress,
+  previews,
   dispatch,
   onNew,
   onSelect,
@@ -318,6 +321,15 @@ export function Conversation({
       (!needsExistingScene || effectiveTargetScene),
   );
   const teamHasWriter = teamRoles.some((item) => isWritingRole(item));
+  const voiceProfile = useMemo(
+    () =>
+      profileAuthorVoice({
+        texts: book.scenes.map((s) => s.doc.text),
+        sample: book.voice.sample,
+        format: book.project.format,
+      }),
+    [book.scenes, book.voice.sample, book.project.format],
+  );
   const canDelegate = Boolean(
     thread &&
       selectedModel &&
@@ -986,6 +998,7 @@ export function Conversation({
                   batch={item.batch}
                   catalog={catalog}
                   progress={progress}
+                  previews={previews}
                   remote={remote}
                   busyKeys={busyKeys}
                   runBusy={runBusy}
@@ -1263,6 +1276,11 @@ export function Conversation({
                   ? "Select 1 to 6 partners for Lead Editor planning, hard canon ownership, and synthesis."
                   : `Lead Editor plans ${teamRoles.length} non-overlapping ${teamRoles.length === 1 ? "brief" : "briefs"}${teamDepth === "deep" ? ", pressure-tests results," : ""} and synthesizes into this thread.`}
               </span>
+              {voiceProfile && (
+                <span className="conversation-team-hint" title={voiceProfile.traits.join(" · ")}>
+                  Voice profile: {voiceProfile.summary}
+                </span>
+              )}
             </fieldset>
           )}
           {thread && notes.failed === thread.id && (
