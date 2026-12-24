@@ -203,21 +203,23 @@ export function Write(props: WriterProps) {
             Prose craft
             {proseOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
           </button>
-          <button
-            type="button"
-            data-active={reviseOpen || activePassage.length > 0}
-            className="check-toggle"
-            aria-expanded={reviseOpen}
-            onClick={() => {
-              setSelection(null);
-              setProseOpen(false);
-              setReviseOpen((open) => !open);
-            }}
-          >
-            <Sparkles size={14} />
-            Revise selection
-            {reviseOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-          </button>
+          {(reviseOpen || activePassage.length > 0) && (
+            <button
+              type="button"
+              data-active={true}
+              className="check-toggle"
+              aria-expanded={reviseOpen}
+              onClick={() => {
+                setSelection(null);
+                setProseOpen(false);
+                setReviseOpen((open) => !open);
+              }}
+            >
+              <Sparkles size={14} />
+              Revise selection
+              {reviseOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+            </button>
+          )}
           {selection !== null && count > 1 && (
             <div className="paging">
               <IconButton

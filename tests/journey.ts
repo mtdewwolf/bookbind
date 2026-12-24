@@ -196,6 +196,7 @@ export async function review(page: Page, name: string, reject: boolean) {
     await batch.getByText("Completed", { exact: true }).first().waitFor();
     await batch.getByText("Lead Editor synthesis").waitFor();
     await shoot(page, `${name}-orchestration`);
+    await batch.getByText(/Partners · 3\/3 done/).click();
     await batch.getByRole("button", { name: /Open Story architect branch/ }).click();
     await page.getByRole("button", { name: /Back to The disappearing streets/ }).click();
     await batch.getByText("Lead Editor team · 3 partners").waitFor();

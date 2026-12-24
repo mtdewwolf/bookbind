@@ -202,23 +202,29 @@ export function OrchestrationBatchCard({
         <span className="conversation-time">{m.formatTime(batch.createdAt)}</span>
       </div>
 
-      <ol className="conversation-orch-steps" aria-label="Orchestration phases">
-        {steps.map((step) => {
-          const state = resolvePhaseState(batch, step.key);
-          return (
-            <li key={step.key} className="conversation-orch-step" data-state={state}>
-              {state === "done" && <CheckCircle2 size={11} aria-hidden="true" />}
-              {state === "active" && (
-                <Loader2 size={11} className="conversation-spin" aria-hidden="true" />
-              )}
-              {state === "failed" && <AlertTriangle size={11} aria-hidden="true" />}
-              <span>{step.label}</span>
-            </li>
-          );
-        })}
-      </ol>
+      {inFlight && (
+        <ol className="conversation-orch-steps" aria-label="Orchestration phases">
+          {steps.map((step) => {
+            const state = resolvePhaseState(batch, step.key);
+            return (
+              <li key={step.key} className="conversation-orch-step" data-state={state}>
+                {state === "done" && <CheckCircle2 size={11} aria-hidden="true" />}
+                {state === "active" && (
+                  <Loader2 size={11} className="conversation-spin" aria-hidden="true" />
+                )}
+                {state === "failed" && <AlertTriangle size={11} aria-hidden="true" />}
+                <span>{step.label}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
 
-      <blockquote className="conversation-quote conversation-orch-goal">“{batch.goal}”</blockquote>
+      <blockquote
+        className={`conversation-quote conversation-orch-goal${inFlight ? "" : " is-compact"}`}
+      >
+        “{batch.goal}”
+      </blockquote>
 
       {batch.planError && (
         <p className="conversation-desc">
@@ -288,6 +294,23 @@ export function OrchestrationBatchCard({
             >
               <Play size={12} aria-hidden="true" />
               {approvingPlan ? "Starting team…" : "Approve & run team"}
+            </button>
+            <button
+              type="button"
+              className="conversation-btn"
+              data-variant="ghost"
+              disabled={cancellingBatch}
+              onClick={() =>
+                runBusy(`cancel-orch:${batch.id}`, () =>
+                  dispatch({
+                    type: "orchestration.cancel",
+                    projectId,
+                    batchId: batch.id,
+                  }),
+                )
+              }
+            >
+              {cancellingBatch ? "Canceling…" : "Cancel"}
             </button>
           </div>
         </div>
@@ -392,154 +415,182 @@ export function OrchestrationBatchCard({
         </div>
       )}
 
-      <div className="conversation-orch-partners">
-        <div className="conversation-orch-section-head">
-          <span className="conversation-label">
-            Partner threads · {completedCount}/{batch.tasks.length} done
-          </span>
-        </div>
-        <ul className="conversation-orch-tree">
-          {batch.tasks.map((task) => {
-            const active = task.status === "queued" || task.status === "running";
-            const canRetry =
-              !inFlight &&
-              (task.status === "failed" || task.status === "cancelled" || task.status === "interrupted");
-            const cancelling = busyKeys.has(`cancel-task:${task.taskId}`);
-            const retrying = busyKeys.has(`retry-task:${task.taskId}`);
-            const stage =
-              active && task.runId
-                ? (progress[task.runId] ??
-                  (task.status === "queued" ? "Queued…" : `${m.formatSkillRole(task.role)} working…`))
-                : null;
-            const livePreview = active && task.runId ? previews?.[task.runId] : undefined;
-            const preview = stage ?? task.error ?? task.focus;
+      {!awaitingApproval &&
+        (() => {
+          const partnerTree = (
+            <ul className="conversation-orch-tree">
+              {batch.tasks.map((task) => {
+                const active = task.status === "queued" || task.status === "running";
+                const canRetry =
+                  !inFlight &&
+                  (task.status === "failed" ||
+                    task.status === "cancelled" ||
+                    task.status === "interrupted");
+                const cancelling = busyKeys.has(`cancel-task:${task.taskId}`);
+                const retrying = busyKeys.has(`retry-task:${task.taskId}`);
+                const stage =
+                  active && task.runId
+                    ? (progress[task.runId] ??
+                      (task.status === "queued"
+                        ? "Queued…"
+                        : `${m.formatSkillRole(task.role)} working…`))
+                    : null;
+                const livePreview = active && task.runId ? previews?.[task.runId] : undefined;
+                const preview = stage ?? task.error ?? task.focus;
 
-            return (
-              <li key={task.taskId} className="conversation-orch-branch">
-                <div className="conversation-orch-row">
-                  <div className="conversation-orch-row-main">
-                    <div className="conversation-orch-row-head">
-                      <span className="conversation-card-title">{m.formatSkillRole(task.role)}</span>
-                      {task.wave && task.wave > 1 && (
-                        <span className="conversation-card-kind" title={`Wave ${task.wave}`}>
-                          W{task.wave}
-                        </span>
-                      )}
-                      <span className="conversation-meta-model">
-                        {m.formatModelBadge(task.modelId, catalog, remote)}
-                      </span>
-                      {task.fallbackFromModelId && (
-                        <span
-                          className="conversation-card-kind"
-                          title={`Fell back from ${task.fallbackFromModelId}`}
-                        >
-                          Fallback
-                        </span>
-                      )}
-                      <span className="conversation-status" data-tone={task.status}>
-                        {active && (
-                          <Loader2 size={10} className="conversation-spin" aria-hidden="true" />
+                return (
+                  <li key={task.taskId} className="conversation-orch-branch">
+                    <div className="conversation-orch-row">
+                      <div className="conversation-orch-row-main">
+                        <div className="conversation-orch-row-head">
+                          <span className="conversation-card-title">{m.formatSkillRole(task.role)}</span>
+                          {task.wave && task.wave > 1 && (
+                            <span className="conversation-card-kind" title={`Wave ${task.wave}`}>
+                              W{task.wave}
+                            </span>
+                          )}
+                          <span className="conversation-meta-model">
+                            {m.formatModelBadge(task.modelId, catalog, remote)}
+                          </span>
+                          {task.fallbackFromModelId && (
+                            <span
+                              className="conversation-card-kind"
+                              title={`Fell back from ${task.fallbackFromModelId}`}
+                            >
+                              Fallback
+                            </span>
+                          )}
+                          <span className="conversation-status" data-tone={task.status}>
+                            {active && (
+                              <Loader2 size={10} className="conversation-spin" aria-hidden="true" />
+                            )}
+                            {m.formatRunStatus(task.status)}
+                          </span>
+                          {formatDuration(task.durationMs) && (
+                            <span className="conversation-orch-duration">
+                              {formatDuration(task.durationMs)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="conversation-orch-preview" title={preview}>
+                          {preview}
+                        </p>
+                        {livePreview && (
+                          <div className="conversation-orch-stream" aria-live="polite">
+                            {livePreview}
+                          </div>
                         )}
-                        {m.formatRunStatus(task.status)}
-                      </span>
-                      {formatDuration(task.durationMs) && (
-                        <span className="conversation-orch-duration">
-                          {formatDuration(task.durationMs)}
-                        </span>
-                      )}
-                    </div>
-                    <p className="conversation-orch-preview" title={preview}>
-                      {preview}
-                    </p>
-                    {livePreview && (
-                      <div className="conversation-orch-stream" aria-live="polite">
-                        {livePreview}
                       </div>
-                    )}
-                  </div>
-                  <div className="conversation-orch-row-actions">
-                    <button
-                      type="button"
-                      className="conversation-btn"
-                      data-variant="ghost"
-                      aria-label={`Open ${m.formatSkillRole(task.role)} branch`}
-                      onClick={() => onSelectThread(task.childThreadId)}
-                    >
-                      Open
-                      <ArrowRight size={12} aria-hidden="true" />
-                    </button>
-                    {active && (
-                      <button
-                        type="button"
-                        className="conversation-btn"
-                        data-variant="ghost"
-                        disabled={cancelling}
-                        onClick={() =>
-                          runBusy(`cancel-task:${task.taskId}`, () =>
-                            dispatch({
-                              type: "orchestration.cancel",
-                              projectId,
-                              batchId: batch.id,
-                              taskId: task.taskId,
-                            }),
-                          )
-                        }
-                      >
-                        {cancelling ? "Canceling…" : "Cancel"}
-                      </button>
-                    )}
-                    {canRetry && (
-                      <>
-                        {catalog.models.length > 1 && (
-                          <select
-                            className="conversation-routing-select conversation-orch-retry-select"
-                            aria-label={`Retry model for ${m.formatSkillRole(task.role)}`}
-                            value={retryModels[task.taskId] ?? task.modelId}
-                            disabled={retrying}
-                            onChange={(e) =>
-                              setRetryModels((prev) => ({
-                                ...prev,
-                                [task.taskId]: e.target.value,
-                              }))
-                            }
-                          >
-                            {catalog.models.map((modelItem) => (
-                              <option key={modelItem.id} value={modelItem.id}>
-                                {m.formatModelOptionLabel(modelItem, remote)}
-                              </option>
-                            ))}
-                          </select>
-                        )}
+                      <div className="conversation-orch-row-actions">
                         <button
                           type="button"
                           className="conversation-btn"
                           data-variant="ghost"
-                          disabled={retrying}
-                          onClick={() =>
-                            runBusy(`retry-task:${task.taskId}`, () => {
-                              const chosenModel = retryModels[task.taskId];
-                              return dispatch({
-                                type: "orchestration.retryTask",
-                                projectId,
-                                batchId: batch.id,
-                                taskId: task.taskId,
-                                ...(chosenModel ? { modelId: chosenModel } : {}),
-                              });
-                            })
-                          }
+                          aria-label={`Open ${m.formatSkillRole(task.role)} branch`}
+                          onClick={() => onSelectThread(task.childThreadId)}
                         >
-                          <RotateCcw size={12} aria-hidden="true" />
-                          {retrying ? "Retrying…" : "Retry"}
+                          Open
+                          <ArrowRight size={12} aria-hidden="true" />
                         </button>
-                      </>
-                    )}
-                  </div>
+                        {active && (
+                          <button
+                            type="button"
+                            className="conversation-btn"
+                            data-variant="ghost"
+                            disabled={cancelling}
+                            onClick={() =>
+                              runBusy(`cancel-task:${task.taskId}`, () =>
+                                dispatch({
+                                  type: "orchestration.cancel",
+                                  projectId,
+                                  batchId: batch.id,
+                                  taskId: task.taskId,
+                                }),
+                              )
+                            }
+                          >
+                            {cancelling ? "Canceling…" : "Cancel"}
+                          </button>
+                        )}
+                        {canRetry && (
+                          <>
+                            {catalog.models.length > 1 && (
+                              <select
+                                className="conversation-routing-select conversation-orch-retry-select"
+                                aria-label={`Retry model for ${m.formatSkillRole(task.role)}`}
+                                value={retryModels[task.taskId] ?? task.modelId}
+                                disabled={retrying}
+                                onChange={(e) =>
+                                  setRetryModels((prev) => ({
+                                    ...prev,
+                                    [task.taskId]: e.target.value,
+                                  }))
+                                }
+                              >
+                                {catalog.models.map((modelItem) => (
+                                  <option key={modelItem.id} value={modelItem.id}>
+                                    {m.formatModelOptionLabel(modelItem, remote)}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              className="conversation-btn"
+                              data-variant="ghost"
+                              disabled={retrying}
+                              onClick={() =>
+                                runBusy(`retry-task:${task.taskId}`, () => {
+                                  const chosenModel = retryModels[task.taskId];
+                                  return dispatch({
+                                    type: "orchestration.retryTask",
+                                    projectId,
+                                    batchId: batch.id,
+                                    taskId: task.taskId,
+                                    ...(chosenModel ? { modelId: chosenModel } : {}),
+                                  });
+                                })
+                              }
+                            >
+                              <RotateCcw size={12} aria-hidden="true" />
+                              {retrying ? "Retrying…" : "Retry"}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          );
+
+          if (inFlight) {
+            return (
+              <div className="conversation-orch-partners">
+                <div className="conversation-orch-section-head">
+                  <span className="conversation-label">
+                    Partners · {completedCount}/{batch.tasks.length}
+                  </span>
                 </div>
-              </li>
+                {partnerTree}
+              </div>
             );
-          })}
-        </ul>
-      </div>
+          }
+
+          return (
+            <details className="conversation-orch-fold" open={batch.status !== "completed" || undefined}>
+              <summary className="conversation-orch-fold-summary">
+                <ChevronRight size={13} className="conversation-orch-chevron" aria-hidden="true" />
+                <GitBranch size={12} aria-hidden="true" />
+                <span>
+                  Partners · {completedCount}/{batch.tasks.length} done
+                </span>
+              </summary>
+              <div className="conversation-orch-fold-body">{partnerTree}</div>
+            </details>
+          );
+        })()}
 
       {batchCanon.length > 0 && (
         <details className="conversation-orch-fold">
@@ -817,7 +868,7 @@ export function OrchestrationBatchCard({
         </div>
       )}
 
-      {inFlight && (
+      {inFlight && !awaitingApproval && (
         <div className="conversation-actions">
           <button
             type="button"
