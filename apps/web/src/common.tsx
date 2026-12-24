@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import { Moon, Sun } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { BUILD_VERSION, CHANNEL_SPEC } from "./build";
 import { session } from "./session";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -8,9 +9,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
-    <span className="brand">
+    <span className="brand" title={`${CHANNEL_SPEC.productName} v${BUILD_VERSION}`}>
       <svg aria-hidden="true" width="28" height="28" viewBox="0 0 32 32" fill="none">
-        <title>Bookbind</title>
+        <title>{CHANNEL_SPEC.productName}</title>
         <path
           fill="currentColor"
           d="M2 5.4c5-.2 9.6 1.8 13 5.1v17C11.6 24 7.4 22.7 2 22.8zM30 5.4c-5-.2-9.6 1.8-13 5.1v17c3.4-3.5 7.6-4.8 13-4.7z"
@@ -22,7 +23,12 @@ export function Brand({ compact = false }: { compact?: boolean }) {
           d="M6 10c2 .4 3.8 1.1 5.5 2.4m-5.5 2c2 .4 3.8 1.1 5.5 2.4m9-4.4c1.7-1.3 3.5-2 5.5-2.4m-5.5 6.8c1.7-1.3 3.5-2 5.5-2.4"
         />
       </svg>
-      {!compact && <span>Bookbind</span>}
+      {!compact && <span className="brand-name">Bookbind</span>}
+      {CHANNEL_SPEC.badge && (
+        <span className="channel-badge" data-channel={CHANNEL_SPEC.id}>
+          {CHANNEL_SPEC.badge}
+        </span>
+      )}
     </span>
   );
 }

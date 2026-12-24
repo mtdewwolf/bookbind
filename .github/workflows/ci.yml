@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, feat/**]
+    branches: [main, nightly, dev, feat/**, fix/**]
   pull_request:
 
 permissions:
@@ -18,15 +18,33 @@ jobs:
           bun-version: 1.4.5
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Resolve release channel
+        id: channel
+        run: bun scripts/channel.ts ci-env >> "$GITHUB_OUTPUT"
       - name: Lint, typecheck, and unit/integration tests
         run: bun run check
-      - name: Package Linux Electron build
-        run: bun run package
+      - name: Package Linux Electron build (${{ steps.channel.outputs.channel }})
+        env:
+          BOOKBIND_CHANNEL: ${{ steps.channel.outputs.channel }}
+        run: bun run package -- --archive
       - name: Configure SUID sandbox helper for packaged Electron on Ubuntu 24.04
+        env:
+          LINUX_DIR: ${{ steps.channel.outputs.linux_dir }}
         run: |
-          sudo chown root:root release/Bookbind-linux-x64/chrome-sandbox
-          sudo chmod 4755 release/Bookbind-linux-x64/chrome-sandbox
+          sudo chown root:root "release/${LINUX_DIR}/chrome-sandbox"
+          sudo chmod 4755 "release/${LINUX_DIR}/chrome-sandbox"
       - name: Install Playwright Chromium for browser E2E
         run: bun x playwright install chromium --with-deps
-      - name: Run Chromium and packaged Electron restart E2E
+      - name: Run Chromium and packaged Electron restart E2E (${{ steps.channel.outputs.channel }})
+        env:
+          BOOKBIND_CHANNEL: ${{ steps.channel.outputs.channel }}
         run: xvfb-run -a bun run e2e
+      - name: Upload verified Linux channel artifact
+        if: github.event_name == 'push' && (github.ref_name == 'main' || github.ref_name == 'nightly' || github.ref_name == 'dev')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bookbind-${{ steps.channel.outputs.channel }}-linux-x64
+          path: |
+            release/artifacts/*
+          retention-days: 14
+          if-no-files-found: error

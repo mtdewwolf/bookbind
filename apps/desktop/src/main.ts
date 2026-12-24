@@ -4,6 +4,7 @@ import { extname, join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
 import { id } from "@bookbind/core";
 import { bookCbz, cbzUnsupported, type RasterRgba } from "@bookbind/core/cbz";
+import { getChannelSpec, parseReleaseChannel } from "@bookbind/core/channel";
 import { bookDocx } from "@bookbind/core/docx";
 import { bookEpub, bookHtml } from "@bookbind/core/export";
 import { bookPdf } from "@bookbind/core/pdf";
@@ -46,9 +47,19 @@ import {
 import { savePublication } from "./save";
 import { CredentialStore } from "./secrets";
 
-app.setName("Bookbind");
+const channel = getChannelSpec(
+  parseReleaseChannel(
+    typeof __BOOKBIND_CHANNEL__ === "string" ? __BOOKBIND_CHANNEL__ : undefined,
+    "stable",
+  ),
+);
+app.setName(channel.productName);
+if (process.platform === "win32") app.setAppUserModelId(channel.appId);
 app.enableSandbox();
-const home = resolve(process.env.BOOKBIND_HOME || app.getPath("userData"));
+const channelHomeEnv = process.env[`BOOKBIND_${channel.id.toUpperCase()}_HOME`]?.trim();
+const home = resolve(
+  channelHomeEnv || process.env.BOOKBIND_HOME || join(app.getPath("appData"), channel.userDataDirName),
+);
 mkdirSync(home, { recursive: true, mode: 0o700 });
 app.setPath("userData", home);
 protocol.registerSchemesAsPrivileged([
@@ -94,7 +105,7 @@ async function main() {
   const remote = process.env.BOOKBIND_REMOTE;
   const bounds = windowBounds(screen.getPrimaryDisplay().workArea);
   const win = new BrowserWindow({
-    title: "Bookbind",
+    title: channel.productName,
     ...bounds,
     show: false,
     backgroundColor: "#faf9f6",
@@ -138,7 +149,7 @@ async function main() {
     notify: (notice) => {
       if (!contents.isDestroyed() && isStudio(contents.getURL())) contents.send("studio:notice", notice);
     },
-    failed: (message) => dialog.showErrorBox("Bookbind", message),
+    failed: (message) => dialog.showErrorBox(channel.productName, message),
   });
   let credentialQueue: Promise<unknown> = Promise.resolve();
   const serializeCredentials = <T>(work: () => Promise<T>): Promise<T> => {
@@ -267,7 +278,7 @@ async function main() {
       if (!closing.complete(nonce)) return;
       const choice = dialog.showMessageBoxSync(win, {
         type: "warning",
-        message: "Bookbind could not confirm your edits were saved.",
+        message: `${channel.productName} could not confirm your edits were saved.`,
         buttons: ["Keep writing", "Close without saving"],
         defaultId: 0,
         cancelId: 0,
@@ -349,8 +360,8 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else
   main().catch((error) => {
     dialog.showErrorBox(
-      "Bookbind could not start",
-      error instanceof Error ? error.message : "Check your Bookbind installation.",
+      `${channel.productName} could not start`,
+      error instanceof Error ? error.message : `Check your ${channel.productName} installation.`,
     );
     app.exit(1);
   });
