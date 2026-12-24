@@ -229,6 +229,10 @@
   margin-bottom: 8px;
 }
 
+.provider-advanced > *:not(summary) + * {
+  margin-top: 8px;
+}
+
 .acp-list,
 .acp-registry-list {
   display: flex;

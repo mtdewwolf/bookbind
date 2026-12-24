@@ -67,6 +67,10 @@
   max-height: 420px;
 }
 
+.story-map-svg[data-sparse="true"] {
+  max-height: 200px;
+}
+
 .story-map-edge {
   stroke: var(--border);
   stroke-width: 1.75;

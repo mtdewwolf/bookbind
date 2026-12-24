@@ -366,7 +366,7 @@ export function resolveActivityStage(run: Run, progress: Record<string, string>)
   }
 }
 
-export function formatSkillRole(skill: Run["skill"] | undefined): string {
+export function formatSkillRole(skill: string | undefined): string {
   switch (skill) {
     case "continuity-check":
       return "Continuity";

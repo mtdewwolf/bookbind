@@ -178,6 +178,36 @@
   gap: 10px;
 }
 
+.storyboard-inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.storyboard-grow {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.storyboard-more {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.storyboard-more summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.storyboard-more[open] summary {
+  margin-bottom: 10px;
+}
+
+.storyboard-more > *:not(summary) + * {
+  margin-top: 10px;
+}
+
 .storyboard-card h3 {
   font-size: 14px;
   font-weight: 600;

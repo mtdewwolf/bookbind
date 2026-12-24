@@ -474,7 +474,10 @@ export function SettingsDialog({
                   </span>
                   <div className="provider-card-title">
                     <strong>Antigravity</strong>
-                    <small>Google account · ACP</small>
+                    <small>
+                      Google account · ACP
+                      {agyModels.length > 0 ? ` · ${agyModels.length} models` : ""}
+                    </small>
                   </div>
                   <span className="provider-pill" data-status={agyInfo?.status ?? "needs-auth"}>
                     {statusLabel(agyInfo?.status ?? (agyModels.length > 0 ? "ready" : "needs-auth"))}
@@ -483,23 +486,6 @@ export function SettingsDialog({
                 <p className="provider-card-detail">
                   {agyInfo?.detail ?? "Sign in with Google to use Antigravity models via ACP."}
                 </p>
-                {agyInfo?.binaryPath && (
-                  <p className="provider-card-path" title={agyInfo.binaryPath}>
-                    CLI: <code>{agyInfo.binaryPath}</code>
-                  </p>
-                )}
-                {agyModels.length > 0 && (
-                  <div className="provider-model-chips">
-                    {agyModels.slice(0, 8).map((item) => (
-                      <span key={item.id} className="provider-model-chip">
-                        {item.name}
-                      </span>
-                    ))}
-                    {agyModels.length > 8 && (
-                      <span className="provider-model-chip">+{agyModels.length - 8} more</span>
-                    )}
-                  </div>
-                )}
 
                 <div className="provider-card-actions">
                   {agyAuth.phase === "waiting" || agyAuth.phase === "verifying" ? (
@@ -594,7 +580,21 @@ export function SettingsDialog({
                 </div>
 
                 <details className="provider-advanced">
-                  <summary>Custom CLI binary path</summary>
+                  <summary>Details & CLI path</summary>
+                  {agyInfo?.binaryPath && (
+                    <p className="provider-card-path" title={agyInfo.binaryPath}>
+                      CLI: <code>{agyInfo.binaryPath}</code>
+                    </p>
+                  )}
+                  {agyModels.length > 0 && (
+                    <div className="provider-model-chips">
+                      {agyModels.map((item) => (
+                        <span key={item.id} className="provider-model-chip">
+                          {item.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="credential-row">
                     <input
                       className="credential-input"
@@ -630,7 +630,10 @@ export function SettingsDialog({
                   </span>
                   <div className="provider-card-title">
                     <strong>Codex</strong>
-                    <small>ChatGPT subscription</small>
+                    <small>
+                      ChatGPT subscription
+                      {codexModels.length > 0 ? ` · ${codexModels.length} models` : ""}
+                    </small>
                   </div>
                   <span className="provider-pill" data-status={codexInfo?.status ?? "needs-auth"}>
                     {statusLabel(codexInfo?.status ?? (codexModels.length > 0 ? "ready" : "needs-auth"))}
@@ -639,20 +642,22 @@ export function SettingsDialog({
                 <p className="provider-card-detail">
                   {codexInfo?.detail ?? "Run codex login in a terminal, then click Refresh all."}
                 </p>
-                {codexModels.length > 0 && (
-                  <div className="provider-model-chips">
-                    {codexModels.slice(0, 8).map((item) => (
-                      <span key={item.id} className="provider-model-chip">
-                        {item.name}
-                      </span>
-                    ))}
-                    {codexModels.length > 8 && (
-                      <span className="provider-model-chip">+{codexModels.length - 8} more</span>
-                    )}
-                  </div>
-                )}
                 <details className="provider-advanced">
-                  <summary>Custom CLI binary path</summary>
+                  <summary>Details & CLI path</summary>
+                  {codexInfo?.binaryPath && (
+                    <p className="provider-card-path" title={codexInfo.binaryPath}>
+                      CLI: <code>{codexInfo.binaryPath}</code>
+                    </p>
+                  )}
+                  {codexModels.length > 0 && (
+                    <div className="provider-model-chips">
+                      {codexModels.map((item) => (
+                        <span key={item.id} className="provider-model-chip">
+                          {item.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="credential-row">
                     <input
                       className="credential-input"
@@ -688,7 +693,10 @@ export function SettingsDialog({
                   </span>
                   <div className="provider-card-title">
                     <strong>OpenCode Go</strong>
-                    <small>OpenCode subscription</small>
+                    <small>
+                      OpenCode subscription
+                      {opencodeModels.length > 0 ? ` · ${opencodeModels.length} models` : ""}
+                    </small>
                   </div>
                   <span className="provider-pill" data-status={opencodeInfo?.status ?? "needs-auth"}>
                     {statusLabel(
@@ -700,20 +708,22 @@ export function SettingsDialog({
                   {opencodeInfo?.detail ??
                     "Run opencode auth login in a terminal, then click Refresh all."}
                 </p>
-                {opencodeModels.length > 0 && (
-                  <div className="provider-model-chips">
-                    {opencodeModels.slice(0, 8).map((item) => (
-                      <span key={item.id} className="provider-model-chip">
-                        {item.name}
-                      </span>
-                    ))}
-                    {opencodeModels.length > 8 && (
-                      <span className="provider-model-chip">+{opencodeModels.length - 8} more</span>
-                    )}
-                  </div>
-                )}
                 <details className="provider-advanced">
-                  <summary>Custom CLI binary path</summary>
+                  <summary>Details & CLI path</summary>
+                  {opencodeInfo?.binaryPath && (
+                    <p className="provider-card-path" title={opencodeInfo.binaryPath}>
+                      CLI: <code>{opencodeInfo.binaryPath}</code>
+                    </p>
+                  )}
+                  {opencodeModels.length > 0 && (
+                    <div className="provider-model-chips">
+                      {opencodeModels.map((item) => (
+                        <span key={item.id} className="provider-model-chip">
+                          {item.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="credential-row">
                     <input
                       className="credential-input"
