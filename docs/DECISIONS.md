@@ -39,3 +39,13 @@
 
 - **Decision:** Generate print-ready PDF 1.4 (`@bookbind/core/pdf`) and comic proof `.cbz` (`@bookbind/core/cbz`, with embedded Source Sans glyph coverage and live fit checks shared with Storyboard) purely in TypeScript in both Electron main and the browser, publishing desktop exports atomically via `apps/desktop/src/save.ts`.
 - **Rejected alternative:** Printing via an offscreen BrowserWindow or shelling out to host font/PDF binaries, which would introduce host-font nondeterminism, extra sandbox/IPC attack surface, and platform packaging drift.
+
+## ADR-009: Creative Orchestration Layer V1 (Lead Editor planning, hard canon ownership, Deep critique, and provenance-tagged manuscript writing)
+
+- **Decision:** Implement an in-process Bun/TypeScript `OrchestrationEngine` (`apps/server/src/orchestration/`) inspired by T3 Code v2's keyed-lock serialization, lane-ordered scheduling, and explicit task delivery lifecycles (`pending → claimed → delivered | disposed`), persisted inside `library.sqlite` via `OrchestrationBatch` and `DraftProposal`.
+  - A **Lead Editor** plans distinct, non-overlapping specialist briefs with hard disjoint `entityKinds` ownership across roles (`ROLE_OWNED_CANON_KINDS`).
+  - **Beta Reader** (`reader-simulation`) receives strict spoiler-isolated context (`targetOnly: true`, zero story-bible spoilers, zero Lead Editor brief overwrites).
+  - **Deep mode** runs a second-pass Lead Editor critique before cohort synthesis, deduplication against both established and pending canon, and conflict surfacing.
+  - **Author-directed manuscript writing** (`scene-writer`, `chapter-writer`, `scene-reviser`) supports both **Stage diff** (`writingMode: "propose"`, default) and **Direct commit** (`writingMode: "direct-commit"`), always preserving immutable prior revisions tagged with `provenance` (`origin`, `skill`, `modelId`, `runId`, `batchId`), formatting-mark preservation, 12,000-char whole-scene safety limits, and one-click rollback.
+  - Partner branches are nested inside their parent thread in the sidebar and surfaced cleanly with collapsible Deep findings and conflict cards.
+- **Tradeoffs & outstanding work:** Whole-scene revisions above 12,000 chars are intentionally rejected to protect against LLM truncation until section/span-targeted revision is introduced in V2; cross-model per-partner routing is supported across Antigravity, Codex, OpenCode Go, Gemini, and ACP agents, though live external verification is bounded by active provider quotas on the host (verified live end-to-end against Antigravity 1.6.2 Gemini Neon).

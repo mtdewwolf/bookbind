@@ -7,12 +7,14 @@ import { Conversation } from "./Conversation.tsx";
 import { buildProviderTabs } from "./ModelPicker.tsx";
 import {
   buildThreadTimeline,
+  buildThreadTree,
   describeContextNotice,
   formatCanonStatus,
   formatFact,
   formatGroupedModelLabel,
   formatModelBadge,
   formatModelOptionLabel,
+  formatNestedThreadLabel,
   groupCatalogModels,
   resolveActivityStage,
   resolveRunFailureCopy,
@@ -693,4 +695,198 @@ test("groupCatalogModels orders providers consistently and labels local vs remot
   expect(formatGroupedModelLabel(local, false)).toBe("Offline rules (non-AI)");
   expect(formatGroupedModelLabel(local, true)).toBe("Server rules (non-AI)");
   expect(groupCatalogModels(models, true)[3]?.label).toBe("Server rules (non-AI)");
+});
+
+test("Conversation renders Lead Editor orchestration card, hides delegated children from top selector, and surfaces draft diffs", () => {
+  const batchId = crypto.randomUUID();
+  const childId = crypto.randomUUID();
+  const taskId = crypto.randomUUID();
+  const planRunId = crypto.randomUUID();
+  const taskRunId = crypto.randomUUID();
+  const synthRunId = crypto.randomUUID();
+  const proposalId = crypto.randomUUID();
+  const parentThread: Thread = {
+    id: THREAD_A,
+    title: "Harbor outline",
+    createdAt: 1000,
+    modelId: "local:rules",
+    parentId: null,
+  };
+  const childThread: Thread = {
+    id: childId,
+    title: "Story architect · Harbor storm",
+    createdAt: 1010,
+    modelId: "codex:gpt-5.4",
+    parentId: THREAD_A,
+    forkAt: 0,
+    delegated: { batchId, role: "story-architect" },
+  };
+  const book = makeSnapshot({
+    threads: [parentThread, childThread],
+    batches: [
+      {
+        id: batchId,
+        parentThreadId: THREAD_A,
+        forkAt: 0,
+        goal: "Pressure-test the foghorn confrontation.",
+        depth: "deep",
+        writingMode: "propose",
+        coordinatorModelId: "local:rules",
+        planRunId,
+        planSummary: "Split structure and drafting into non-overlapping briefs.",
+        status: "completed",
+        tasks: [
+          {
+            taskId,
+            role: "story-architect",
+            modelId: "codex:gpt-5.4",
+            childThreadId: childId,
+            runId: taskRunId,
+            focus: "Shape causal beats for the silent foghorn turn.",
+            deliverable: "Structural beats only.",
+            questionsToResolve: [],
+            ownedKinds: ["plot", "event", "conflict", "theme", "decision"],
+            outOfScope: [],
+            targetSceneIds: [],
+            status: "completed",
+            deliveryState: "delivered",
+            summary: "Delaying the flare raises the stakes.",
+            crossRoleNotes: [],
+            error: null,
+            startedAt: 1010,
+            finishedAt: 1020,
+          },
+        ],
+        critique: {
+          runId: null,
+          status: "completed",
+          tensions: ["Timing tension between tide-lock and signal flare."],
+          blindSpots: [],
+          continuityRisks: [],
+          error: null,
+          finishedAt: 1025,
+        },
+        synthesis: {
+          runId: synthRunId,
+          messageId: null,
+          status: "completed",
+          summary: "Converged on the silent foghorn dilemma.",
+          deduplicatedCount: 1,
+          proposalIds: [],
+          conflicts: [
+            {
+              id: crypto.randomUUID(),
+              title: "Signal timing trade-off",
+              roles: ["story-architect", "worldbuild"],
+              summary: "Fast vs slow tide-lock cycle.",
+              options: ["Fast cycle", "Slow confrontation"],
+            },
+          ],
+          openDecisions: ["Pick the tide-lock duration."],
+          error: null,
+          finishedAt: 1030,
+        },
+        createdAt: 1005,
+        updatedAt: 1030,
+        finishedAt: 1030,
+      },
+    ],
+    draftProposals: [
+      {
+        id: proposalId,
+        batchId,
+        runId: taskRunId,
+        threadId: childId,
+        skill: "scene-writer",
+        modelId: "local:rules",
+        mode: "create-scene",
+        sceneId: null,
+        baseRevisionId: null,
+        proposedTitle: "Fog at Salt Pier",
+        proposedDoc: { text: "The foghorn stopped mid-breath.", marks: [] },
+        rationale: "Opens directly on the sensory break.",
+        beatSummary: "Foghorn dies and Mira reacts.",
+        continuityWarnings: [],
+        status: "pending",
+        createdAt: 1022,
+        decidedAt: null,
+        appliedSceneId: null,
+        appliedRevisionId: null,
+      },
+    ],
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(Conversation, {
+      book,
+      thread: parentThread,
+      catalog: CATALOG,
+      progress: {},
+      dispatch: async () => ({ id: "r1", sequence: 1 }),
+      onNew: () => {},
+      onSelect: () => {},
+      onCanon: () => {},
+      onChangeReview: () => {},
+      onDraftReview: () => {},
+      onSettings: () => {},
+    }),
+  );
+
+  expect(html).toContain("Lead Editor team");
+  expect(html).toContain("Deep");
+  expect(html).toContain("Shape causal beats for the silent foghorn turn.");
+  expect(html).toContain("Signal timing trade-off");
+  expect(html).toContain("Fog at Salt Pier");
+  expect(html).toContain("Review diff");
+  // Delegated child branch should not clutter the primary thread dropdown options.
+  expect(html).not.toContain(">Story architect · Harbor storm</option>");
+});
+
+test("buildThreadTree nests partner threads inside the parent thread that started them", () => {
+  const parent: Thread = {
+    id: THREAD_A,
+    title: "Act 1 Storm",
+    parentId: null,
+    modelId: "local:rules",
+    createdAt: 1000,
+  };
+  const standalone: Thread = {
+    id: THREAD_B,
+    title: "Epilogue notes",
+    parentId: null,
+    modelId: "local:rules",
+    createdAt: 1005,
+  };
+  const child1: Thread = {
+    id: "00000000-0000-4000-8000-000000000031",
+    title: "Story architect · Deepen Chapter 1",
+    parentId: THREAD_A,
+    forkAt: 1,
+    modelId: "local:rules",
+    createdAt: 1010,
+    delegated: {
+      batchId: "00000000-0000-4000-8000-000000000099",
+      role: "story-architect",
+    },
+  };
+  const child2: Thread = {
+    id: "00000000-0000-4000-8000-000000000032",
+    title: "Worldbuilder · Deepen Chapter 1",
+    parentId: THREAD_A,
+    forkAt: 1,
+    modelId: "local:rules",
+    createdAt: 1011,
+    delegated: {
+      batchId: "00000000-0000-4000-8000-000000000099",
+      role: "worldbuild",
+    },
+  };
+
+  const tree = buildThreadTree([parent, standalone, child1, child2]);
+  expect(tree).toHaveLength(2);
+  expect(tree[0]?.thread.id).toBe(THREAD_A);
+  expect(tree[0]?.children.map((c) => c.id)).toEqual([child1.id, child2.id]);
+  expect(tree[0]?.children.map(formatNestedThreadLabel)).toEqual(["Story architect", "Worldbuilder"]);
+  expect(tree[1]?.thread.id).toBe(THREAD_B);
+  expect(tree[1]?.children).toEqual([]);
 });

@@ -1,15 +1,19 @@
-import type { Change, Scene, Snapshot } from "@bookbind/core/protocol";
+import type { Change, DraftProposal, Scene, Snapshot } from "@bookbind/core/protocol";
 import { diffLines, diffSentences, diffWordsWithSpace } from "diff";
 import { ArrowRight, Check, FileDiff, GitBranch, History, RotateCcw, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { countLabel, dateLabel, Modal, useAction } from "./common";
-import { formatCanonStatus, formatModelBadge } from "./conversation/model";
+import { formatCanonStatus, formatModelBadge, formatSkillRole } from "./conversation/model";
 import { read, session } from "./session";
 import { Button } from "./ui/button";
 
-function useRevision(projectId: string, id: string) {
+function useRevision(projectId: string, id: string | null) {
   const [saved, setSaved] = useState<Scene>();
   useEffect(() => {
+    if (!id) {
+      setSaved(undefined);
+      return;
+    }
     let current = true;
     read({ method: "revision", projectId, revisionId: id })
       .then((value) => {
@@ -20,10 +24,19 @@ function useRevision(projectId: string, id: string) {
       current = false;
     };
   }, [projectId, id]);
-  return saved?.id === id ? saved : undefined;
+  return id && saved?.id === id ? saved : undefined;
 }
 
-export function ReviewList({ book, onReview }: { book: Snapshot; onReview: (id: string) => void }) {
+export function ReviewList({
+  book,
+  onReview,
+  onDraftReview,
+}: {
+  book: Snapshot;
+  onReview: (id: string) => void;
+  onDraftReview?: (id: string) => void;
+}) {
+  const drafts = book.draftProposals ?? [];
   return (
     <section className="review-list">
       <header className="pane-heading">
@@ -31,43 +44,67 @@ export function ReviewList({ book, onReview }: { book: Snapshot; onReview: (id: 
         <h2>Changes</h2>
       </header>
       <div className="review-body">
-        {book.changes.length === 0 ? (
+        {book.changes.length === 0 && drafts.length === 0 ? (
           <div className="quiet-state">
             <FileDiff size={24} />
             <h2>No edits to review</h2>
             <p>
-              Proposals from continuity checks will appear here. You decide which edits enter the
-              manuscript.
+              Proposals from continuity checks and writing partners will appear here. Every accepted
+              revision keeps prior author prose intact for rollback.
             </p>
           </div>
         ) : (
-          book.changes
-            .slice()
-            .reverse()
-            .map((item) => {
-              const scene = book.scenes.find((s) => s.sceneId === item.sceneId);
-              return (
+          <>
+            {drafts
+              .slice()
+              .reverse()
+              .map((proposal) => (
                 <button
                   className="change-row"
-                  key={item.id}
+                  key={`draft:${proposal.id}`}
                   type="button"
-                  onClick={() => onReview(item.id)}
+                  onClick={() => onDraftReview?.(proposal.id)}
                 >
                   <span className="row-between">
-                    <strong>{scene?.title}</strong>
-                    <span className="chip" data-tone={item.status}>
-                      {item.status}
+                    <strong>{proposal.proposedTitle}</strong>
+                    <span className="chip" data-tone={proposal.status}>
+                      {proposal.status}
                     </span>
                   </span>
-                  <span className="edited-words">
-                    <del>{item.diagnostic.actual}</del>
-                    <ArrowRight size={14} />
-                    <ins>{item.replacement}</ins>
+                  <span className="hint">
+                    {formatSkillRole(proposal.skill)} · {proposal.beatSummary || proposal.rationale}
                   </span>
-                  <span className="hint">{dateLabel(item.createdAt)}</span>
+                  <span className="hint">{dateLabel(proposal.createdAt)}</span>
                 </button>
-              );
-            })
+              ))}
+            {book.changes
+              .slice()
+              .reverse()
+              .map((item) => {
+                const scene = book.scenes.find((s) => s.sceneId === item.sceneId);
+                return (
+                  <button
+                    className="change-row"
+                    key={item.id}
+                    type="button"
+                    onClick={() => onReview(item.id)}
+                  >
+                    <span className="row-between">
+                      <strong>{scene?.title}</strong>
+                      <span className="chip" data-tone={item.status}>
+                        {item.status}
+                      </span>
+                    </span>
+                    <span className="edited-words">
+                      <del>{item.diagnostic.actual}</del>
+                      <ArrowRight size={14} />
+                      <ins>{item.replacement}</ins>
+                    </span>
+                    <span className="hint">{dateLabel(item.createdAt)}</span>
+                  </button>
+                );
+              })}
+          </>
         )}
       </div>
     </section>
@@ -179,7 +216,136 @@ const revisionLabels: Record<Scene["reason"], string> = {
   forked: "Alternative",
   correction: "Accepted edit",
   restored: "Restored",
+  "agent-draft": "Agent draft",
+  "agent-revision": "Agent revision",
+  "agent-expansion": "Agent expansion",
 };
+
+export function DraftReview({
+  book,
+  proposal,
+  onClose,
+  onApplied,
+}: {
+  book: Snapshot;
+  proposal: DraftProposal;
+  onClose: () => void;
+  onApplied: (sceneId: string) => void;
+}) {
+  const base = useRevision(book.project.id, proposal.baseRevisionId);
+  const baseLoading = proposal.baseRevisionId !== null && !base;
+  const { busy, run } = useAction();
+  const modelLabel = formatModelBadge(
+    proposal.modelId,
+    session.snapshot().catalog,
+    Boolean(window.bookbind?.remoteHost),
+  );
+  const proposedScene: Scene = {
+    id: proposal.id,
+    sceneId: proposal.sceneId ?? proposal.id,
+    parentId: proposal.baseRevisionId,
+    sourceId: null,
+    createdAt: proposal.createdAt,
+    title: proposal.proposedTitle,
+    reason: proposal.mode === "create-scene" ? "agent-draft" : "agent-revision",
+    changeId: null,
+    words: proposal.proposedDoc.text.match(/\S+/gu)?.length ?? 0,
+    doc: proposal.proposedDoc,
+  };
+  const compareBase: Scene = base ?? {
+    ...proposedScene,
+    id: "empty-base",
+    doc: { text: "", marks: [] },
+    words: 0,
+  };
+
+  const decide = (decision: "accept" | "fork" | "reject") =>
+    run(async () => {
+      await session.dispatch({
+        type: "draft.decide",
+        projectId: book.project.id,
+        proposalId: proposal.id,
+        decision,
+        ...(decision === "fork" ? { title: `${proposal.proposedTitle.slice(0, 125)} · Alt` } : {}),
+      });
+      const updated = session.snapshot().book?.draftProposals?.find((item) => item.id === proposal.id);
+      if ((decision === "accept" || decision === "fork") && updated?.appliedSceneId) {
+        onApplied(updated.appliedSceneId);
+      }
+      onClose();
+    });
+
+  return (
+    <Modal
+      title="Review manuscript draft"
+      wide
+      onClose={onClose}
+      description={`${formatSkillRole(proposal.skill)} · ${modelLabel} · ${dateLabel(proposal.createdAt)}`}
+    >
+      {baseLoading ? (
+        <p role="status">Loading original scene revision…</p>
+      ) : (
+        <Compare previous={proposedScene} current={compareBase} />
+      )}
+      <section className="reason">
+        <strong>{proposal.beatSummary || proposal.proposedTitle}</strong>
+        <p>{proposal.rationale}</p>
+        {proposal.continuityWarnings.length > 0 && (
+          <p className="hint">
+            Continuity warnings ({proposal.continuityWarnings.length}):{" "}
+            {proposal.continuityWarnings
+              .slice(0, 3)
+              .map((w) => w.message)
+              .join(" · ")}
+          </p>
+        )}
+      </section>
+      {proposal.status === "pending" ? (
+        <div className="action-row">
+          <Button variant="outline" disabled={busy} onClick={() => decide("reject")}>
+            <X />
+            Reject
+          </Button>
+          <Button variant="outline" disabled={busy || baseLoading} onClick={() => decide("fork")}>
+            <GitBranch />
+            Fork as new scene
+          </Button>
+          <Button disabled={busy || baseLoading} onClick={() => decide("accept")}>
+            <Check />
+            {proposal.mode === "create-scene" ? "Create scene" : "Accept as revision"}
+          </Button>
+        </div>
+      ) : proposal.status === "outdated" ? (
+        <div className="action-row">
+          <p className="hint">
+            The target scene changed since this draft was written. You can still fork it into a new
+            scene.
+          </p>
+          <Button disabled={busy} onClick={() => decide("fork")}>
+            <GitBranch />
+            Fork as new scene
+          </Button>
+        </div>
+      ) : (
+        <div className="action-row">
+          <p className="hint">
+            This draft was {proposal.status}. Prior author revisions stay immutable in Revision history.
+          </p>
+          {proposal.appliedSceneId && (
+            <Button
+              onClick={() => {
+                if (proposal.appliedSceneId) onApplied(proposal.appliedSceneId);
+                onClose();
+              }}
+            >
+              Open scene
+            </Button>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
 function Compare({ previous, current }: { previous: Scene; current: Scene }) {
   const [mode, setMode] = useState<"words" | "sentences" | "paragraphs" | "text">("words");
   const diff = useMemo(() => {
@@ -283,6 +449,14 @@ export function RevisionHistory({
               <strong>
                 {revisionLabels[item.reason]} · v{history.length - i}
               </strong>
+              {item.provenance?.origin === "agent" && (
+                <small>
+                  Agent · {formatSkillRole(item.provenance.skill)}
+                  {item.provenance.modelId
+                    ? ` · ${formatModelBadge(item.provenance.modelId, session.snapshot().catalog, Boolean(window.bookbind?.remoteHost))}`
+                    : ""}
+                </small>
+              )}
               <small>{dateLabel(item.createdAt)}</small>
               <small>
                 {countLabel(item.words, "word")}

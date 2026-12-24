@@ -1,13 +1,19 @@
 import type { Canon } from "@bookbind/core";
 import { buildDelegationBatches, type DelegationBatch } from "@bookbind/core/lineage";
+import { isListedThread, isWritingRole } from "@bookbind/core/orchestration";
 import type {
   Catalog,
   Change,
   Command,
-  CreativeSkill,
+  DelegatableRole,
+  DraftProposal,
+  DraftProposalMode,
+  OrchestrationBatch,
+  OrchestrationDepth,
   Receipt,
   Snapshot,
   Thread,
+  WritingMode,
 } from "@bookbind/core/protocol";
 import {
   ArrowLeft,
@@ -34,6 +40,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } fro
 import { Notes } from "../notes";
 import { ModelPicker } from "./ModelPicker";
 import * as m from "./model.ts";
+import { OrchestrationBatchCard } from "./OrchestrationBatchCard";
 import "./Conversation.css";
 
 export type ConversationProps = {
@@ -49,6 +56,8 @@ export type ConversationProps = {
   onSelect: (id: string) => void;
   onCanon: (id: string) => void;
   onChangeReview: (id: string) => void;
+  onDraftReview?: (id: string) => void;
+  onOpenScene?: (id: string) => void;
   onSettings: (tab?: "providers" | "acp") => void;
 };
 
@@ -65,6 +74,8 @@ export function Conversation({
   onSelect,
   onCanon,
   onChangeReview,
+  onDraftReview,
+  onOpenScene,
   onSettings,
 }: ConversationProps) {
   const [threadSelectId, ideaInputId, modelSelectId, roleSelectId] = [
@@ -76,9 +87,15 @@ export function Conversation({
   const [notes] = useState(() => providedNotes ?? new Notes(book.project.id, dispatch));
   useSyncExternalStore(notes.subscribe, notes.snapshot, notes.snapshot);
   const [pendingModels, setPendingModels] = useState<Record<string, string>>({});
-  const [role, setRole] = useState<CreativeSkill>("discover");
+  const [role, setRole] = useState<DelegatableRole>("discover");
+  const [draftMode, setDraftMode] = useState<DraftProposalMode>("create-scene");
+  const [writingMode, setWritingMode] = useState<WritingMode>("propose");
+  const [targetSceneId, setTargetSceneId] = useState<string>("");
   const [teamOpen, setTeamOpen] = useState(false);
-  const [teamRoles, setTeamRoles] = useState<CreativeSkill[]>([
+  const [teamDepth, setTeamDepth] = useState<OrchestrationDepth>("quick");
+  const [routingOpen, setRoutingOpen] = useState(false);
+  const [roleModels, setRoleModels] = useState<Partial<Record<DelegatableRole, string>>>({});
+  const [teamRoles, setTeamRoles] = useState<DelegatableRole[]>([
     "story-architect",
     "worldbuild",
     "character-forge",
@@ -110,9 +127,24 @@ export function Conversation({
     [thread, activeModelId, selectedModel, catalog, remote, catalogStatus],
   );
   const timeline = useMemo(() => m.buildThreadTimeline(book, threadId), [book, threadId]);
+  const orchestratedBatches = useMemo(
+    () => (threadId ? (book.batches ?? []).filter((b) => b.parentThreadId === threadId) : []),
+    [book.batches, threadId],
+  );
+  const orchestratedIds = useMemo(
+    () => new Set(orchestratedBatches.map((b) => b.id)),
+    [orchestratedBatches],
+  );
   const delegations = useMemo(
-    () => (threadId ? buildDelegationBatches(book, threadId) : []),
-    [book, threadId],
+    () =>
+      threadId
+        ? buildDelegationBatches(book, threadId).filter((b) => !orchestratedIds.has(b.batchId))
+        : [],
+    [book, threadId, orchestratedIds],
+  );
+  const listedThreads = useMemo(
+    () => book.threads.filter((t) => isListedThread(t) || t.id === threadId),
+    [book.threads, threadId],
   );
   const parentThread = useMemo(
     () => (thread?.parentId ? book.threads.find((t) => t.id === thread.parentId) : undefined),
@@ -122,6 +154,8 @@ export function Conversation({
     void projectId;
     void threadId;
     setTeamOpen(false);
+    setRoutingOpen(false);
+    setRoleModels({});
   }, [projectId, threadId]);
 
   const feed = useMemo(() => {
@@ -132,6 +166,7 @@ export function Conversation({
     const items: Array<
       | { kind: "entry"; createdAt: number; seq: number; entry: m.TimelineItem }
       | { kind: "batch"; createdAt: number; seq: number; batch: DelegationBatch }
+      | { kind: "orch"; createdAt: number; seq: number; batch: OrchestrationBatch }
     > = [];
     timeline.forEach((entry, index) => {
       const idForSeq =
@@ -143,9 +178,15 @@ export function Conversation({
         entry,
       });
     });
+    orchestratedBatches.forEach((batch) => {
+      items.push({
+        kind: "orch",
+        createdAt: batch.createdAt,
+        seq: batch.forkAt - 0.5,
+        batch,
+      });
+    });
     delegations.forEach((batch, index) => {
-      // A batch's forkAt is book.messages.length right before the batch was created,
-      // so subtracting 0.5 places it strictly after messages < forkAt and before >= forkAt.
       items.push({
         kind: "batch",
         createdAt: batch.createdAt,
@@ -155,7 +196,7 @@ export function Conversation({
     });
     items.sort((a, b) => a.createdAt - b.createdAt || a.seq - b.seq);
     return items;
-  }, [book.messages, timeline, delegations]);
+  }, [book.messages, timeline, orchestratedBatches, delegations]);
   const timelineCount = feed.length;
 
   useEffect(() => {
@@ -185,33 +226,49 @@ export function Conversation({
       });
   };
 
-  const running = book.runs.some((run) => run.threadId === threadId && run.status === "running");
-  const activeRunCount = book.runs.filter((run) => run.status === "running").length;
+  const running = book.runs.some(
+    (run) => run.threadId === threadId && (run.status === "running" || run.status === "queued"),
+  );
+  const batchInFlight = (book.batches ?? []).some(
+    (b) =>
+      b.parentThreadId === threadId &&
+      (b.status === "planning" ||
+        b.status === "executing" ||
+        b.status === "critiquing" ||
+        b.status === "synthesizing"),
+  );
+  const isSingleWriting = !teamOpen && isWritingRole(role);
+  const effectiveTargetScene = book.scenes.find((s) => s.sceneId === targetSceneId) ?? book.scenes[0];
+  const needsExistingScene = isSingleWriting && draftMode !== "create-scene";
   const canSend = Boolean(
     thread &&
       selectedModel &&
       draft.trim() &&
       !isSubmitting &&
       !running &&
+      !batchInFlight &&
       thread.modelId === activeModelId &&
-      catalogStatus === "ready",
+      catalogStatus === "ready" &&
+      (!needsExistingScene || effectiveTargetScene),
   );
+  const teamHasWriter = teamRoles.some((item) => isWritingRole(item));
   const canDelegate = Boolean(
     thread &&
       selectedModel &&
       draft.trim() &&
       !isSubmitting &&
-      teamRoles.length >= 2 &&
-      teamRoles.length <= 4 &&
-      activeRunCount + teamRoles.length <= 4 &&
+      !running &&
+      !batchInFlight &&
+      teamRoles.length >= 1 &&
+      teamRoles.length <= 6 &&
       thread.modelId === activeModelId &&
       catalogStatus === "ready",
   );
 
-  const toggleTeamRole = (skill: CreativeSkill) => {
+  const toggleTeamRole = (skill: DelegatableRole) => {
     setTeamRoles((prev) => {
       if (prev.includes(skill)) return prev.filter((item) => item !== skill);
-      if (prev.length >= 4) return prev;
+      if (prev.length >= 6) return prev;
       return [...prev, skill];
     });
   };
@@ -220,20 +277,32 @@ export function Conversation({
     if (teamOpen) {
       if (!canDelegate || !thread || !selectedModel || !draft.trim()) return;
       const { id } = thread;
-      const text = draft;
+      const goal = draft;
       const roles = [...teamRoles];
+      const overrides: Partial<Record<DelegatableRole, string>> = {};
+      for (const r of roles) {
+        const chosen = roleModels[r];
+        if (chosen && chosen !== selectedModel.id && catalog.models.some((x) => x.id === chosen)) {
+          overrides[r] = chosen;
+        }
+      }
       nearBottomRef.current = true;
       runBusy(`submit:${id}`, async () => {
         if (!(await notes.flush())) return;
         await dispatch({
-          type: "thread.delegate",
+          type: "orchestration.start",
           projectId,
           parentThreadId: id,
-          modelId: selectedModel.id,
+          coordinatorModelId: selectedModel.id,
           roles,
-          text,
+          depth: teamDepth,
+          writingMode,
+          ...(Object.keys(overrides).length > 0 ? { roleModels: overrides } : {}),
+          ...(targetSceneId ? { targetSceneIds: [targetSceneId] } : {}),
+          goal,
         });
         setTeamOpen(false);
+        setRoutingOpen(false);
       });
       return;
     }
@@ -243,6 +312,21 @@ export function Conversation({
     nearBottomRef.current = true;
     runBusy(`submit:${id}`, async () => {
       if (!(await notes.flush())) return;
+      if (isWritingRole(role)) {
+        const target = draftMode === "create-scene" ? undefined : effectiveTargetScene;
+        await dispatch({
+          type: "draft.request",
+          projectId,
+          threadId: id,
+          modelId: selectedModel.id,
+          skill: role,
+          mode: draftMode,
+          ...(target ? { sceneId: target.sceneId, baseId: target.id } : {}),
+          writingMode,
+          instruction: text,
+        });
+        return;
+      }
       await dispatch({
         type: "idea.submit",
         projectId,
@@ -274,8 +358,62 @@ export function Conversation({
       dispatch({ type: "canon.decide", projectId, entityId: item.id, version: item.version, status }),
     );
 
-  const renderAttachments = (proposals: Canon[], changes: Change[]) => (
+  const renderAttachments = (proposals: Canon[], changes: Change[], drafts: DraftProposal[] = []) => (
     <>
+      {drafts.length > 0 && (
+        <div className="conversation-section">
+          <span className="conversation-label">
+            {drafts.length === 1 ? "Manuscript draft" : `Manuscript drafts · ${drafts.length}`}
+          </span>
+          <ul className="conversation-list">
+            {drafts.map((item) => (
+              <li key={item.id}>
+                <article className="conversation-card" aria-label={item.proposedTitle}>
+                  <div className="conversation-card-head">
+                    <span className="conversation-card-title">{item.proposedTitle}</span>
+                    <span className="conversation-card-kind">{m.formatSkillRole(item.skill)}</span>
+                    <span className="conversation-status" data-tone={item.status}>
+                      {item.status}
+                    </span>
+                  </div>
+                  <p className="conversation-desc">{item.beatSummary || item.rationale}</p>
+                  {item.continuityWarnings.length > 0 && (
+                    <p className="conversation-desc">
+                      {item.continuityWarnings.length} continuity{" "}
+                      {item.continuityWarnings.length === 1 ? "warning" : "warnings"} flagged.
+                    </p>
+                  )}
+                  <div className="conversation-actions">
+                    {onDraftReview && (
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="primary"
+                        onClick={() => onDraftReview(item.id)}
+                      >
+                        <FileDiff size={13} aria-hidden="true" />
+                        {item.status === "pending" ? "Review diff" : "Inspect draft"}
+                      </button>
+                    )}
+                    {item.appliedSceneId && onOpenScene && (
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="ghost"
+                        onClick={() => {
+                          if (item.appliedSceneId) onOpenScene(item.appliedSceneId);
+                        }}
+                      >
+                        Open scene
+                      </button>
+                    )}
+                  </div>
+                </article>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {proposals.length > 0 && (
         <div className="conversation-section">
           <span className="conversation-label">
@@ -434,14 +572,14 @@ export function Conversation({
           {entry.kind === "agent-message" && !entry.changes.length && (
             <p className="conversation-body">{entry.message.text}</p>
           )}
-          {renderAttachments(entry.proposals, entry.changes)}
+          {renderAttachments(entry.proposals, entry.changes, entry.drafts)}
         </section>
       );
     }
 
-    const { run, sourceMessage, proposals, changes } = entry;
+    const { run, sourceMessage, proposals, changes, drafts } = entry;
     const modelText = m.formatModelBadge(run.modelId, catalog, remote);
-    if (run.status === "running") {
+    if (run.status === "running" || run.status === "queued") {
       const cancelling = busyKeys.has(`cancel:${run.id}`);
       return (
         <section key={entry.id} className="conversation-run" data-status="running" aria-live="polite">
@@ -538,7 +676,7 @@ export function Conversation({
             </button>
           )}
         </div>
-        {renderAttachments(proposals, changes)}
+        {renderAttachments(proposals, changes, drafts)}
       </section>
     );
   };
@@ -698,7 +836,7 @@ export function Conversation({
                     Select a thread…
                   </option>
                 )}
-                {book.threads.map((t) => (
+                {listedThreads.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.title}
                   </option>
@@ -768,7 +906,26 @@ export function Conversation({
             </div>
           ) : (
             feed.map((item) =>
-              item.kind === "entry" ? renderEntry(item.entry) : renderDelegationBatch(item.batch),
+              item.kind === "entry" ? (
+                renderEntry(item.entry)
+              ) : item.kind === "orch" ? (
+                <OrchestrationBatchCard
+                  key={`orch:${item.batch.id}`}
+                  book={book}
+                  batch={item.batch}
+                  catalog={catalog}
+                  progress={progress}
+                  remote={remote}
+                  busyKeys={busyKeys}
+                  runBusy={runBusy}
+                  dispatch={dispatch}
+                  onSelectThread={onSelect}
+                  onDraftReview={(proposalId) => onDraftReview?.(proposalId)}
+                  onOpenScene={onOpenScene}
+                />
+              ) : (
+                renderDelegationBatch(item.batch)
+              ),
             )
           )}
         </div>
@@ -796,13 +953,30 @@ export function Conversation({
                 className="conversation-select conversation-role-select"
                 value={role}
                 disabled={!thread || isSubmitting || teamOpen}
-                onChange={(e) => setRole(e.target.value as CreativeSkill)}
+                onChange={(e) => {
+                  const next = e.target.value as DelegatableRole;
+                  setRole(next);
+                  const firstScene = book.scenes[0];
+                  if (next === "scene-reviser" && firstScene) {
+                    setDraftMode("revise-scene");
+                    if (!targetSceneId) setTargetSceneId(firstScene.sceneId);
+                  }
+                }}
               >
-                {m.CREATIVE_ROLES.map((item) => (
-                  <option key={item.skill} value={item.skill}>
-                    {item.label}
-                  </option>
-                ))}
+                <optgroup label="Editorial & Canon">
+                  {m.CREATIVE_ROLES.map((item) => (
+                    <option key={item.skill} value={item.skill}>
+                      {item.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Manuscript Writing">
+                  {m.WRITING_ROLES.map((item) => (
+                    <option key={item.skill} value={item.skill}>
+                      {item.label}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
               <ChevronDown size={13} className="conversation-chevron" aria-hidden="true" />
             </div>
@@ -824,13 +998,79 @@ export function Conversation({
               </span>
             )}
           </div>
+          {isSingleWriting && (
+            <div className="conversation-team-panel">
+              <div className="conversation-team-controls" style={{ borderTop: 0, paddingTop: 0 }}>
+                <fieldset className="conversation-team-seg" aria-label="Draft target mode">
+                  <button
+                    type="button"
+                    aria-pressed={draftMode === "create-scene"}
+                    onClick={() => setDraftMode("create-scene")}
+                  >
+                    New scene
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={draftMode === "revise-scene"}
+                    disabled={book.scenes.length === 0}
+                    onClick={() => setDraftMode("revise-scene")}
+                  >
+                    Revise scene
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={draftMode === "expand-scene"}
+                    disabled={book.scenes.length === 0}
+                    onClick={() => setDraftMode("expand-scene")}
+                  >
+                    Expand scene
+                  </button>
+                </fieldset>
+                {draftMode !== "create-scene" && book.scenes.length > 0 && (
+                  <select
+                    aria-label="Target scene"
+                    className="conversation-routing-select"
+                    value={effectiveTargetScene?.sceneId ?? ""}
+                    onChange={(e) => setTargetSceneId(e.target.value)}
+                  >
+                    {book.scenes.map((sceneItem) => (
+                      <option key={sceneItem.sceneId} value={sceneItem.sceneId}>
+                        {sceneItem.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <fieldset className="conversation-team-seg" aria-label="Writing commit mode">
+                  <button
+                    type="button"
+                    aria-pressed={writingMode === "propose"}
+                    onClick={() => setWritingMode("propose")}
+                  >
+                    Stage diff
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={writingMode === "direct-commit"}
+                    onClick={() => setWritingMode("direct-commit")}
+                  >
+                    Direct commit
+                  </button>
+                </fieldset>
+              </div>
+              <span className="conversation-team-hint">
+                {writingMode === "direct-commit"
+                  ? "Commits a new provenance-tagged revision immediately. Original author prose stays immutable for one-click rollback."
+                  : "Stages a diffable draft proposal with pre-flight continuity checks before updating the scene."}
+              </span>
+            </div>
+          )}
           {teamOpen && (
             <fieldset className="conversation-team-panel">
-              <legend className="conversation-sr-only">Parallel creative partners</legend>
+              <legend className="conversation-sr-only">Lead Editor orchestration team</legend>
               <div className="conversation-team-pills">
-                {m.CREATIVE_ROLES.map((item) => {
+                {m.ORCHESTRATION_ROLES.map((item) => {
                   const picked = teamRoles.includes(item.skill);
-                  const maxed = !picked && teamRoles.length >= 4;
+                  const maxed = !picked && teamRoles.length >= 6;
                   return (
                     <button
                       key={item.skill}
@@ -845,12 +1085,96 @@ export function Conversation({
                   );
                 })}
               </div>
+              <div className="conversation-team-controls">
+                <fieldset className="conversation-team-seg" aria-label="Orchestration depth">
+                  <button
+                    type="button"
+                    aria-pressed={teamDepth === "quick"}
+                    onClick={() => setTeamDepth("quick")}
+                  >
+                    Quick
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={teamDepth === "deep"}
+                    onClick={() => setTeamDepth("deep")}
+                  >
+                    Deep (+ critique)
+                  </button>
+                </fieldset>
+                {book.scenes.length > 0 && (
+                  <select
+                    aria-label="Focus scene (optional)"
+                    className="conversation-routing-select"
+                    value={targetSceneId}
+                    onChange={(e) => setTargetSceneId(e.target.value)}
+                  >
+                    <option value="">All scenes (auto-select)</option>
+                    {book.scenes.map((sceneItem) => (
+                      <option key={sceneItem.sceneId} value={sceneItem.sceneId}>
+                        Focus: {sceneItem.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {teamHasWriter && (
+                  <fieldset className="conversation-team-seg" aria-label="Team writing mode">
+                    <button
+                      type="button"
+                      aria-pressed={writingMode === "propose"}
+                      onClick={() => setWritingMode("propose")}
+                    >
+                      Stage diff
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={writingMode === "direct-commit"}
+                      onClick={() => setWritingMode("direct-commit")}
+                    >
+                      Direct commit
+                    </button>
+                  </fieldset>
+                )}
+                <button
+                  type="button"
+                  className="conversation-btn"
+                  data-variant="ghost"
+                  onClick={() => setRoutingOpen((open) => !open)}
+                >
+                  {routingOpen ? "Hide models" : "Per-partner models"}
+                </button>
+              </div>
+              {routingOpen && teamRoles.length > 0 && (
+                <div className="conversation-routing-list">
+                  {teamRoles.map((skill) => (
+                    <label key={skill} className="conversation-routing-row">
+                      <span>{m.formatSkillRole(skill)}</span>
+                      <select
+                        className="conversation-routing-select"
+                        aria-label={`Model for ${m.formatSkillRole(skill)}`}
+                        value={roleModels[skill] ?? ""}
+                        onChange={(e) =>
+                          setRoleModels((prev) => ({
+                            ...prev,
+                            [skill]: e.target.value || undefined,
+                          }))
+                        }
+                      >
+                        <option value="">Same as Lead Editor</option>
+                        {catalog.models.map((modelItem) => (
+                          <option key={modelItem.id} value={modelItem.id}>
+                            {m.formatModelOptionLabel(modelItem, remote)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              )}
               <span className="conversation-team-hint">
-                {teamRoles.length < 2
-                  ? "Select at least 2 partners to run in parallel child branches."
-                  : activeRunCount + teamRoles.length > 4
-                    ? `Only ${Math.max(0, 4 - activeRunCount)} of 4 parallel run slots are free right now.`
-                    : `${teamRoles.length} parallel child branches will branch from this thread.`}
+                {teamRoles.length < 1
+                  ? "Select 1 to 6 partners for Lead Editor planning, hard canon ownership, and synthesis."
+                  : `Lead Editor plans ${teamRoles.length} non-overlapping ${teamRoles.length === 1 ? "brief" : "briefs"}${teamDepth === "deep" ? ", pressure-tests results," : ""} and synthesizes into this thread.`}
               </span>
             </fieldset>
           )}
@@ -923,7 +1247,13 @@ export function Conversation({
               data-variant="primary"
               disabled={teamOpen ? !canDelegate : !canSend}
             >
-              {teamOpen ? `Delegate (${teamRoles.length})` : "Send idea"}
+              {teamOpen
+                ? `Run team (${teamRoles.length})`
+                : isSingleWriting
+                  ? writingMode === "direct-commit"
+                    ? "Draft & commit"
+                    : "Draft proposal"
+                  : "Send idea"}
             </button>
           </div>
           <div className="conversation-disclosure">

@@ -4,6 +4,7 @@ import {
   BookMarked,
   BookOpen,
   ChevronDown,
+  ChevronRight,
   CircleHelp,
   CloudOff,
   Download,
@@ -19,17 +20,18 @@ import {
   Plus,
   Settings2,
 } from "lucide-react";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { StoryBible } from "./bible/StoryBible";
 import { NewScene, NewThread } from "./Create";
 import { Brand, IconButton, Modal, Theme } from "./common";
 import { Conversation } from "./conversation/Conversation";
+import { buildThreadTree, formatNestedThreadLabel } from "./conversation/model";
 import { Drafts } from "./drafts";
 import { Books, Exports, NewBook } from "./library";
 import { StoryMap } from "./map/StoryMap";
 import { Notes } from "./notes";
-import { Review, ReviewList, RevisionHistory } from "./Review";
+import { DraftReview, Review, ReviewList, RevisionHistory } from "./Review";
 import { session } from "./session";
 import { SettingsDialog, type SettingsTab } from "./settings/SettingsDialog";
 import { Storyboard } from "./storyboard/Storyboard";
@@ -54,6 +56,7 @@ type Popup =
   | "preferences"
   | "history"
   | "review"
+  | "draftReview"
   | "help"
   | null;
 function usePinnedId(projectId: string, key: string) {
@@ -88,6 +91,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const [popup, setPopup] = useState<Popup>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("book");
   const [changeId, setChangeId] = useState("");
+  const [draftProposalId, setDraftProposalId] = useState("");
   const [entry, setEntry] = useState<string>();
   const [drafts] = useState(() => new Drafts(projectId, session.dispatch));
   useSyncExternalStore(drafts.subscribe, drafts.snapshot);
@@ -101,7 +105,9 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const [showNav, setNav] = useState(true);
   const [showAgent, setAgent] = useState(true);
   const [showWork, setWork] = useState(() => book.scenes.length > 0);
+  const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [mobile, setMobile] = useState<"work" | "nav" | "chat">("work");
+  const threadTree = useMemo(() => buildThreadTree(book.threads), [book.threads]);
   const navOpen = narrow ? mobile === "nav" : showNav;
   const chatOpen = single ? mobile === "chat" : showAgent;
   const workOpen = single ? mobile !== "chat" : showWork;
@@ -109,7 +115,10 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
   const scene = book.scenes.find((s) => s.sceneId === sceneId) ?? book.scenes[0];
   const thread = book.threads.find((t) => t.id === threadId) ?? book.threads[0];
   const change = book.changes.find((c) => c.id === changeId);
-  const pending = book.changes.filter((c) => c.status === "pending").length;
+  const draftProposal = (book.draftProposals ?? []).find((d) => d.id === draftProposalId);
+  const pending =
+    book.changes.filter((c) => c.status === "pending").length +
+    (book.draftProposals ?? []).filter((d) => d.status === "pending").length;
   const entries = currentCanon(book.canon);
   const close = () => setPopup(null);
   const guarded = async (action: () => void) => {
@@ -174,6 +183,11 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
     guarded(() => {
       setChangeId(id);
       setPopup("review");
+    });
+  const reviewDraft = (id: string) =>
+    guarded(() => {
+      setDraftProposalId(id);
+      setPopup("draftReview");
     });
   const bible = (id: string) => navigate("bible", id);
   const toggleNav = () => (narrow ? setMobile(navOpen ? "work" : "nav") : setNav(!showNav));
@@ -382,23 +396,93 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
                       Start a thread
                     </button>
                   )}
-                  {book.threads.map((item) => {
-                    const parent = book.threads.find((t) => t.id === item.parentId);
+                  {threadTree.map(({ thread: parent, children }) => {
+                    const hasChildren = children.length > 0;
+                    const activeChild = children.some((c) => c.id === thread?.id);
+                    const childRunningCount = children.filter((c) =>
+                      book.runs.some(
+                        (r) => r.threadId === c.id && (r.status === "running" || r.status === "queued"),
+                      ),
+                    ).length;
+                    const parentRunning = book.runs.some(
+                      (r) => r.threadId === parent.id && r.status === "running",
+                    );
+                    const explicit = expandedThreads[parent.id];
+                    const expanded = explicit !== undefined ? explicit : activeChild;
+                    const toggleExpanded = () =>
+                      setExpandedThreads((prev) => ({ ...prev, [parent.id]: !expanded }));
+
                     return (
-                      <button
-                        type="button"
-                        key={item.id}
-                        className="nav-item thread-item"
-                        title={parent ? `Branched from ${parent.title}` : item.title}
-                        aria-current={item.id === thread?.id && chatOpen}
-                        onClick={() => selectThread(item.id)}
-                      >
-                        {parent ? <GitBranch /> : <MessageSquare />}
-                        <span>{item.title}</span>
-                        {book.runs.some((r) => r.threadId === item.id && r.status === "running") && (
-                          <small className="activity">Running</small>
+                      <div key={parent.id} className="thread-group">
+                        <div
+                          className="thread-row"
+                          data-active={parent.id === thread?.id && chatOpen}
+                          data-has-children={hasChildren}
+                        >
+                          {hasChildren && (
+                            <button
+                              type="button"
+                              className="thread-toggle"
+                              aria-expanded={expanded}
+                              aria-label={`${expanded ? "Collapse" : "Expand"} partner threads for ${parent.title}`}
+                              onClick={toggleExpanded}
+                            >
+                              {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="nav-item thread-item"
+                            title={parent.title}
+                            aria-current={parent.id === thread?.id && chatOpen}
+                            onClick={() => selectThread(parent.id)}
+                          >
+                            <MessageSquare />
+                            <span>{parent.title}</span>
+                            {parentRunning || childRunningCount > 0 ? (
+                              <small className="activity">
+                                {childRunningCount > 0 ? `Running (${childRunningCount})` : "Running"}
+                              </small>
+                            ) : hasChildren ? (
+                              <small
+                                className="thread-child-count"
+                                title={`${children.length} partner ${children.length === 1 ? "thread" : "threads"}`}
+                              >
+                                {children.length}
+                              </small>
+                            ) : null}
+                          </button>
+                        </div>
+                        {hasChildren && expanded && (
+                          <ul
+                            className="thread-children"
+                            aria-label={`Partner threads of ${parent.title}`}
+                          >
+                            {children.map((child) => {
+                              const childRunning = book.runs.some(
+                                (r) =>
+                                  r.threadId === child.id &&
+                                  (r.status === "running" || r.status === "queued"),
+                              );
+                              return (
+                                <li key={child.id}>
+                                  <button
+                                    type="button"
+                                    className="nav-item thread-item thread-child"
+                                    title={child.title}
+                                    aria-current={child.id === thread?.id && chatOpen}
+                                    onClick={() => selectThread(child.id)}
+                                  >
+                                    <GitBranch />
+                                    <span>{formatNestedThreadLabel(child)}</span>
+                                    {childRunning && <small className="activity">Running</small>}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
                         )}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -430,6 +514,8 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
               onSelect={selectThread}
               onCanon={bible}
               onChangeReview={review}
+              onDraftReview={reviewDraft}
+              onOpenScene={selectScene}
               onSettings={(tab) => openSettings(tab ?? "providers")}
             />
           </Panel>
@@ -455,7 +541,7 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
             ) : view === "storyboard" ? (
               <Storyboard book={book} onOpenScene={(id) => navigate("scene", id)} />
             ) : view === "changes" ? (
-              <ReviewList book={book} onReview={review} />
+              <ReviewList book={book} onReview={review} onDraftReview={reviewDraft} />
             ) : scene ? (
               <Write
                 key={scene.sceneId}
@@ -529,6 +615,9 @@ export function Workspace({ book, projects, catalog, catalogStatus, progress, on
       )}
       {popup === "review" && change && (
         <Review book={book} change={change} onClose={close} onApplied={selectScene} />
+      )}
+      {popup === "draftReview" && draftProposal && (
+        <DraftReview book={book} proposal={draftProposal} onClose={close} onApplied={selectScene} />
       )}
       {popup === "help" && <Help onClose={close} />}
     </main>

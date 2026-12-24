@@ -169,12 +169,18 @@ describe("Bstack skill registry and metadata", () => {
   test("defines all registered Bstack skills with read-only zero-tool capabilities", () => {
     const ids = Object.keys(skills).sort() as SkillId[];
     expect(ids).toEqual([
+      "chapter-writer",
       "character-forge",
       "continuity-check",
       "dialogue-review",
       "discover",
+      "lead-editor-critique",
+      "lead-editor-plan",
+      "lead-editor-synthesize",
       "prose-refine",
       "reader-simulation",
+      "scene-reviser",
+      "scene-writer",
       "story-architect",
       "worldbuild",
     ]);

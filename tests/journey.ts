@@ -190,13 +190,15 @@ export async function review(page: Page, name: string, reject: boolean) {
       .waitFor();
     await button(page, "Team").click();
     await label(page, "Story idea").fill("How do the disappearing streets affect the harbor clocks?");
-    await button(page, "Delegate (3)").click();
+    await button(page, "Run team (3)").click();
     const batch = page.locator(".conversation-delegation").first();
-    await batch.getByText("Delegated team · 3 partners").waitFor();
+    await batch.getByText("Lead Editor team · 3 partners").waitFor();
     await batch.getByText("Completed", { exact: true }).first().waitFor();
+    await batch.getByText("Lead Editor synthesis").waitFor();
+    await shoot(page, `${name}-orchestration`);
     await batch.getByRole("button", { name: /Open Story architect branch/ }).click();
     await page.getByRole("button", { name: /Back to The disappearing streets/ }).click();
-    await batch.getByText("Delegated team · 3 partners").waitFor();
+    await batch.getByText("Lead Editor team · 3 partners").waitFor();
   }
   await button(page, "Prose craft").click();
   await button(page, "Story map").click();

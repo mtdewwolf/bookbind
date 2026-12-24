@@ -17,6 +17,18 @@ import {
   spread,
   spreadKinds,
 } from "./layout";
+import {
+  allSkills,
+  creativeSkills,
+  delegatableRoles,
+  draftProposal,
+  draftProposalMode,
+  orchestrationBatch,
+  orchestrationDepth,
+  revisionProvenance,
+  writingMode,
+  writingSkills,
+} from "./orchestration";
 import { seriesReport } from "./series";
 
 const timestamp = z.int().min(0).max(8.64e15);
@@ -98,17 +110,39 @@ export const project = z.strictObject({
   createdAt: timestamp,
   updatedAt: timestamp,
 });
-export const creativeSkills = [
-  "discover",
-  "story-architect",
-  "worldbuild",
-  "character-forge",
-  "reader-simulation",
-] as const;
-export type CreativeSkill = (typeof creativeSkills)[number];
+export type {
+  CoordinatorSkill,
+  CreativeSkill,
+  DelegatableRole,
+  DraftProposal,
+  DraftProposalMode,
+  EditorialSkill,
+  OrchestrationBatch,
+  OrchestrationConflict,
+  OrchestrationCritique,
+  OrchestrationDepth,
+  OrchestrationSynthesis,
+  RevisionProvenance,
+  SkillId,
+  TaskBrief,
+  WritingMode,
+  WritingSkill,
+} from "./orchestration";
+export {
+  allSkills,
+  creativeSkills,
+  delegatableRoles,
+  draftProposal,
+  draftProposalMode,
+  orchestrationBatch,
+  orchestrationDepth,
+  revisionProvenance,
+  writingMode,
+  writingSkills,
+};
 export const threadDelegation = z.strictObject({
   batchId: id,
-  role: z.enum(creativeSkills),
+  role: z.enum(delegatableRoles),
 });
 export const thread = z.strictObject({
   id,
@@ -132,12 +166,14 @@ export const run = z.strictObject({
   id,
   threadId: id,
   modelId,
-  skill: z.enum([...creativeSkills, "continuity-check", "prose-refine", "dialogue-review"]),
+  skill: z.enum(allSkills),
   createdAt: timestamp,
-  status: z.enum(["running", "cancelled", "failed", "interrupted", "completed"]),
+  status: z.enum(["queued", "running", "cancelled", "failed", "interrupted", "completed"]),
   error: z.string().max(500).nullable(),
   finishedAt: timestamp.nullable(),
   inputId: id,
+  batchId: id.optional(),
+  taskId: id.optional(),
 });
 export const revision = z.strictObject({
   id,
@@ -146,9 +182,20 @@ export const revision = z.strictObject({
   sourceId: id.nullable(),
   createdAt: timestamp,
   title,
-  reason: z.enum(["created", "edited", "correction", "restored", "forked", "snapshot"]),
+  reason: z.enum([
+    "created",
+    "edited",
+    "correction",
+    "restored",
+    "forked",
+    "snapshot",
+    "agent-draft",
+    "agent-revision",
+    "agent-expansion",
+  ]),
   changeId: id.nullable(),
   words: z.int().nonnegative(),
+  provenance: revisionProvenance.optional(),
 });
 export const scene = revision.extend({ doc: manuscript });
 export const change = z.strictObject({
@@ -208,6 +255,8 @@ export const book = z.strictObject({
   exceptions: z.array(exception),
   voice,
   spreads: z.array(spread).max(200).optional(),
+  batches: z.array(orchestrationBatch).max(200).optional(),
+  draftProposals: z.array(draftProposal).max(400).optional(),
 });
 export const snapshot = book.extend({
   scenes: z.array(scene),
@@ -287,6 +336,69 @@ export const command = z.discriminatedUnion("type", [
       .min(1)
       .max(32000)
       .refine((text) => text.trim().length > 0),
+  }),
+  z.strictObject({
+    type: z.literal("orchestration.start"),
+    ...scope,
+    parentThreadId: id,
+    coordinatorModelId: modelId,
+    roles: z
+      .array(z.enum(delegatableRoles))
+      .min(1)
+      .max(6)
+      .refine((items) => new Set(items).size === items.length, {
+        message: "Choose distinct partners for orchestration.",
+      }),
+    depth: orchestrationDepth.optional(),
+    writingMode: writingMode.optional(),
+    roleModels: z.partialRecord(z.enum(delegatableRoles), modelId).optional(),
+    targetSceneIds: z.array(id).max(8).optional(),
+    goal: z
+      .string()
+      .min(1)
+      .max(32000)
+      .refine((text) => text.trim().length > 0),
+  }),
+  z.strictObject({
+    type: z.literal("orchestration.cancel"),
+    ...scope,
+    batchId: id,
+    taskId: id.optional(),
+  }),
+  z.strictObject({
+    type: z.literal("orchestration.retryTask"),
+    ...scope,
+    batchId: id,
+    taskId: id,
+    modelId: modelId.optional(),
+  }),
+  z.strictObject({
+    type: z.literal("orchestration.retrySynthesis"),
+    ...scope,
+    batchId: id,
+  }),
+  z.strictObject({
+    type: z.literal("draft.request"),
+    ...scope,
+    threadId: id,
+    modelId,
+    skill: z.enum(writingSkills),
+    mode: draftProposalMode,
+    sceneId: id.optional(),
+    baseId: id.optional(),
+    writingMode: writingMode.optional(),
+    instruction: z
+      .string()
+      .min(1)
+      .max(32000)
+      .refine((text) => text.trim().length > 0),
+  }),
+  z.strictObject({
+    type: z.literal("draft.decide"),
+    ...scope,
+    proposalId: id,
+    decision: z.enum(["accept", "fork", "reject"]),
+    title: title.optional(),
   }),
   z.strictObject({ type: z.literal("run.cancel"), ...scope, runId: id }),
   z.strictObject({ type: z.literal("canon.create"), ...scope, concept }),

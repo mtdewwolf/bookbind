@@ -3,7 +3,7 @@ import { diagnose, matchExceptions } from "./compiler";
 import type { Canon } from "./index";
 import { currentCanon, entityKinds, established, id, title } from "./index";
 import {
-  creativeSkills,
+  delegatableRoles,
   type Message,
   type Run,
   type Snapshot,
@@ -38,10 +38,10 @@ export type ThreadBranchNode = z.infer<typeof threadBranchNode>;
 export const delegationBranch = z.strictObject({
   threadId: id,
   title,
-  role: z.enum(creativeSkills),
+  role: z.enum(delegatableRoles),
   modelId: z.string().nullable(),
   runId: id.nullable(),
-  runStatus: z.enum(["running", "cancelled", "failed", "interrupted", "completed"]).nullable(),
+  runStatus: z.enum(["queued", "running", "cancelled", "failed", "interrupted", "completed"]).nullable(),
   replyExcerpt: z.string().max(280).nullable(),
   error: z.string().max(500).nullable(),
   proposalCount: z.int().nonnegative(),
@@ -252,7 +252,7 @@ export function buildThreadLineage(book: Snapshot): ThreadLineage {
 function aggregateBatchStatus(
   statuses: readonly DelegationBranch["runStatus"][],
 ): DelegationBatch["status"] {
-  if (statuses.some((status) => status === "running")) return "running";
+  if (statuses.some((status) => status === "running" || status === "queued")) return "running";
   if (statuses.length > 0 && statuses.every((status) => status === "completed")) return "completed";
   if (statuses.some((status) => status === "completed")) return "partial";
   if (statuses.some((status) => status === "failed")) return "failed";
@@ -337,7 +337,8 @@ export function buildDelegationBatches(book: Snapshot, parentThreadId?: string):
       const proposals = proposalCounts.get(child.id) ?? 0;
       totalProposals += proposals;
       for (const run of runs) {
-        if (run.status === "running" && activeRunIds.length < 16) activeRunIds.push(run.id);
+        if ((run.status === "running" || run.status === "queued") && activeRunIds.length < 16)
+          activeRunIds.push(run.id);
       }
       branches.push({
         threadId: child.id,

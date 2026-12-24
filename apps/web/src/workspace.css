@@ -196,6 +196,68 @@
   padding: 0 6px;
   font-weight: 600;
 }
+.thread-group {
+  display: flex;
+  flex-direction: column;
+}
+.thread-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+}
+.thread-row[data-has-children="true"] .nav-item.thread-item {
+  padding-left: 4px;
+}
+.thread-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.thread-toggle:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+}
+.thread-child-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.thread-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  list-style: none;
+  margin: 2px 0 6px 14px;
+  padding: 0 0 0 8px;
+  border-left: 1.5px solid var(--border);
+}
+.thread-child {
+  padding: 5px 8px;
+  font-size: 13.5px;
+  gap: 7px;
+  color: var(--muted-foreground);
+}
+.thread-child svg {
+  width: 13px;
+  height: 13px;
+}
+.thread-child[aria-current="true"] {
+  color: var(--foreground);
+  font-weight: 500;
+}
 .nav-footer {
   border-top: 1px solid var(--border);
   padding: 8px 10px;

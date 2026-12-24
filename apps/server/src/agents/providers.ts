@@ -342,33 +342,140 @@ export class Providers implements Provider {
         });
       }
       case "local": {
-        if (job.task.skill === "discover" || job.task.skill === "character-forge")
-          return extract(job.task.text);
+        if (job.task.skill === "lead-editor-plan") {
+          const { goal, roles, depth } = job.task;
+          const snippet = goal.replace(/\s+/g, " ").trim().slice(0, 120);
+          return {
+            planSummary: `Offline Lead Editor split “${snippet}” into ${roles.length} non-overlapping partner ${roles.length === 1 ? "brief" : "briefs"} (${depth} pass).`,
+            assignments: roles.map((role) => ({
+              role,
+              focus: `Focus strictly on ${role} craft and owned domain details for: ${snippet}`,
+              deliverable: `Targeted ${role} deliverable without duplicating sibling roles.`,
+              questionsToResolve: [`What is the sharpest ${role} choice here?`],
+              outOfScope: roles
+                .filter((peer) => peer !== role)
+                .slice(0, 6)
+                .map((peer) => `Leave ${peer} concerns to that partner.`),
+            })),
+          };
+        }
+        if (job.task.skill === "lead-editor-critique") {
+          const tensions =
+            job.task.reports.length > 1
+              ? [
+                  `Check pacing alignment between ${job.task.reports[0]?.role} and ${job.task.reports[1]?.role} recommendations.`,
+                ]
+              : [];
+          return {
+            tensions,
+            blindSpots: ["Verify unspoken character stakes and sensory grounding in the scene."],
+            continuityRisks: [],
+          };
+        }
+        if (job.task.skill === "lead-editor-synthesize") {
+          const completed = job.task.reports.filter((r) => r.status === "completed");
+          return {
+            summary: `Offline Lead Editor synthesized ${completed.length} of ${job.task.reports.length} partner reports (${job.task.depth} mode) for “${job.task.goal.slice(0, 120)}”. Review each branch and approve only canon or drafts that fit your book.`,
+            openDecisions: ["Which specialist recommendation best sharpens the central dramatic turn?"],
+            conflicts: job.task.detectedTraitConflicts.slice(0, 6).map((c) => ({
+              title: `${c.name} ${c.factKey} mismatch`,
+              roles: Array.from(new Set(c.values.map((v) => v.role))),
+              summary: `Partners suggested differing ${c.factKey} values for ${c.name}.`,
+              options: c.values.slice(0, 4).map((v) => `Use “${v.value}”`),
+            })),
+          };
+        }
+        if (
+          job.task.skill === "scene-writer" ||
+          job.task.skill === "chapter-writer" ||
+          job.task.skill === "scene-reviser"
+        ) {
+          const baseTitle =
+            job.task.sceneTitle ??
+            (job.task.skill === "chapter-writer" ? "Drafted Chapter" : "Drafted Scene");
+          const promptLine = job.task.instruction.replace(/\s+/g, " ").trim();
+          const body =
+            job.task.sceneText && job.task.mode !== "create-scene"
+              ? `${job.task.sceneText.trimEnd()}\n\n${promptLine}`
+              : `${promptLine}\n\n[Offline placeholder draft — connect Antigravity, Codex, OpenCode, Gemini, or an ACP agent for full prose drafting.]`;
+          return {
+            title: baseTitle,
+            text: body,
+            rationale:
+              "Offline draft generated locally from your direction so you can test diff review, provenance, and rollback. Connect an AI provider for full creative drafting.",
+            beatSummary: promptLine.slice(0, 240),
+            suggestedCanonNotes: [],
+          };
+        }
+        if (job.task.skill === "discover" || job.task.skill === "character-forge") {
+          const base = extract(job.task.text);
+          if (job.task.brief) {
+            const owned = new Set(job.task.brief.ownedKinds);
+            return {
+              ...base,
+              proposals: base.proposals.filter((p) => owned.has(p.kind)),
+              concreteOptions: [
+                `Develop ${job.task.skill} angle around ${job.task.brief.focus.slice(0, 120)}`,
+              ],
+              risks: ["Ensure character traits stay consistent with locked canon."],
+              crossRoleNotes: [],
+            };
+          }
+          return base;
+        }
         if (job.task.skill === "story-architect") {
           const base = extract(job.task.text);
-          return {
-            reply:
-              "Offline Story Architect saved your beat note. Select an AI model for structural pacing and arc analysis.",
-            question: "What irreversible consequence follows if this turning point fails?",
-            proposals: base.proposals,
-          };
+          const reply =
+            "Offline Story Architect saved your beat note. Select an AI model for structural pacing and arc analysis.";
+          const question = "What irreversible consequence follows if this turning point fails?";
+          if (job.task.brief) {
+            const owned = new Set(job.task.brief.ownedKinds);
+            return {
+              reply,
+              question,
+              proposals: base.proposals.filter((p) => owned.has(p.kind)),
+              concreteOptions: ["Raise the immediate cost of hesitation before the scene turns."],
+              risks: ["Avoid repeating stakes already resolved in earlier scenes."],
+              crossRoleNotes: [],
+            };
+          }
+          return { reply, question, proposals: base.proposals };
         }
         if (job.task.skill === "worldbuild") {
           const base = extract(job.task.text);
-          return {
-            reply:
-              "Offline Worldbuilder saved your setting note. Select an AI model to stress-test world rules and ripple effects.",
-            question: "What practical cost or constraint keeps this part of the world grounded?",
-            proposals: base.proposals,
-          };
+          const reply =
+            "Offline Worldbuilder saved your setting note. Select an AI model to stress-test world rules and ripple effects.";
+          const question = "What practical cost or constraint keeps this part of the world grounded?";
+          if (job.task.brief) {
+            const owned = new Set(job.task.brief.ownedKinds);
+            return {
+              reply,
+              question,
+              proposals: base.proposals.filter((p) => owned.has(p.kind)),
+              concreteOptions: ["Anchor the setting rule to a tangible sensory or logistical limit."],
+              risks: ["Watch for rules that trivialize the plot obstacle."],
+              crossRoleNotes: [],
+            };
+          }
+          return { reply, question, proposals: base.proposals };
         }
         if (job.task.skill === "reader-simulation") {
           const scan = analyzeProse(job.task.text, { format: job.book.project.format, maxNotes: 3 });
-          return {
-            reply: `Offline Beta Reader received your ${scan.metrics.words}-word passage (${scan.metrics.sentences} sentences) without looking at private story-bible spoilers. Select an AI model for a full first-time reader reaction.`,
-            question: "What should a first-time reader be wondering by the end of this passage?",
-            proposals: [],
-          };
+          const reply = `Offline Beta Reader received your ${scan.metrics.words}-word passage (${scan.metrics.sentences} sentences) without looking at private story-bible spoilers. Select an AI model for a full first-time reader reaction.`;
+          const question = "What should a first-time reader be wondering by the end of this passage?";
+          if (job.task.brief) {
+            return {
+              reply,
+              question,
+              proposals: [],
+              concreteOptions: [
+                "Check whether the opening hook makes the immediate tension unmistakable.",
+              ],
+              risks: ["Watch for unexplained proper nouns before the reader is grounded."],
+              crossRoleNotes: [],
+            };
+          }
+          return { reply, question, proposals: [] };
         }
         if (job.task.skill === "continuity-check") {
           const { expected, resolution } = job.task.diagnostic;
