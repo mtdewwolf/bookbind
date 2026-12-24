@@ -890,3 +890,225 @@ test("buildThreadTree nests partner threads inside the parent thread that starte
   expect(tree[1]?.thread.id).toBe(THREAD_B);
   expect(tree[1]?.children).toEqual([]);
 });
+
+test("OrchestrationBatchCard renders plan approval, inline canon fold, and retry model switcher", () => {
+  const parentThread: Thread = {
+    id: THREAD_A,
+    title: "Plan & Canon Test",
+    createdAt: 1000,
+    modelId: "codex:gpt-5.4",
+    parentId: null,
+  };
+  const approvalBatchId = "00000000-0000-4000-8000-000000000801";
+  const failedBatchId = "00000000-0000-4000-8000-000000000802";
+  const child1 = "00000000-0000-4000-8000-000000000811";
+  const child2 = "00000000-0000-4000-8000-000000000812";
+  const canonId = "00000000-0000-4000-8000-000000000821";
+  const canonId2 = "00000000-0000-4000-8000-000000000822";
+  const msgId = "00000000-0000-4000-8000-000000000831";
+  const runId = "00000000-0000-4000-8000-000000000841";
+
+  const book = makeSnapshot({
+    threads: [
+      parentThread,
+      {
+        id: child1,
+        title: "Story architect · Plan check",
+        createdAt: 1010,
+        modelId: "codex:gpt-5.4",
+        parentId: THREAD_A,
+        forkAt: 0,
+        delegated: { batchId: approvalBatchId, role: "story-architect" },
+      },
+      {
+        id: child2,
+        title: "Worldbuilder · Retry check",
+        createdAt: 1020,
+        modelId: "codex:gpt-5.4",
+        parentId: THREAD_A,
+        forkAt: 0,
+        delegated: { batchId: failedBatchId, role: "worldbuild" },
+      },
+    ],
+    runs: [
+      {
+        id: runId,
+        threadId: THREAD_A,
+        modelId: "codex:gpt-5.4",
+        skill: "lead-editor-plan",
+        createdAt: 1005,
+        status: "completed",
+        error: null,
+        finishedAt: 1008,
+        inputId: msgId,
+        batchId: approvalBatchId,
+      },
+    ],
+    messages: [
+      {
+        id: msgId,
+        threadId: THREAD_A,
+        role: "author",
+        text: "Review the plan before running.",
+        createdAt: 1005,
+        runId,
+      },
+    ],
+    canon: [
+      {
+        id: canonId,
+        version: 1,
+        kind: "location",
+        name: "Salt Pier Lockhouse",
+        description: "Stone lockhouse guarding the inner tide gate.",
+        facts: [{ key: "detail", value: "Brass pressure valve on east wall" }],
+        quote: "",
+        status: "proposed",
+        sourceId: msgId,
+        createdAt: 1030,
+        origin: "agent",
+      },
+      {
+        id: canonId2,
+        version: 1,
+        kind: "rule",
+        name: "Tide-Lock Pressure Rule",
+        description: "Air valves cannot reset until the outer basin levels.",
+        facts: [{ key: "detail", value: "90-second reset cycle" }],
+        quote: "",
+        status: "proposed",
+        sourceId: msgId,
+        createdAt: 1031,
+        origin: "agent",
+      },
+    ],
+    batches: [
+      {
+        id: approvalBatchId,
+        parentThreadId: THREAD_A,
+        forkAt: 0,
+        goal: "Review the plan before running.",
+        depth: "quick",
+        writingMode: "propose",
+        coordinatorModelId: "codex:gpt-5.4",
+        requirePlanApproval: true,
+        planRunId: runId,
+        planSummary: "Draft the harbor lock beats before writing.",
+        planError: null,
+        status: "awaiting-approval",
+        tasks: [
+          {
+            taskId: "00000000-0000-4000-8000-000000000851",
+            role: "story-architect",
+            modelId: "codex:gpt-5.4",
+            childThreadId: child1,
+            runId: null,
+            focus: "Editable architect focus.",
+            deliverable: "Plot beats.",
+            questionsToResolve: [],
+            ownedKinds: ["plot", "event", "conflict", "theme", "decision"],
+            outOfScope: [],
+            targetSceneIds: [],
+            status: "queued",
+            deliveryState: "pending",
+            summary: null,
+            crossRoleNotes: [],
+            error: null,
+            startedAt: null,
+            finishedAt: null,
+          },
+        ],
+        synthesis: {
+          runId: null,
+          messageId: null,
+          status: "pending",
+          summary: null,
+          deduplicatedCount: 0,
+          proposalIds: [],
+          conflicts: [],
+          openDecisions: [],
+          error: null,
+          finishedAt: null,
+        },
+        createdAt: 1005,
+        updatedAt: 1008,
+        finishedAt: null,
+      },
+      {
+        id: failedBatchId,
+        parentThreadId: THREAD_A,
+        forkAt: 0,
+        goal: "Verify inline canon and retry model switcher.",
+        depth: "quick",
+        writingMode: "propose",
+        coordinatorModelId: "codex:gpt-5.4",
+        planRunId: null,
+        planSummary: null,
+        planError: null,
+        status: "partial",
+        tasks: [
+          {
+            taskId: "00000000-0000-4000-8000-000000000852",
+            role: "worldbuild",
+            modelId: "codex:gpt-5.4",
+            childThreadId: child2,
+            runId: null,
+            focus: "Check lockhouse mechanics.",
+            deliverable: "World rules.",
+            questionsToResolve: [],
+            ownedKinds: ["location", "rule", "organization", "technology", "magic", "language"],
+            outOfScope: [],
+            targetSceneIds: [],
+            status: "failed",
+            deliveryState: "disposed",
+            summary: null,
+            crossRoleNotes: [],
+            error: "Rate limited.",
+            startedAt: 1021,
+            finishedAt: 1022,
+          },
+        ],
+        synthesis: {
+          runId: null,
+          messageId: null,
+          status: "completed",
+          summary: "Staged Salt Pier Lockhouse canon.",
+          deduplicatedCount: 0,
+          proposalIds: [canonId, canonId2],
+          conflicts: [],
+          openDecisions: [],
+          error: null,
+          finishedAt: 1030,
+        },
+        createdAt: 1020,
+        updatedAt: 1030,
+        finishedAt: 1030,
+      },
+    ],
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(Conversation, {
+      book,
+      thread: parentThread,
+      catalog: CATALOG,
+      progress: {},
+      dispatch: async () => ({ id: "r1", sequence: 1 }),
+      onNew: () => {},
+      onSelect: () => {},
+      onCanon: () => {},
+      onChangeReview: () => {},
+      onDraftReview: () => {},
+      onSettings: () => {},
+    }),
+  );
+
+  expect(html).toContain("Review plan");
+  expect(html).toContain("Approve &amp; run team");
+  expect(html).toContain("Editable architect focus.");
+  expect(html).toContain("Proposed canon");
+  expect(html).toContain("Salt Pier Lockhouse");
+  expect(html).toContain("Approve all");
+  expect(html).toContain("Retry model for Worldbuilder");
+  expect(html).toContain("Gemini 2.5 Pro");
+});

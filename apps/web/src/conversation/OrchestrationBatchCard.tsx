@@ -1,3 +1,4 @@
+import { currentCanon } from "@bookbind/core";
 import type {
   Catalog,
   Command,
@@ -9,6 +10,7 @@ import type {
 import {
   AlertTriangle,
   ArrowRight,
+  BookMarked,
   BookOpen,
   CheckCircle2,
   ChevronRight,
@@ -16,8 +18,11 @@ import {
   GitBranch,
   Layers,
   Loader2,
+  Lock,
+  Play,
   RotateCcw,
 } from "lucide-react";
+import { useState } from "react";
 import * as m from "./model";
 
 export type OrchestrationBatchCardProps = {
@@ -33,6 +38,7 @@ export type OrchestrationBatchCardProps = {
   onSelectThread: (threadId: string) => void;
   onDraftReview: (proposalId: string) => void;
   onOpenScene?: (sceneId: string) => void;
+  onCanon?: (entityId: string) => void;
 };
 
 const PHASE_STEPS: ReadonlyArray<{ key: string; label: string }> = [
@@ -91,6 +97,8 @@ function formatBatchStatus(status: OrchestrationBatch["status"]): string {
   switch (status) {
     case "planning":
       return "Planning";
+    case "awaiting-approval":
+      return "Review plan";
     case "executing":
       return "Running";
     case "critiquing":
@@ -123,16 +131,23 @@ export function OrchestrationBatchCard({
   onSelectThread,
   onDraftReview,
   onOpenScene,
+  onCanon,
 }: OrchestrationBatchCardProps) {
+  const [retryModels, setRetryModels] = useState<Record<string, string>>({});
+  const [planEdits, setPlanEdits] = useState<Record<string, string>>({});
   const projectId = book.project.id;
   const isDeep = batch.depth === "deep";
   const steps = isDeep ? PHASE_STEPS : PHASE_STEPS.filter((s) => s.key !== "critiquing");
+  const awaitingApproval = batch.status === "awaiting-approval";
   const inFlight =
     batch.status === "planning" ||
+    awaitingApproval ||
     batch.status === "executing" ||
     batch.status === "critiquing" ||
     batch.status === "synthesizing";
+  const activeWorking = inFlight && !awaitingApproval;
   const cancellingBatch = busyKeys.has(`cancel-orch:${batch.id}`);
+  const approvingPlan = busyKeys.has(`approve-plan:${batch.id}`);
   const retryingSynthesis = busyKeys.has(`retry-synth:${batch.id}`);
   const canRetrySynthesis =
     !inFlight &&
@@ -143,6 +158,15 @@ export function OrchestrationBatchCard({
     .sort((a, b) => (a.sequenceOrder ?? 999) - (b.sequenceOrder ?? 999) || a.createdAt - b.createdAt);
   const pendingDraftCount = batchDrafts.filter((item) => item.status === "pending").length;
   const acceptingAllDrafts = busyKeys.has(`accept-all-drafts:${batch.id}`);
+  const proposalIdSet = new Set(batch.synthesis?.proposalIds ?? []);
+  const batchCanon =
+    proposalIdSet.size > 0
+      ? currentCanon(book.canon).filter((entry) => proposalIdSet.has(entry.id))
+      : [];
+  const pendingCanon = batchCanon.filter(
+    (entry) => entry.status === "proposed" || entry.status === "idea",
+  );
+  const approvingAllCanon = busyKeys.has(`approve-all-canon:${batch.id}`);
   const completedCount = batch.tasks.filter((t) => t.status === "completed").length;
   const critiqueCount =
     (batch.critique?.tensions.length ?? 0) +
@@ -172,7 +196,7 @@ export function OrchestrationBatchCard({
         </span>
         <span className="conversation-card-kind">{isDeep ? "Deep" : "Quick"}</span>
         <span className="conversation-status" data-tone={batch.status}>
-          {inFlight && <Loader2 size={10} className="conversation-spin" aria-hidden="true" />}
+          {activeWorking && <Loader2 size={10} className="conversation-spin" aria-hidden="true" />}
           {formatBatchStatus(batch.status)}
         </span>
         <span className="conversation-time">{m.formatTime(batch.createdAt)}</span>
@@ -200,6 +224,73 @@ export function OrchestrationBatchCard({
         <p className="conversation-desc">
           <strong>Planning error:</strong> {batch.planError}
         </p>
+      )}
+
+      {awaitingApproval && (
+        <div className="conversation-orch-approval">
+          <div className="conversation-card-head">
+            <span className="conversation-card-title">Lead Editor plan ready for review</span>
+          </div>
+          {batch.planSummary && <p className="conversation-desc">{batch.planSummary}</p>}
+          <div className="conversation-orch-plan-edits">
+            {batch.tasks.map((task) => {
+              const isBeta = task.role === "reader-simulation";
+              const value = planEdits[task.taskId] ?? task.focus;
+              return (
+                <label key={task.taskId} className="conversation-orch-plan-row">
+                  <span>{m.formatSkillRole(task.role)}</span>
+                  <input
+                    type="text"
+                    className="conversation-orch-plan-input"
+                    aria-label={`Brief focus for ${m.formatSkillRole(task.role)}`}
+                    value={value}
+                    disabled={isBeta || approvingPlan}
+                    title={
+                      isBeta
+                        ? "Beta Reader stays strictly spoiler-isolated from Lead Editor plans."
+                        : undefined
+                    }
+                    onChange={(e) =>
+                      setPlanEdits((prev) => ({ ...prev, [task.taskId]: e.target.value }))
+                    }
+                  />
+                </label>
+              );
+            })}
+          </div>
+          <div className="conversation-actions">
+            <button
+              type="button"
+              className="conversation-btn"
+              data-variant="primary"
+              disabled={approvingPlan}
+              onClick={() =>
+                runBusy(`approve-plan:${batch.id}`, () => {
+                  const edits = batch.tasks
+                    .filter(
+                      (t) =>
+                        t.role !== "reader-simulation" &&
+                        planEdits[t.taskId]?.trim() &&
+                        planEdits[t.taskId]?.trim() !== t.focus,
+                    )
+                    .map((t) => ({
+                      taskId: t.taskId,
+                      focus: (planEdits[t.taskId] ?? t.focus).trim(),
+                    }));
+                  return dispatch({
+                    type: "orchestration.approvePlan",
+                    projectId,
+                    batchId: batch.id,
+                    ...(edits.length > 0 ? { edits } : {}),
+                  });
+                })
+              }
+            >
+              <Play size={12} aria-hidden="true" />
+              {approvingPlan ? "Starting team…" : "Approve & run team"}
+            </button>
+          </div>
+        </div>
       )}
 
       {batch.synthesis?.status === "completed" && (
@@ -398,25 +489,49 @@ export function OrchestrationBatchCard({
                       </button>
                     )}
                     {canRetry && (
-                      <button
-                        type="button"
-                        className="conversation-btn"
-                        data-variant="ghost"
-                        disabled={retrying}
-                        onClick={() =>
-                          runBusy(`retry-task:${task.taskId}`, () =>
-                            dispatch({
-                              type: "orchestration.retryTask",
-                              projectId,
-                              batchId: batch.id,
-                              taskId: task.taskId,
-                            }),
-                          )
-                        }
-                      >
-                        <RotateCcw size={12} aria-hidden="true" />
-                        {retrying ? "Retrying…" : "Retry"}
-                      </button>
+                      <>
+                        {catalog.models.length > 1 && (
+                          <select
+                            className="conversation-routing-select conversation-orch-retry-select"
+                            aria-label={`Retry model for ${m.formatSkillRole(task.role)}`}
+                            value={retryModels[task.taskId] ?? task.modelId}
+                            disabled={retrying}
+                            onChange={(e) =>
+                              setRetryModels((prev) => ({
+                                ...prev,
+                                [task.taskId]: e.target.value,
+                              }))
+                            }
+                          >
+                            {catalog.models.map((modelItem) => (
+                              <option key={modelItem.id} value={modelItem.id}>
+                                {m.formatModelOptionLabel(modelItem, remote)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          className="conversation-btn"
+                          data-variant="ghost"
+                          disabled={retrying}
+                          onClick={() =>
+                            runBusy(`retry-task:${task.taskId}`, () => {
+                              const chosenModel = retryModels[task.taskId];
+                              return dispatch({
+                                type: "orchestration.retryTask",
+                                projectId,
+                                batchId: batch.id,
+                                taskId: task.taskId,
+                                ...(chosenModel ? { modelId: chosenModel } : {}),
+                              });
+                            })
+                          }
+                        >
+                          <RotateCcw size={12} aria-hidden="true" />
+                          {retrying ? "Retrying…" : "Retry"}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -425,6 +540,145 @@ export function OrchestrationBatchCard({
           })}
         </ul>
       </div>
+
+      {batchCanon.length > 0 && (
+        <details className="conversation-orch-fold">
+          <summary className="conversation-orch-fold-summary">
+            <ChevronRight size={13} className="conversation-orch-chevron" aria-hidden="true" />
+            <BookMarked size={12} aria-hidden="true" />
+            <span>
+              Proposed canon · {batchCanon.length}
+              {pendingCanon.length > 0 ? ` (${pendingCanon.length} pending)` : " (all reviewed)"}
+            </span>
+          </summary>
+          <div className="conversation-orch-fold-body">
+            {pendingCanon.length > 1 && (
+              <div className="conversation-actions">
+                <button
+                  type="button"
+                  className="conversation-btn"
+                  data-variant="primary"
+                  disabled={approvingAllCanon}
+                  onClick={() =>
+                    runBusy(`approve-all-canon:${batch.id}`, async () => {
+                      for (const entry of pendingCanon) {
+                        await dispatch({
+                          type: "canon.decide",
+                          projectId,
+                          entityId: entry.id,
+                          version: entry.version,
+                          status: "approved",
+                        });
+                      }
+                    })
+                  }
+                >
+                  <CheckCircle2 size={12} aria-hidden="true" />
+                  {approvingAllCanon ? "Approving canon…" : `Approve all (${pendingCanon.length})`}
+                </button>
+              </div>
+            )}
+            {batchCanon.map((entry) => {
+              const deciding = busyKeys.has(`canon:${entry.id}`);
+              const isPending = entry.status === "proposed" || entry.status === "idea";
+              return (
+                <article key={entry.id} className="conversation-card">
+                  <div className="conversation-card-head">
+                    {onCanon ? (
+                      <button
+                        type="button"
+                        className="conversation-link conversation-card-title"
+                        onClick={() => onCanon(entry.id)}
+                      >
+                        {entry.name}
+                      </button>
+                    ) : (
+                      <span className="conversation-card-title">{entry.name}</span>
+                    )}
+                    <span className="conversation-card-kind">{m.formatEntityKind(entry.kind)}</span>
+                    <span className="conversation-status" data-tone={entry.status}>
+                      {m.formatCanonStatus(entry.status)}
+                    </span>
+                  </div>
+                  <p className="conversation-desc">{entry.description}</p>
+                  {entry.facts.length > 0 && (
+                    <ul className="conversation-facts">
+                      {m.keyedFacts(entry.facts).map((fact) => (
+                        <li key={fact.id} className="conversation-fact">
+                          {fact.label ? `${fact.label}: ` : ""}
+                          {fact.value}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {isPending && (
+                    <div className="conversation-actions">
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="primary"
+                        disabled={deciding}
+                        onClick={() =>
+                          runBusy(`canon:${entry.id}`, () =>
+                            dispatch({
+                              type: "canon.decide",
+                              projectId,
+                              entityId: entry.id,
+                              version: entry.version,
+                              status: "approved",
+                            }),
+                          )
+                        }
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="ghost"
+                        disabled={deciding}
+                        onClick={() =>
+                          runBusy(`canon:${entry.id}`, () =>
+                            dispatch({
+                              type: "canon.decide",
+                              projectId,
+                              entityId: entry.id,
+                              version: entry.version,
+                              status: "locked",
+                            }),
+                          )
+                        }
+                      >
+                        <Lock size={11} aria-hidden="true" />
+                        Lock
+                      </button>
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="ghost"
+                        disabled={deciding}
+                        onClick={() =>
+                          runBusy(`canon:${entry.id}`, () =>
+                            dispatch({
+                              type: "canon.decide",
+                              projectId,
+                              entityId: entry.id,
+                              version: entry.version,
+                              status: "deprecated",
+                            }),
+                          )
+                        }
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </details>
+      )}
 
       {batch.synthesis?.status === "completed" && conflictCount > 0 && (
         <details className="conversation-orch-fold">

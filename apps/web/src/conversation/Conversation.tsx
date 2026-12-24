@@ -69,6 +69,7 @@ type TeamPreset = {
   writingMode: WritingMode;
   roleModels: Partial<Record<DelegatableRole, string>>;
   fallbackModelId: string;
+  requirePlanApproval: boolean;
 };
 
 const DEFAULT_TEAM_ROLES: DelegatableRole[] = ["story-architect", "worldbuild", "character-forge"];
@@ -80,6 +81,7 @@ function loadTeamPreset(projectId: string): TeamPreset {
     writingMode: "propose",
     roleModels: {},
     fallbackModelId: "",
+    requirePlanApproval: false,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -96,6 +98,7 @@ function loadTeamPreset(projectId: string): TeamPreset {
       roleModels:
         parsed.roleModels && typeof parsed.roleModels === "object" ? { ...parsed.roleModels } : {},
       fallbackModelId: typeof parsed.fallbackModelId === "string" ? parsed.fallbackModelId : "",
+      requirePlanApproval: parsed.requirePlanApproval === true,
     };
   } catch {
     return fallback;
@@ -150,6 +153,9 @@ export function Conversation({
     initialPreset.roleModels,
   );
   const [fallbackModelId, setFallbackModelId] = useState<string>(initialPreset.fallbackModelId);
+  const [requirePlanApproval, setRequirePlanApproval] = useState<boolean>(
+    initialPreset.requirePlanApproval,
+  );
   const [teamRoles, setTeamRoles] = useState<DelegatableRole[]>(initialPreset.teamRoles);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
 
@@ -211,6 +217,7 @@ export function Conversation({
       setWritingMode(loaded.writingMode);
       setRoleModels(loaded.roleModels);
       setFallbackModelId(loaded.fallbackModelId);
+      setRequirePlanApproval(loaded.requirePlanApproval);
     }
     void threadId;
     setTeamOpen(false);
@@ -224,8 +231,9 @@ export function Conversation({
       writingMode,
       roleModels,
       fallbackModelId,
+      requirePlanApproval,
     });
-  }, [projectId, teamRoles, teamDepth, writingMode, roleModels, fallbackModelId]);
+  }, [projectId, teamRoles, teamDepth, writingMode, roleModels, fallbackModelId, requirePlanApproval]);
 
   const feed = useMemo(() => {
     const msgIndex = new Map<string, number>();
@@ -302,6 +310,7 @@ export function Conversation({
     (b) =>
       b.parentThreadId === threadId &&
       (b.status === "planning" ||
+        b.status === "awaiting-approval" ||
         b.status === "executing" ||
         b.status === "critiquing" ||
         b.status === "synthesizing"),
@@ -381,6 +390,7 @@ export function Conversation({
           writingMode,
           ...(Object.keys(overrides).length > 0 ? { roleModels: overrides } : {}),
           ...(validFallback ? { fallbackModelId: validFallback } : {}),
+          ...(requirePlanApproval ? { requirePlanApproval: true } : {}),
           ...(targetSceneId ? { targetSceneIds: [targetSceneId] } : {}),
           goal,
         });
@@ -1006,6 +1016,7 @@ export function Conversation({
                   onSelectThread={onSelect}
                   onDraftReview={(proposalId) => onDraftReview?.(proposalId)}
                   onOpenScene={onOpenScene}
+                  onCanon={onCanon}
                 />
               ) : (
                 renderDelegationBatch(item.batch)
@@ -1219,6 +1230,14 @@ export function Conversation({
                     </button>
                   </fieldset>
                 )}
+                <button
+                  type="button"
+                  className="conversation-team-pill"
+                  aria-pressed={requirePlanApproval}
+                  onClick={() => setRequirePlanApproval((v) => !v)}
+                >
+                  Review plan first
+                </button>
                 <button
                   type="button"
                   className="conversation-btn"

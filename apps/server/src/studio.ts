@@ -635,6 +635,12 @@ export class Studio {
           after = started.after;
           break;
         }
+        case "orchestration.approvePlan": {
+          const approved = this.orchestration.prepareApprovePlan(book, cmd);
+          id = approved.id;
+          after = approved.after;
+          break;
+        }
         case "orchestration.cancel": {
           const cancelled = this.orchestration.prepareCancel(book, cmd);
           id = cancelled.id;

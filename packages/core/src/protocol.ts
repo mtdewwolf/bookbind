@@ -353,12 +353,27 @@ export const command = z.discriminatedUnion("type", [
     writingMode: writingMode.optional(),
     roleModels: z.partialRecord(z.enum(delegatableRoles), modelId).optional(),
     fallbackModelId: modelId.optional(),
+    requirePlanApproval: z.boolean().optional(),
     targetSceneIds: z.array(id).max(8).optional(),
     goal: z
       .string()
       .min(1)
       .max(32000)
       .refine((text) => text.trim().length > 0),
+  }),
+  z.strictObject({
+    type: z.literal("orchestration.approvePlan"),
+    ...scope,
+    batchId: id,
+    edits: z
+      .array(
+        z.strictObject({
+          taskId: id,
+          focus: z.string().trim().min(1).max(600),
+        }),
+      )
+      .max(8)
+      .optional(),
   }),
   z.strictObject({
     type: z.literal("orchestration.cancel"),
@@ -402,6 +417,12 @@ export const command = z.discriminatedUnion("type", [
     sceneId: id.optional(),
     baseId: id.optional(),
     writingMode: writingMode.optional(),
+    selectedText: z
+      .string()
+      .min(1)
+      .max(8000)
+      .refine((text) => text.trim().length > 0 && !text.includes("\r") && !text.includes("\0"))
+      .optional(),
     instruction: z
       .string()
       .min(1)

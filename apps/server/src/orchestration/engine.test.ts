@@ -1248,4 +1248,197 @@ describe("Creative Orchestration Layer V1", () => {
     expect(afterAccept.scenes[1]?.provenance?.skill).toBe("chapter-writer");
     studio.close();
   });
+
+  test("requirePlanApproval pauses before Wave 1, applies author focus edits (keeping Beta Reader unspoiled), and supports surgical selectedText patch revision", async () => {
+    let seenArchitectFocus = "";
+    let seenSelectedPassage = "";
+    let seenSelectionInstruction = "";
+
+    const approvalProvider: Provider = {
+      async catalog() {
+        return {
+          models: [{ id: "local:rules", provider: "local", name: "Local rules" }],
+          providers: [{ provider: "local", detail: "ready", status: "ready" }],
+        };
+      },
+      async generate(_model, job: Job, prompt) {
+        const data = JSON.parse(prompt.data) as Record<string, unknown>;
+        switch (job.task.skill) {
+          case "lead-editor-plan":
+            return {
+              planSummary: "Initial plan for Act 1 storm scene.",
+              assignments: [
+                {
+                  role: "story-architect",
+                  focus: "Initial architect focus.",
+                  deliverable: "Plot beats.",
+                  questionsToResolve: ["What triggers the turn?"],
+                  outOfScope: [],
+                },
+                {
+                  role: "reader-simulation",
+                  focus: "Should never be overwritten.",
+                  deliverable: "Unspoiled reaction.",
+                  questionsToResolve: [],
+                  outOfScope: [],
+                },
+              ],
+            };
+          case "story-architect": {
+            const brief = data.brief as { focus?: string } | undefined;
+            seenArchitectFocus = brief?.focus ?? "";
+            return {
+              reply: "Raised stakes around the harbor lock timer.",
+              question: "",
+              proposals: [],
+              concreteOptions: [],
+              risks: [],
+              crossRoleNotes: [],
+            };
+          }
+          case "reader-simulation":
+            return {
+              reply: "The opening fog image pulled me straight into the pier.",
+              question: "",
+              proposals: [],
+              concreteOptions: [],
+              risks: [],
+              crossRoleNotes: [],
+            };
+          case "lead-editor-synthesize":
+            return {
+              summary: "Approved plan executed cleanly.",
+              openDecisions: [],
+              conflicts: [],
+            };
+          case "scene-reviser": {
+            seenSelectedPassage = String(data.selectedPassage ?? "");
+            seenSelectionInstruction = String(data.instruction ?? "");
+            return {
+              title: "Chapter 1 · Salt Pier",
+              patches: [
+                {
+                  findText: "The lantern sputtered weakly in the rain.",
+                  replaceText: "The brass lantern hissed and guttered as sleet lashed the glass.",
+                },
+              ],
+              rationale: "Sharpened sensory specificity in the selected sentence only.",
+              beatSummary: "Elevated lantern imagery without touching surrounding paragraphs.",
+              suggestedCanonNotes: [],
+            };
+          }
+          default:
+            throw new Error(`Unexpected skill: ${job.task.skill}`);
+        }
+      },
+    };
+
+    const studio = new Studio(":memory:", approvalProvider);
+    const send = (cmd: Command) => studio.dispatch(cmd);
+    const pid = (await send({ type: "project.create", title: "Plan & Patch Book", format: "Novel" })).id;
+    const text =
+      "Opening paragraph with Mara watching the harbor.\n\nThe lantern sputtered weakly in the rain.\n\nClosing bell rang twelve times.";
+    const closingBellStart = text.indexOf("Closing bell");
+    const sid = (
+      await send({
+        type: "scene.create",
+        projectId: pid,
+        title: "Chapter 1 · Salt Pier",
+        doc: {
+          text,
+          marks: [{ type: "italic", from: closingBellStart, to: closingBellStart + 12 }],
+        },
+      })
+    ).id;
+    const tid = (await send({ type: "thread.create", projectId: pid, title: "Act 1" })).id;
+    await send({ type: "thread.model", projectId: pid, threadId: tid, modelId: "local:rules" });
+
+    // 1. Start with requirePlanApproval: true -> pauses in awaiting-approval before Wave 1!
+    const batchId = (
+      await send({
+        type: "orchestration.start",
+        projectId: pid,
+        parentThreadId: tid,
+        coordinatorModelId: "local:rules",
+        roles: ["story-architect", "reader-simulation"],
+        depth: "quick",
+        requirePlanApproval: true,
+        goal: "Tighten the opening harbor beat.",
+      })
+    ).id;
+    await studio.idle();
+
+    const paused = studio.library.snapshot(pid).batches?.find((b) => b.id === batchId);
+    expect(paused?.status).toBe("awaiting-approval");
+    expect(paused?.tasks.every((t) => t.runId === null)).toBe(true);
+    const archTask = paused?.tasks.find((t) => t.role === "story-architect");
+    const betaTask = paused?.tasks.find((t) => t.role === "reader-simulation");
+    if (!archTask || !betaTask) throw new Error("Expected architect and beta reader tasks");
+    const originalBetaFocus = betaTask.focus;
+
+    // 2. Approve plan with edited focus (and confirm Beta Reader focus cannot be spoiled/overwritten)
+    await send({
+      type: "orchestration.approvePlan",
+      projectId: pid,
+      batchId,
+      edits: [
+        { taskId: archTask.taskId, focus: "Focus strictly on the 90-second harbor lock timer." },
+        { taskId: betaTask.taskId, focus: "SPOILER: The villain is Mara's brother." },
+      ],
+    });
+    await studio.idle();
+
+    const completed = studio.library.snapshot(pid).batches?.find((b) => b.id === batchId);
+    expect(completed?.status).toBe("completed");
+    expect(seenArchitectFocus).toBe("Focus strictly on the 90-second harbor lock timer.");
+    expect(completed?.tasks.find((t) => t.role === "reader-simulation")?.focus).toBe(originalBetaFocus);
+
+    // 3. Selection revision rejects unmatched passage and non-reviser skills
+    const head = studio.library.head(pid, sid);
+    await expect(
+      send({
+        type: "draft.request",
+        projectId: pid,
+        threadId: tid,
+        modelId: "local:rules",
+        skill: "scene-reviser",
+        mode: "revise-scene",
+        sceneId: sid,
+        baseId: head.id,
+        selectedText: "This passage does not exist in the scene.",
+        instruction: "Make it punchier.",
+      }),
+    ).rejects.toThrow("highlighted passage was not found");
+
+    // 4. Surgical selectedText revision passes clean untrusted selectedPassage and preserves surrounding marks!
+    await send({
+      type: "draft.request",
+      projectId: pid,
+      threadId: tid,
+      modelId: "local:rules",
+      skill: "scene-reviser",
+      mode: "revise-scene",
+      sceneId: sid,
+      baseId: head.id,
+      writingMode: "propose",
+      selectedText: "The lantern sputtered weakly in the rain.",
+      instruction: "Sharpen the sensory tension.",
+    });
+    await studio.idle();
+
+    expect(seenSelectedPassage).toBe("The lantern sputtered weakly in the rain.");
+    expect(seenSelectionInstruction).toBe("Sharpen the sensory tension.");
+    const proposal = studio.library.snapshot(pid).draftProposals?.[0];
+    expect(proposal?.status).toBe("pending");
+    expect(proposal?.proposedDoc.text).toContain("Opening paragraph with Mara watching the harbor.");
+    expect(proposal?.proposedDoc.text).toContain(
+      "The brass lantern hissed and guttered as sleet lashed the glass.",
+    );
+    expect(proposal?.proposedDoc.marks).toHaveLength(1);
+    const mark = proposal?.proposedDoc.marks[0];
+    if (!mark) throw new Error("Expected preserved italic mark");
+    expect(proposal.proposedDoc.text.slice(mark.from, mark.to)).toBe("Closing bell");
+
+    studio.close();
+  });
 });

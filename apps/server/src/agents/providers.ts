@@ -431,19 +431,25 @@ export class Providers implements Provider {
             };
           }
           if (job.task.skill === "scene-reviser" && job.task.patchMode && job.task.sceneText) {
-            const firstPara =
-              job.task.sceneText.split(/\n\n+/)[0]?.trim() || job.task.sceneText.slice(0, 120);
+            const anchor =
+              job.task.selectedText && job.task.sceneText.includes(job.task.selectedText)
+                ? job.task.selectedText
+                : job.task.sceneText.split(/\n\n+/)[0]?.trim() || job.task.sceneText.slice(0, 120);
+            const direction = promptLine.replace(
+              /^Revise ONLY this selected passage verbatim[\s\S]*?Author direction:\s*/i,
+              "",
+            );
             return {
               title: baseTitle,
               patches: [
                 {
-                  findText: firstPara,
-                  replaceText: `${firstPara}\n\n${promptLine}`,
+                  findText: anchor,
+                  replaceText: `${anchor} ${direction}`,
                 },
               ],
               rationale:
-                "Offline targeted patch generated locally so you can test long-scene diff review, formatting preservation, and rollback.",
-              beatSummary: promptLine.slice(0, 240),
+                "Offline targeted patch generated locally so you can test selection/long-scene diff review, formatting preservation, and rollback.",
+              beatSummary: direction.slice(0, 240),
               suggestedCanonNotes: [],
             };
           }

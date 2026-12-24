@@ -302,6 +302,7 @@ export type Job = {
         brief?: SpecialistBriefContext;
         teamConstraints?: readonly string[];
         patchMode?: boolean;
+        selectedText?: string;
       };
 };
 

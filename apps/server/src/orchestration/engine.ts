@@ -251,6 +251,7 @@ function isTerminalTaskStatus(status: TaskBrief["status"]): boolean {
 function isInFlightBatchStatus(status: OrchestrationBatch["status"]): boolean {
   return (
     status === "planning" ||
+    status === "awaiting-approval" ||
     status === "executing" ||
     status === "critiquing" ||
     status === "synthesizing"
@@ -421,6 +422,7 @@ export class OrchestrationEngine {
       writingMode: cmd.writingMode ?? "propose",
       coordinatorModelId: cmd.coordinatorModelId,
       ...(cmd.fallbackModelId ? { fallbackModelId: cmd.fallbackModelId } : {}),
+      ...(cmd.requirePlanApproval ? { requirePlanApproval: true } : {}),
       planRunId,
       planSummary: null,
       planError: null,
@@ -516,6 +518,17 @@ export class OrchestrationEngine {
       sceneText = head.doc.text;
     }
 
+    if (cmd.selectedText) {
+      if (cmd.mode === "create-scene" || cmd.skill !== "scene-reviser") {
+        throw new Rejected("Selection revision requires Scene reviser on an existing scene.");
+      }
+      if (!sceneText?.includes(cmd.selectedText)) {
+        throw new Rejected(
+          "The highlighted passage was not found in the current scene. Re-select it and try again.",
+        );
+      }
+    }
+
     const now = Date.now();
     const runId = uuid();
     const inputId = uuid();
@@ -545,6 +558,7 @@ export class OrchestrationEngine {
     const mode = cmd.mode;
     const writingMode = cmd.writingMode ?? "propose";
     const skill = cmd.skill;
+    const selectedText = cmd.selectedText;
     const instruction = cmd.instruction;
 
     return {
@@ -562,9 +576,84 @@ export class OrchestrationEngine {
             baseId,
             sceneTitle,
             sceneText,
+            ...(selectedText ? { selectedText } : {}),
             signal,
           });
         });
+      },
+    };
+  }
+
+  /**
+   * Approves a paused Lead Editor plan (with optional author focus edits) and launches Wave 1.
+   */
+  prepareApprovePlan(
+    book: Book,
+    cmd: Extract<Command, { type: "orchestration.approvePlan" }>,
+  ): { id: string; after: () => void } {
+    const batch = requireValue(
+      book.batches?.find((item) => item.id === cmd.batchId),
+      "Orchestration batch not found.",
+    );
+    if (batch.status !== "awaiting-approval") {
+      throw new Rejected("This orchestration batch is not waiting for plan approval.");
+    }
+    const now = Date.now();
+    const editsByTask = new Map((cmd.edits ?? []).map((e) => [e.taskId, e.focus]));
+    const activeTasks = batch.tasks.filter((t) => t.status !== "cancelled");
+    if (activeTasks.length === 0) {
+      throw new Rejected("All partner tasks in this plan were canceled.");
+    }
+    const firstWave = Math.min(...activeTasks.map((t) => t.wave ?? 1));
+    const tasksToLaunch: Array<{ taskId: string; runId: string }> = [];
+
+    batch.status = "executing";
+    batch.updatedAt = now;
+    for (const task of activeTasks) {
+      const editedFocus = editsByTask.get(task.taskId);
+      if (editedFocus && task.role !== "reader-simulation") {
+        task.focus = clip(editedFocus, 600);
+      }
+      task.status = "queued";
+      if ((task.wave ?? 1) === firstWave) {
+        const runId = uuid();
+        const inputId = uuid();
+        book.messages.push({
+          id: inputId,
+          threadId: task.childThreadId,
+          text: batch.goal,
+          createdAt: now,
+          role: "author",
+          runId,
+        });
+        book.runs.push({
+          id: runId,
+          threadId: task.childThreadId,
+          modelId: task.modelId,
+          skill: task.role,
+          inputId,
+          status: "queued",
+          createdAt: now,
+          error: null,
+          finishedAt: null,
+          batchId: batch.id,
+          taskId: task.taskId,
+        });
+        task.runId = runId;
+        tasksToLaunch.push({ taskId: task.taskId, runId });
+      } else {
+        task.runId = null;
+      }
+    }
+
+    const projectId = book.project.id;
+    const batchId = batch.id;
+    return {
+      id: batchId,
+      after: () => {
+        for (const item of tasksToLaunch) {
+          this.enqueueSpecialistRun(projectId, batchId, item.taskId, item.runId);
+        }
       },
     };
   }
@@ -1184,11 +1273,13 @@ export class OrchestrationEngine {
         liveRun.finishedAt = now;
         liveBatch.planSummary = clip(plan.planSummary, 1000);
         liveBatch.planError = null;
-        liveBatch.status = "executing";
         liveBatch.updatedAt = now;
 
         const assignmentByRole = new Map(plan.assignments.map((item) => [item.role, item]));
         const firstWave = Math.min(...liveBatch.tasks.map((t) => t.wave ?? 1));
+        const waitForApproval = liveBatch.requirePlanApproval === true;
+        liveBatch.status = waitForApproval ? "awaiting-approval" : "executing";
+
         for (const task of liveBatch.tasks) {
           const assigned = assignmentByRole.get(task.role);
           // Spoiler isolation: NEVER overwrite Beta Reader's brief with text authored by
@@ -1200,7 +1291,7 @@ export class OrchestrationEngine {
             task.outOfScope = clipList(assigned.outOfScope, 6, 240);
           }
           task.status = "queued";
-          if ((task.wave ?? 1) === firstWave) {
+          if (!waitForApproval && (task.wave ?? 1) === firstWave) {
             const runId = uuid();
             const inputId = uuid();
             book.messages.push({
@@ -1227,7 +1318,7 @@ export class OrchestrationEngine {
             task.runId = runId;
             tasksToLaunch.push({ taskId: task.taskId, runId });
           } else {
-            // Later-wave tasks wait cleanly until Wave 1 (or Wave 2) settles.
+            // Later-wave tasks (or plans awaiting author approval) wait until unlocked.
             task.runId = null;
           }
         }
@@ -2300,6 +2391,7 @@ export class OrchestrationEngine {
     readonly sceneText: string | null;
     readonly batchId?: string | null;
     readonly teamConstraints?: readonly string[];
+    readonly selectedText?: string;
     readonly signal: AbortSignal;
   }): Promise<void> {
     const progress = (stage: string, preview?: string) => {
@@ -2319,7 +2411,7 @@ export class OrchestrationEngine {
     const patchMode =
       input.skill === "scene-reviser" &&
       input.mode !== "create-scene" &&
-      (input.sceneText?.length ?? 0) > MAX_WHOLE_SCENE_REVISION_CHARS;
+      (Boolean(input.selectedText) || (input.sceneText?.length ?? 0) > MAX_WHOLE_SCENE_REVISION_CHARS);
 
     try {
       progress(
@@ -2345,6 +2437,7 @@ export class OrchestrationEngine {
                 sceneText: input.sceneText,
                 ...(input.teamConstraints?.length ? { teamConstraints: input.teamConstraints } : {}),
                 ...(patchMode ? { patchMode: true } : {}),
+                ...(input.selectedText ? { selectedText: input.selectedText } : {}),
               }
             : {
                 skill: input.skill,

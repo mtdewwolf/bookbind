@@ -460,6 +460,9 @@
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
+.revise-selection .issue {
+  padding-top: 4px;
+}
 .exception {
   padding: 9px 0;
   overflow-wrap: anywhere;

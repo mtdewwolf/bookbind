@@ -218,6 +218,7 @@ export type OrchestrationSynthesis = z.infer<typeof orchestrationSynthesis>;
 
 export const orchestrationBatchStatus = z.enum([
   "planning",
+  "awaiting-approval",
   "executing",
   "critiquing",
   "synthesizing",
@@ -238,6 +239,7 @@ export const orchestrationBatch = z.strictObject({
   writingMode,
   coordinatorModelId: modelId,
   fallbackModelId: modelId.nullable().optional(),
+  requirePlanApproval: z.boolean().optional(),
   planRunId: id.nullable(),
   planSummary: z.string().max(1200).nullable(),
   planError: z.string().max(500).nullable().optional(),
