@@ -27,6 +27,13 @@ function useRevision(projectId: string, id: string | null) {
   return id && saved?.id === id ? saved : undefined;
 }
 
+function formatWordDelta(after: number, before: number | null): string {
+  if (before === null) return `New scene · ${countLabel(after, "word")}`;
+  const delta = after - before;
+  if (delta === 0) return countLabel(after, "word");
+  return `${delta > 0 ? "+" : ""}${delta} ${Math.abs(delta) === 1 ? "word" : "words"}`;
+}
+
 export function ReviewList({
   book,
   onReview,
@@ -37,14 +44,66 @@ export function ReviewList({
   onDraftReview?: (id: string) => void;
 }) {
   const drafts = book.draftProposals ?? [];
+  const pendingCount =
+    book.changes.filter((c) => c.status === "pending").length +
+    drafts.filter((d) => d.status === "pending").length;
+  const totalCount = book.changes.length + drafts.length;
+  const resolvedCount = totalCount - pendingCount;
+  const [filter, setFilter] = useState<"all" | "pending" | "resolved">(() =>
+    pendingCount > 0 ? "pending" : "all",
+  );
+  const activeFilter = filter === "pending" && pendingCount === 0 ? "all" : filter;
+  const matchesFilter = (status: string) =>
+    activeFilter === "all" || (activeFilter === "pending" ? status === "pending" : status !== "pending");
+  const visibleDrafts = drafts
+    .slice()
+    .reverse()
+    .filter((proposal) => matchesFilter(proposal.status));
+  const visibleChanges = book.changes
+    .slice()
+    .reverse()
+    .filter((item) => matchesFilter(item.status));
+
   return (
     <section className="review-list">
-      <header className="pane-heading">
+      <header className="pane-heading review-pane-head">
         <FileDiff size={16} />
         <h2>Changes</h2>
+        {totalCount > 0 && (
+          <fieldset className="review-filters" aria-label="Filter changes">
+            {pendingCount > 0 && (
+              <button
+                type="button"
+                className="review-filter-pill"
+                aria-pressed={activeFilter === "pending"}
+                onClick={() => setFilter("pending")}
+              >
+                Pending <span>{pendingCount}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="review-filter-pill"
+              aria-pressed={activeFilter === "all"}
+              onClick={() => setFilter("all")}
+            >
+              All <span>{totalCount}</span>
+            </button>
+            {resolvedCount > 0 && (
+              <button
+                type="button"
+                className="review-filter-pill"
+                aria-pressed={activeFilter === "resolved"}
+                onClick={() => setFilter("resolved")}
+              >
+                Resolved <span>{resolvedCount}</span>
+              </button>
+            )}
+          </fieldset>
+        )}
       </header>
       <div className="review-body">
-        {book.changes.length === 0 && drafts.length === 0 ? (
+        {totalCount === 0 ? (
           <div className="quiet-state">
             <FileDiff size={24} />
             <h2>No edits to review</h2>
@@ -53,12 +112,19 @@ export function ReviewList({
               revision keeps prior author prose intact for rollback.
             </p>
           </div>
+        ) : visibleDrafts.length === 0 && visibleChanges.length === 0 ? (
+          <div className="quiet-state">
+            <FileDiff size={22} />
+            <p>No changes match this filter.</p>
+          </div>
         ) : (
           <>
-            {drafts
-              .slice()
-              .reverse()
-              .map((proposal) => (
+            {visibleDrafts.map((proposal) => {
+              const target = proposal.sceneId
+                ? book.scenes.find((s) => s.sceneId === proposal.sceneId)
+                : undefined;
+              const proposedWords = proposal.proposedDoc.text.match(/\S+/gu)?.length ?? 0;
+              return (
                 <button
                   className="change-row"
                   key={`draft:${proposal.id}`}
@@ -72,38 +138,46 @@ export function ReviewList({
                     </span>
                   </span>
                   <span className="hint">
-                    {formatSkillRole(proposal.skill)} · {proposal.beatSummary || proposal.rationale}
+                    {formatSkillRole(proposal.skill)} ·{" "}
+                    {formatWordDelta(
+                      proposedWords,
+                      proposal.mode === "create-scene" ? null : (target?.words ?? null),
+                    )}
+                    {proposal.continuityWarnings.length > 0
+                      ? ` · ${countLabel(proposal.continuityWarnings.length, "warning")}`
+                      : ""}
                   </span>
+                  {(proposal.beatSummary || proposal.rationale) && (
+                    <span className="change-summary">{proposal.beatSummary || proposal.rationale}</span>
+                  )}
                   <span className="hint">{dateLabel(proposal.createdAt)}</span>
                 </button>
-              ))}
-            {book.changes
-              .slice()
-              .reverse()
-              .map((item) => {
-                const scene = book.scenes.find((s) => s.sceneId === item.sceneId);
-                return (
-                  <button
-                    className="change-row"
-                    key={item.id}
-                    type="button"
-                    onClick={() => onReview(item.id)}
-                  >
-                    <span className="row-between">
-                      <strong>{scene?.title}</strong>
-                      <span className="chip" data-tone={item.status}>
-                        {item.status}
-                      </span>
+              );
+            })}
+            {visibleChanges.map((item) => {
+              const scene = book.scenes.find((s) => s.sceneId === item.sceneId);
+              return (
+                <button
+                  className="change-row"
+                  key={item.id}
+                  type="button"
+                  onClick={() => onReview(item.id)}
+                >
+                  <span className="row-between">
+                    <strong>{scene?.title}</strong>
+                    <span className="chip" data-tone={item.status}>
+                      {item.status}
                     </span>
-                    <span className="edited-words">
-                      <del>{item.diagnostic.actual}</del>
-                      <ArrowRight size={14} />
-                      <ins>{item.replacement}</ins>
-                    </span>
-                    <span className="hint">{dateLabel(item.createdAt)}</span>
-                  </button>
-                );
-              })}
+                  </span>
+                  <span className="edited-words">
+                    <del>{item.diagnostic.actual}</del>
+                    <ArrowRight size={14} />
+                    <ins>{item.replacement}</ins>
+                  </span>
+                  <span className="hint">{dateLabel(item.createdAt)}</span>
+                </button>
+              );
+            })}
           </>
         )}
       </div>
@@ -285,13 +359,21 @@ export function DraftReview({
       {baseLoading ? (
         <p role="status">Loading original scene revision…</p>
       ) : (
-        <Compare previous={proposedScene} current={compareBase} />
+        <Compare previous={proposedScene} current={compareBase} addedLabel="Proposed" />
       )}
       <section className="reason">
-        <strong>{proposal.beatSummary || proposal.proposedTitle}</strong>
+        <div className="row-between">
+          <strong>{proposal.beatSummary || proposal.proposedTitle}</strong>
+          <span className="hint">
+            {formatWordDelta(
+              proposedScene.words,
+              proposal.mode === "create-scene" ? null : compareBase.words,
+            )}
+          </span>
+        </div>
         <p>{proposal.rationale}</p>
         {proposal.continuityWarnings.length > 0 && (
-          <p className="hint">
+          <p className="review-warning-box">
             Continuity warnings ({proposal.continuityWarnings.length}):{" "}
             {proposal.continuityWarnings
               .slice(0, 3)
@@ -346,7 +428,15 @@ export function DraftReview({
     </Modal>
   );
 }
-function Compare({ previous, current }: { previous: Scene; current: Scene }) {
+function Compare({
+  previous,
+  current,
+  addedLabel = "Restored",
+}: {
+  previous: Scene;
+  current: Scene;
+  addedLabel?: string;
+}) {
   const [mode, setMode] = useState<"words" | "sentences" | "paragraphs" | "text">("words");
   const diff = useMemo(() => {
     if (mode === "text" || previous.id === current.id) return;
@@ -384,13 +474,23 @@ function Compare({ previous, current }: { previous: Scene; current: Scene }) {
         )}
       </div>
       {previous.id !== current.id && (
-        <p className="hint">
-          {mode === "text"
-            ? "Saved version"
-            : diff
-              ? "What restoring this version will change. Formatting is hidden."
-              : "Large change. Showing the saved text."}
-        </p>
+        <div className="revision-legend-row">
+          <p className="hint">
+            {mode === "text"
+              ? "Saved version"
+              : diff
+                ? addedLabel === "Proposed"
+                  ? "Comparing proposed draft against current scene."
+                  : "What restoring this version will change. Formatting is hidden."
+                : "Large change. Showing the saved text."}
+          </p>
+          {diff && (
+            <span className="diff-legend" aria-hidden="true">
+              <del>Current</del>
+              <ins>{addedLabel}</ins>
+            </span>
+          )}
+        </div>
       )}
       <div className="revision-copy">
         {diff

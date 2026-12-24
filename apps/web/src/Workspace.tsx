@@ -234,6 +234,29 @@ export function Workspace({
     if (showWork && !showAgent) setAgent(true);
     setWork(!showWork);
   };
+  const focused = !single && !navOpen && !chatOpen && workOpen;
+  const toggleFocus = () => {
+    if (single) return;
+    if (focused) {
+      setNav(true);
+      setAgent(true);
+      setWork(true);
+      return;
+    }
+    setNav(false);
+    setAgent(false);
+    setWork(true);
+  };
+  const mobileWorkspaceLabel =
+    view === "scene"
+      ? "Manuscript"
+      : view === "bible"
+        ? "Story bible"
+        : view === "map"
+          ? "Story map"
+          : view === "storyboard"
+            ? "Storyboard"
+            : "Changes";
 
   useEffect(() => {
     const unsubscribe = window.bookbind?.onClose(flush);
@@ -658,6 +681,8 @@ export function Workspace({
                 catalog={catalog}
                 thread={thread}
                 drafts={drafts}
+                focused={focused}
+                onToggleFocus={single ? undefined : toggleFocus}
                 onHistory={() => open("history")}
                 onEntry={bible}
                 onReview={review}
@@ -674,7 +699,7 @@ export function Workspace({
         <div className="mobile-tabs">
           <Button variant="ghost" aria-pressed={!chatOpen} onClick={() => setMobile("work")}>
             <BookOpen />
-            {view === "scene" ? "Manuscript" : view === "changes" ? "Changes" : "Story bible"}
+            {mobileWorkspaceLabel}
           </Button>
           <Button variant="ghost" aria-pressed={chatOpen} onClick={() => setMobile("chat")}>
             <MessagesSquare />

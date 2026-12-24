@@ -82,31 +82,34 @@ export function NewBook({ onDone }: { onDone?: () => void }) {
           <ChevronDown size={16} />
         </span>
       </label>
-      <div className="metadata">
-        <label className="field">
-          Series or universe
-          <input
-            type="text"
-            autoComplete="off"
-            maxLength={140}
-            placeholder="Optional series"
-            value={series}
-            onChange={(e) => setSeries(e.target.value)}
-          />
-        </label>
-        <label className="field">
-          Volume
-          <input
-            type="number"
-            min={1}
-            max={999}
-            placeholder="1"
-            disabled={!series.trim()}
-            value={volume}
-            onChange={(e) => setVolume(e.target.value)}
-          />
-        </label>
-      </div>
+      <details className="series-fold">
+        <summary>Part of a series? (optional)</summary>
+        <div className="metadata">
+          <label className="field">
+            Series or universe
+            <input
+              type="text"
+              autoComplete="off"
+              maxLength={140}
+              placeholder="Optional series"
+              value={series}
+              onChange={(e) => setSeries(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            Volume
+            <input
+              type="number"
+              min={1}
+              max={999}
+              placeholder="1"
+              disabled={!series.trim()}
+              value={volume}
+              onChange={(e) => setVolume(e.target.value)}
+            />
+          </label>
+        </div>
+      </details>
       <Button className="main-action" type="submit" disabled={busy}>
         Create book <ArrowRight size={17} />
       </Button>
@@ -182,29 +185,53 @@ export function Books({
   onClose: () => void;
   onCreate: () => void;
 }) {
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const visible = needle
+    ? projects.filter(
+        (item) =>
+          item.title.toLowerCase().includes(needle) ||
+          item.format.toLowerCase().includes(needle) ||
+          (item.series?.toLowerCase().includes(needle) ?? false),
+      )
+    : projects;
   return (
     <Modal title="Your library" onClose={onClose}>
+      {projects.length >= 4 && (
+        <input
+          className="credential-input"
+          type="search"
+          aria-label="Search library"
+          placeholder="Filter books by title, series, or format…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
       <div className="scroll-list">
-        {projects.map((item) => (
-          <button
-            type="button"
-            key={item.id}
-            className="book-row"
-            aria-current={item.id === current}
-            disabled={switching}
-            onClick={() => onOpenBook(item.id)}
-          >
-            <BookOpen size={19} />
-            <span>
-              <strong>{item.title}</strong>
-              <small>
-                {item.series ? `${item.series}${item.volume ? ` · Vol. ${item.volume}` : ""} · ` : ""}
-                {item.seriesPaused ? "Series paused · " : ""}
-                {item.format} · {dateLabel(item.updatedAt)}
-              </small>
-            </span>
-          </button>
-        ))}
+        {visible.length === 0 ? (
+          <p className="hint">No books match “{query.trim()}”.</p>
+        ) : (
+          visible.map((item) => (
+            <button
+              type="button"
+              key={item.id}
+              className="book-row"
+              aria-current={item.id === current}
+              disabled={switching}
+              onClick={() => onOpenBook(item.id)}
+            >
+              <BookOpen size={19} />
+              <span>
+                <strong>{item.title}</strong>
+                <small>
+                  {item.series ? `${item.series}${item.volume ? ` · Vol. ${item.volume}` : ""} · ` : ""}
+                  {item.seriesPaused ? "Series paused · " : ""}
+                  {item.format} · {dateLabel(item.updatedAt)}
+                </small>
+              </span>
+            </button>
+          ))
+        )}
       </div>
       <div className="action-row">
         <RestoreButton onDone={onClose} />
@@ -228,6 +255,7 @@ export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void
     });
   return (
     <Modal
+      wide
       title="Publish, export & backup"
       onClose={onClose}
       description="Build portable publication outputs or save a full restorable archive."
@@ -262,69 +290,107 @@ export function Exports({ book, onClose }: { book: Snapshot; onClose: () => void
           </>
         )}
       </div>
-      <div className="export-choices">
-        <button type="button" className="book-row" disabled={busy} onClick={() => save("epub")}>
-          <BookOpen />
-          <span>
-            <strong>Export EPUB 3</strong>
-            <small>Standard ebook package with title page and table of contents · EPUB</small>
-          </span>
-        </button>
-        <button type="button" className="book-row" disabled={busy} onClick={() => save("docx")}>
-          <FileText />
-          <span>
-            <strong>Export Word document</strong>
-            <small>Manuscript formatted with styles, headings and emphasis · DOCX</small>
-          </span>
-        </button>
-        <button type="button" className="book-row" disabled={busy} onClick={() => save("pdf")}>
-          <FileType2 />
-          <span>
-            <strong>Export print PDF</strong>
-            <small>Print-ready pages with title page and page numbers · PDF</small>
-          </span>
-        </button>
-        <button
-          type="button"
-          className="book-row"
-          disabled={busy}
-          aria-disabled={busy || Boolean(comicReason)}
-          aria-describedby={comicReasonId}
-          onClick={() => {
-            if (!busy && !comicReason) save("cbz");
-          }}
-        >
-          <FileImage />
-          <span>
-            <strong>Export comic proof</strong>
-            <small id={comicReasonId}>
-              {comicReason ?? "Rendered spreads with speech balloons and a reading order · CBZ"}
-            </small>
-          </span>
-        </button>
-        <button type="button" className="book-row" disabled={busy} onClick={() => save("html")}>
-          <FileCode2 />
-          <span>
-            <strong>Export printable HTML</strong>
-            <small>Self-contained book with literary typography and TOC · HTML</small>
-          </span>
-        </button>
-        <button type="button" className="book-row" disabled={busy} onClick={() => save("markdown")}>
-          <FileText />
-          <span>
-            <strong>Export manuscript</strong>
-            <small>Current text of every scene, including alternatives · Markdown</small>
-          </span>
-        </button>
-        <button type="button" className="book-row" disabled={busy} onClick={() => save("archive")}>
-          <FileArchive />
-          <span>
-            <strong>Back up this book</strong>
-            <small>All scenes, versions, canon and conversations · JSON</small>
-          </span>
-        </button>
+      <div className="export-section">
+        <span className="export-section-label">Publish</span>
+        <div className="export-grid">
+          <button
+            type="button"
+            className="book-row export-tile"
+            disabled={busy}
+            onClick={() => save("epub")}
+          >
+            <BookOpen size={18} />
+            <span>
+              <strong>Export EPUB 3</strong>
+              <small>Ebook package with TOC · EPUB</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="book-row export-tile"
+            disabled={busy}
+            onClick={() => save("docx")}
+          >
+            <FileText size={18} />
+            <span>
+              <strong>Export Word document</strong>
+              <small>Styled manuscript · DOCX</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="book-row export-tile"
+            disabled={busy}
+            onClick={() => save("pdf")}
+          >
+            <FileType2 size={18} />
+            <span>
+              <strong>Export print PDF</strong>
+              <small>Print-ready pages · PDF</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="book-row export-tile"
+            disabled={busy}
+            aria-disabled={busy || Boolean(comicReason)}
+            aria-describedby={comicReasonId}
+            onClick={() => {
+              if (!busy && !comicReason) save("cbz");
+            }}
+          >
+            <FileImage size={18} />
+            <span>
+              <strong>Export comic proof</strong>
+              <small id={comicReasonId}>{comicReason ?? "Rendered spreads & balloons · CBZ"}</small>
+            </span>
+          </button>
+        </div>
       </div>
-      <RestoreButton onDone={onClose} />
+      <div className="export-section">
+        <span className="export-section-label">Backup &amp; portable</span>
+        <div className="export-grid export-grid-compact">
+          <button
+            type="button"
+            className="book-row export-tile"
+            disabled={busy}
+            onClick={() => save("archive")}
+          >
+            <FileArchive size={18} />
+            <span>
+              <strong>Back up this book</strong>
+              <small>Full restorable archive · JSON</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="book-row export-tile"
+            disabled={busy}
+            onClick={() => save("markdown")}
+          >
+            <FileText size={18} />
+            <span>
+              <strong>Export manuscript</strong>
+              <small>Plain text of every scene · MD</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="book-row export-tile"
+            disabled={busy}
+            onClick={() => save("html")}
+          >
+            <FileCode2 size={18} />
+            <span>
+              <strong>Export printable HTML</strong>
+              <small>Self-contained literary HTML</small>
+            </span>
+          </button>
+        </div>
+      </div>
+      <div className="action-row">
+        <RestoreButton onDone={onClose} />
+      </div>
     </Modal>
   );
 }

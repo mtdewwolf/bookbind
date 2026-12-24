@@ -22,7 +22,7 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as m from "./model";
 
 export type OrchestrationBatchCardProps = {
@@ -135,6 +135,7 @@ export function OrchestrationBatchCard({
 }: OrchestrationBatchCardProps) {
   const [retryModels, setRetryModels] = useState<Record<string, string>>({});
   const [planEdits, setPlanEdits] = useState<Record<string, string>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const projectId = book.project.id;
   const isDeep = batch.depth === "deep";
   const steps = isDeep ? PHASE_STEPS : PHASE_STEPS.filter((s) => s.key !== "critiquing");
@@ -146,6 +147,13 @@ export function OrchestrationBatchCard({
     batch.status === "critiquing" ||
     batch.status === "synthesizing";
   const activeWorking = inFlight && !awaitingApproval;
+
+  useEffect(() => {
+    if (!activeWorking) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeWorking]);
   const cancellingBatch = busyKeys.has(`cancel-orch:${batch.id}`);
   const approvingPlan = busyKeys.has(`approve-plan:${batch.id}`);
   const retryingSynthesis = busyKeys.has(`retry-synth:${batch.id}`);
@@ -436,6 +444,14 @@ export function OrchestrationBatchCard({
                         : `${m.formatSkillRole(task.role)} working…`))
                     : null;
                 const livePreview = active && task.runId ? previews?.[task.runId] : undefined;
+                const taskRun = task.runId
+                  ? book.runs.find((item) => item.id === task.runId)
+                  : undefined;
+                const liveElapsedMs =
+                  active && task.status === "running"
+                    ? Math.max(0, nowMs - (taskRun?.createdAt ?? batch.createdAt))
+                    : undefined;
+                const durationLabel = formatDuration(task.durationMs ?? liveElapsedMs);
                 const preview = stage ?? task.error ?? task.focus;
 
                 return (
@@ -466,10 +482,8 @@ export function OrchestrationBatchCard({
                             )}
                             {m.formatRunStatus(task.status)}
                           </span>
-                          {formatDuration(task.durationMs) && (
-                            <span className="conversation-orch-duration">
-                              {formatDuration(task.durationMs)}
-                            </span>
+                          {durationLabel && (
+                            <span className="conversation-orch-duration">{durationLabel}</span>
                           )}
                         </div>
                         <p className="conversation-orch-preview" title={preview}>

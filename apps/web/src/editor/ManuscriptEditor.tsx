@@ -2,7 +2,7 @@ import type { Diagnostic, Manuscript } from "@bookbind/core";
 import type { JSONContent } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { Bold, Italic, Redo2, Undo2 } from "lucide-react";
+import { Bold, Italic, Minus, Redo2, Undo2 } from "lucide-react";
 import { type MouseEvent, type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 import { DiagnosticsPluginKey } from "./diagnosticsExtension.ts";
 import { createManuscriptExtensions } from "./extensions.ts";
@@ -275,6 +275,26 @@ export function ManuscriptEditor({
             onClick={() => editor?.chain().focus().toggleItalic().run()}
           >
             <Italic size={15} strokeWidth={2} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="manuscript-toolbar-button"
+            aria-label="Insert scene break"
+            title="Insert scene break (* * *)"
+            disabled={readOnly || !editor}
+            onMouseDown={keepFocus}
+            onClick={() =>
+              editor
+                ?.chain()
+                .focus()
+                .insertContent([
+                  { type: "paragraph", content: [{ type: "text", text: "* * *" }] },
+                  { type: "paragraph" },
+                ])
+                .run()
+            }
+          >
+            <Minus size={15} strokeWidth={2} aria-hidden="true" />
           </button>
           <span className="manuscript-toolbar-divider" aria-hidden="true" />
           <button

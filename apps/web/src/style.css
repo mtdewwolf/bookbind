@@ -592,3 +592,45 @@ kbd {
   gap: 4px;
   color: var(--muted-foreground);
 }
+.series-fold {
+  font-size: 13.5px;
+  color: var(--muted-foreground);
+}
+.series-fold summary {
+  cursor: pointer;
+  user-select: none;
+}
+.series-fold[open] summary {
+  margin-bottom: 10px;
+}
+.export-section {
+  display: grid;
+  gap: 8px;
+}
+.export-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.export-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.export-tile {
+  padding: 11px 12px;
+  gap: 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+}
+.export-tile:hover:not([aria-disabled="true"]) {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+}
+@media (max-width: 560px) {
+  .export-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

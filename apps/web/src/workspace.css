@@ -70,9 +70,15 @@
 }
 .format-label,
 .connection-status {
-  font-size: 13px;
+  font-size: 12.5px;
   gap: 5px;
   white-space: nowrap;
+}
+.format-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--muted);
+  font-size: 12px;
 }
 .connection-status {
   color: var(--destructive);

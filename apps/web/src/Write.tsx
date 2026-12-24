@@ -14,6 +14,8 @@ import {
   Feather,
   History,
   LoaderCircle,
+  Maximize2,
+  Minimize2,
   PenLine,
   Plus,
   Sparkles,
@@ -54,6 +56,8 @@ type WriterProps = {
   drafts: Drafts;
   thread?: Thread;
   catalog: Catalog;
+  focused?: boolean;
+  onToggleFocus?: () => void;
   onHistory: () => void;
   onReview: (id: string) => void;
   onEntry: (id: string) => void;
@@ -62,7 +66,7 @@ type WriterProps = {
 };
 
 export function Write(props: WriterProps) {
-  const { book, drafts, scene: head, onCopy, onHistory } = props;
+  const { book, drafts, scene: head, onCopy, onHistory, focused = false, onToggleFocus } = props;
   const scene = drafts.value(head);
   const [selection, setSelection] = useState<number | null>(null);
   const [proseOpen, setProseOpen] = useState(false);
@@ -142,7 +146,19 @@ export function Write(props: WriterProps) {
               />
             </div>
           }
-          tools={<IconButton label="Revision history" icon={History} onClick={onHistory} />}
+          tools={
+            <>
+              <IconButton label="Revision history" icon={History} onClick={onHistory} />
+              {onToggleFocus && (
+                <IconButton
+                  label={focused ? "Exit focus mode" : "Focus mode"}
+                  icon={focused ? Minimize2 : Maximize2}
+                  pressed={focused}
+                  onClick={onToggleFocus}
+                />
+              )}
+            </>
+          }
         />
       </div>
       {drafts.state === "failed" && (

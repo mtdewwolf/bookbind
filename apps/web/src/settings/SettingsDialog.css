@@ -240,6 +240,33 @@
   gap: 8px;
 }
 
+.acp-add-fold {
+  gap: 0;
+}
+
+.acp-add-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.acp-add-summary::-webkit-details-marker {
+  display: none;
+}
+
+.acp-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
 .acp-form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

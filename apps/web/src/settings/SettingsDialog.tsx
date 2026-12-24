@@ -968,72 +968,80 @@ export function SettingsDialog({
                   </div>
                 )}
 
-                <form
-                  className="provider-card acp-add-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!acpName.trim() || !acpCommand.trim() || configBusy) return;
-                    const name = acpName.trim();
-                    void addAcpAgent({
-                      id: slugifyId(name),
-                      name,
-                      command: acpCommand.trim(),
-                      args: parseArgs(acpArgs),
-                      enabled: true,
-                    }).then(() => {
-                      setAcpName("");
-                      setAcpCommand("");
-                      setAcpArgs("");
-                    });
-                  }}
+                <details
+                  className="provider-card acp-add-fold"
+                  open={Boolean(acpName || acpCommand || acpArgs)}
                 >
-                  <strong>Add custom ACP agent</strong>
-                  <div className="acp-form-grid">
+                  <summary className="acp-add-summary">
+                    <Plus size={14} aria-hidden="true" />
+                    <span>Add custom ACP agent</span>
+                  </summary>
+                  <form
+                    className="acp-add-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!acpName.trim() || !acpCommand.trim() || configBusy) return;
+                      const name = acpName.trim();
+                      void addAcpAgent({
+                        id: slugifyId(name),
+                        name,
+                        command: acpCommand.trim(),
+                        args: parseArgs(acpArgs),
+                        enabled: true,
+                      }).then(() => {
+                        setAcpName("");
+                        setAcpCommand("");
+                        setAcpArgs("");
+                      });
+                    }}
+                  >
+                    <div className="acp-form-grid">
+                      <label className="field">
+                        Display name
+                        <input
+                          value={acpName}
+                          placeholder="e.g. Kimi ACP"
+                          maxLength={120}
+                          onChange={(e) => setAcpName(e.target.value)}
+                        />
+                      </label>
+                      <label className="field">
+                        Executable command
+                        <input
+                          value={acpCommand}
+                          placeholder="e.g. /usr/local/bin/my-agent or npx"
+                          maxLength={512}
+                          onChange={(e) => setAcpCommand(e.target.value)}
+                        />
+                      </label>
+                    </div>
                     <label className="field">
-                      Display name
+                      Arguments (space-separated)
                       <input
-                        value={acpName}
-                        placeholder="e.g. Kimi ACP"
-                        maxLength={120}
-                        onChange={(e) => setAcpName(e.target.value)}
-                      />
-                    </label>
-                    <label className="field">
-                      Executable command
-                      <input
-                        value={acpCommand}
-                        placeholder="e.g. /usr/local/bin/my-agent or npx"
+                        value={acpArgs}
+                        placeholder="e.g. acp --stdio"
                         maxLength={512}
-                        onChange={(e) => setAcpCommand(e.target.value)}
+                        onChange={(e) => setAcpArgs(e.target.value)}
                       />
                     </label>
-                  </div>
-                  <label className="field">
-                    Arguments (space-separated)
-                    <input
-                      value={acpArgs}
-                      placeholder="e.g. acp --stdio"
-                      maxLength={512}
-                      onChange={(e) => setAcpArgs(e.target.value)}
-                    />
-                  </label>
-                  <div className="action-row">
-                    <Button
-                      type="submit"
-                      size="sm"
-                      disabled={
-                        !canManageHost ||
-                        !configLoaded ||
-                        configBusy ||
-                        !acpName.trim() ||
-                        !acpCommand.trim()
-                      }
-                    >
-                      <Plus size={14} />
-                      Add ACP agent
-                    </Button>
-                  </div>
-                </form>
+                    <div className="action-row">
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={
+                          !canManageHost ||
+                          !configLoaded ||
+                          configBusy ||
+                          !acpName.trim() ||
+                          !acpCommand.trim()
+                        }
+                      >
+                        <Plus size={14} />
+                        Add ACP agent
+                      </Button>
+                    </div>
+                  </form>
+                </details>
               </section>
 
               <section className="stack tight acp-registry-section">
@@ -1228,7 +1236,10 @@ export function SettingsDialog({
                 />
               </label>
               <label className="field">
-                Voice sample
+                <span className="row-between">
+                  <span>Voice sample</span>
+                  {voice.sample.trim() && <small>{voice.sample.trim().split(/\s+/).length} words</small>}
+                </span>
                 <textarea
                   rows={3}
                   value={voice.sample}

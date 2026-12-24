@@ -542,6 +542,34 @@ export function Conversation({
               const quote = item.quote.trim();
               const approve = item.status === "proposed" || item.status === "idea";
               const dismiss = approve;
+              if (!approve) {
+                return (
+                  <li key={item.id}>
+                    <article
+                      className="conversation-card conversation-card-compact"
+                      data-status={item.status}
+                      aria-label={item.name}
+                    >
+                      <div className="conversation-compact-main">
+                        <span className="conversation-card-title">{item.name}</span>
+                        <span className="conversation-card-kind">{m.formatEntityKind(item.kind)}</span>
+                        <span className="conversation-status" data-tone={item.status}>
+                          {item.status === "locked" && <Lock size={10} aria-hidden="true" />}
+                          {m.formatCanonStatus(item.status)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="ghost"
+                        onClick={() => onCanon(item.id)}
+                      >
+                        Open in story bible
+                      </button>
+                    </article>
+                  </li>
+                );
+              }
               return (
                 <li key={item.id}>
                   <article
@@ -617,6 +645,34 @@ export function Conversation({
           <ul className="conversation-list">
             {changes.map((item) => {
               const title = m.sceneTitleForChange(book, item);
+              if (item.status !== "pending") {
+                return (
+                  <li key={item.id}>
+                    <article className="conversation-card conversation-card-compact" aria-label={title}>
+                      <div className="conversation-compact-main">
+                        <span className="conversation-card-title">{title}</span>
+                        <span className="conversation-diff conversation-diff-compact">
+                          <del>{item.diagnostic.actual}</del>
+                          <ArrowRight size={12} aria-hidden="true" />
+                          <ins>{item.replacement}</ins>
+                        </span>
+                        <span className="conversation-status" data-tone={item.status}>
+                          {m.formatChangeStatus(item.status)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="conversation-btn"
+                        data-variant="ghost"
+                        onClick={() => onChangeReview(item.id)}
+                      >
+                        <FileDiff size={13} aria-hidden="true" />
+                        View diff
+                      </button>
+                    </article>
+                  </li>
+                );
+              }
               return (
                 <li key={item.id}>
                   <article className="conversation-card" aria-label={title}>
