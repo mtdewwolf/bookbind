@@ -103,17 +103,56 @@ export class Library {
   private recover() {
     const unfinished = this.db
       .query<{ id: string }, []>(
-        "SELECT id FROM books WHERE EXISTS (SELECT 1 FROM json_each(body,'$.runs') WHERE json_extract(value,'$.status')='running')",
+        "SELECT id FROM books WHERE EXISTS (SELECT 1 FROM json_each(body,'$.runs') WHERE json_extract(value,'$.status') IN ('running','queued')) OR EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(body,'$.batches'),'[]')) WHERE json_extract(value,'$.status') IN ('planning','executing','critiquing','synthesizing'))",
       )
       .all();
     for (const { id } of unfinished) {
       this.write(randomUUID(), "run.interrupted", { id }, () => {
         const record = this.get(id);
+        const now = Date.now();
         for (const run of record.runs) {
-          if (run.status !== "running") continue;
+          if (run.status !== "running" && run.status !== "queued") continue;
           run.status = "interrupted";
-          run.finishedAt = Date.now();
+          run.finishedAt = now;
           run.error = "Bookbind closed during this run. Your input is saved. Retry when ready.";
+        }
+        if (record.batches) {
+          for (const batch of record.batches) {
+            if (
+              batch.status !== "planning" &&
+              batch.status !== "executing" &&
+              batch.status !== "critiquing" &&
+              batch.status !== "synthesizing"
+            ) {
+              continue;
+            }
+            batch.status = "interrupted";
+            batch.updatedAt = now;
+            batch.finishedAt = now;
+            for (const task of batch.tasks) {
+              if (task.status === "queued" || task.status === "running") {
+                task.status = "interrupted";
+                task.error = "Bookbind closed during this run. Retry this branch when ready.";
+                task.finishedAt = now;
+              }
+            }
+            if (
+              batch.critique &&
+              (batch.critique.status === "pending" || batch.critique.status === "running")
+            ) {
+              batch.critique.status = "interrupted";
+              batch.critique.error = "Bookbind closed during deep review.";
+              batch.critique.finishedAt = now;
+            }
+            if (
+              batch.synthesis &&
+              (batch.synthesis.status === "pending" || batch.synthesis.status === "running")
+            ) {
+              batch.synthesis.status = "interrupted";
+              batch.synthesis.error = "Bookbind closed before synthesis finished.";
+              batch.synthesis.finishedAt = now;
+            }
+          }
         }
         this.save(record);
         return { projectId: id, id };
@@ -196,6 +235,14 @@ export class Library {
       )
       .get(projectId, sceneId);
     return scene.parse(JSON.parse(requireValue(row, "Scene not found in this book.").body));
+  }
+  heads(projectId: string): Scene[] {
+    return this.db
+      .query<Row, [string]>(
+        "SELECT body FROM revisions WHERE n IN (SELECT MAX(n) FROM revisions WHERE project_id=? GROUP BY scene_id) ORDER BY n",
+      )
+      .all(projectId)
+      .map(({ body }) => scene.parse(JSON.parse(body)));
   }
   revisionScenes(projectId: string): Map<string, string> {
     const rows = this.db

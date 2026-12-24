@@ -4,14 +4,17 @@ import type { Catalog, Change, Message, Run, Snapshot, Thread } from "@bookbind/
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Conversation } from "./Conversation.tsx";
+import { buildProviderTabs } from "./ModelPicker.tsx";
 import {
   buildThreadTimeline,
+  buildThreadTree,
   describeContextNotice,
   formatCanonStatus,
   formatFact,
   formatGroupedModelLabel,
   formatModelBadge,
   formatModelOptionLabel,
+  formatNestedThreadLabel,
   groupCatalogModels,
   resolveActivityStage,
   resolveRunFailureCopy,
@@ -451,17 +454,48 @@ describe("Conversation component markup", () => {
     );
     expect(html).toContain(">Story idea</label>");
     expect(html).toContain(">Model</label>");
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('aria-label="Model"');
+    expect(html).toContain("Select a model…");
     expect(html).toContain(">Send idea</button>");
     expect(html).toContain('aria-label="New thread"');
-    expect(html).toContain('value="codex:gpt-5.4"');
-    expect(html).toContain('value="local:rules"');
-    expect(html).toContain('label="Codex · ChatGPT subscription"');
-    expect(html).toContain('label="Google Gemini"');
-    expect(html).toContain('label="On-device (non-AI)"');
-    expect(html).toContain("Offline rules (non-AI)");
     expect(html).toContain("never selected automatically");
     expect(html).toContain("What’s on your mind?");
     expect(html.match(/aria-label="New thread"/g)?.length).toBe(1);
+  });
+
+  test("buildProviderTabs includes Antigravity, built-in providers, and custom ACP agents in order", () => {
+    const richCatalog: Catalog = {
+      models: [
+        { id: "antigravity:gemini-4-neon", provider: "antigravity", name: "Gemini Neon" },
+        { id: "codex:gpt-6.3-astra", provider: "codex", name: "GPT-6.3-Astra" },
+        {
+          id: "acp:kimi/k2",
+          provider: "acp",
+          name: "Kimi K2",
+          agentId: "kimi",
+          agentName: "Kimi ACP",
+        },
+        { id: "local:rules", provider: "local", name: "Offline rules" },
+      ],
+      providers: [
+        { provider: "antigravity", detail: "Antigravity 1.6.2 · Signed in", status: "ready" },
+        { provider: "codex", detail: "Signed in", status: "ready" },
+        { provider: "gemini", detail: "Add API key", status: "needs-auth" },
+        {
+          provider: "acp",
+          agentId: "kimi",
+          agentName: "Kimi ACP",
+          detail: "ACP connected",
+          status: "ready",
+        },
+        { provider: "local", detail: "Offline rules", status: "ready" },
+      ],
+    };
+    const tabs = buildProviderTabs(richCatalog, false);
+    expect(tabs.map((tab) => tab.key)).toEqual(["antigravity", "codex", "gemini", "local", "acp:kimi"]);
+    expect(tabs[0]?.models.map((item) => item.id)).toEqual(["antigravity:gemini-4-neon"]);
+    expect(tabs[4]?.label).toBe("ACP · Kimi ACP");
   });
 
   test("renders proposals, changes, active progress, failed recovery, and external context notice", () => {
@@ -661,4 +695,420 @@ test("groupCatalogModels orders providers consistently and labels local vs remot
   expect(formatGroupedModelLabel(local, false)).toBe("Offline rules (non-AI)");
   expect(formatGroupedModelLabel(local, true)).toBe("Server rules (non-AI)");
   expect(groupCatalogModels(models, true)[3]?.label).toBe("Server rules (non-AI)");
+});
+
+test("Conversation renders Lead Editor orchestration card, hides delegated children from top selector, and surfaces draft diffs", () => {
+  const batchId = crypto.randomUUID();
+  const childId = crypto.randomUUID();
+  const taskId = crypto.randomUUID();
+  const planRunId = crypto.randomUUID();
+  const taskRunId = crypto.randomUUID();
+  const synthRunId = crypto.randomUUID();
+  const proposalId = crypto.randomUUID();
+  const parentThread: Thread = {
+    id: THREAD_A,
+    title: "Harbor outline",
+    createdAt: 1000,
+    modelId: "local:rules",
+    parentId: null,
+  };
+  const childThread: Thread = {
+    id: childId,
+    title: "Story architect · Harbor storm",
+    createdAt: 1010,
+    modelId: "codex:gpt-5.4",
+    parentId: THREAD_A,
+    forkAt: 0,
+    delegated: { batchId, role: "story-architect" },
+  };
+  const book = makeSnapshot({
+    threads: [parentThread, childThread],
+    batches: [
+      {
+        id: batchId,
+        parentThreadId: THREAD_A,
+        forkAt: 0,
+        goal: "Pressure-test the foghorn confrontation.",
+        depth: "deep",
+        writingMode: "propose",
+        coordinatorModelId: "local:rules",
+        planRunId,
+        planSummary: "Split structure and drafting into non-overlapping briefs.",
+        status: "completed",
+        tasks: [
+          {
+            taskId,
+            role: "story-architect",
+            modelId: "codex:gpt-5.4",
+            childThreadId: childId,
+            runId: taskRunId,
+            focus: "Shape causal beats for the silent foghorn turn.",
+            deliverable: "Structural beats only.",
+            questionsToResolve: [],
+            ownedKinds: ["plot", "event", "conflict", "theme", "decision"],
+            outOfScope: [],
+            targetSceneIds: [],
+            status: "completed",
+            deliveryState: "delivered",
+            summary: "Delaying the flare raises the stakes.",
+            crossRoleNotes: [],
+            error: null,
+            startedAt: 1010,
+            finishedAt: 1020,
+          },
+        ],
+        critique: {
+          runId: null,
+          status: "completed",
+          tensions: ["Timing tension between tide-lock and signal flare."],
+          blindSpots: [],
+          continuityRisks: [],
+          error: null,
+          finishedAt: 1025,
+        },
+        synthesis: {
+          runId: synthRunId,
+          messageId: null,
+          status: "completed",
+          summary: "Converged on the silent foghorn dilemma.",
+          deduplicatedCount: 1,
+          proposalIds: [],
+          conflicts: [
+            {
+              id: crypto.randomUUID(),
+              title: "Signal timing trade-off",
+              roles: ["story-architect", "worldbuild"],
+              summary: "Fast vs slow tide-lock cycle.",
+              options: ["Fast cycle", "Slow confrontation"],
+            },
+          ],
+          openDecisions: ["Pick the tide-lock duration."],
+          error: null,
+          finishedAt: 1030,
+        },
+        createdAt: 1005,
+        updatedAt: 1030,
+        finishedAt: 1030,
+      },
+    ],
+    draftProposals: [
+      {
+        id: proposalId,
+        batchId,
+        runId: taskRunId,
+        threadId: childId,
+        skill: "scene-writer",
+        modelId: "local:rules",
+        mode: "create-scene",
+        sceneId: null,
+        baseRevisionId: null,
+        proposedTitle: "Fog at Salt Pier",
+        proposedDoc: { text: "The foghorn stopped mid-breath.", marks: [] },
+        rationale: "Opens directly on the sensory break.",
+        beatSummary: "Foghorn dies and Mira reacts.",
+        continuityWarnings: [],
+        status: "pending",
+        createdAt: 1022,
+        decidedAt: null,
+        appliedSceneId: null,
+        appliedRevisionId: null,
+      },
+    ],
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(Conversation, {
+      book,
+      thread: parentThread,
+      catalog: CATALOG,
+      progress: {},
+      dispatch: async () => ({ id: "r1", sequence: 1 }),
+      onNew: () => {},
+      onSelect: () => {},
+      onCanon: () => {},
+      onChangeReview: () => {},
+      onDraftReview: () => {},
+      onSettings: () => {},
+    }),
+  );
+
+  expect(html).toContain("Lead Editor team");
+  expect(html).toContain("Deep");
+  expect(html).toContain("Shape causal beats for the silent foghorn turn.");
+  expect(html).toContain("Signal timing trade-off");
+  expect(html).toContain("Fog at Salt Pier");
+  expect(html).toContain("Review diff");
+  // Delegated child branch should not clutter the primary thread dropdown options.
+  expect(html).not.toContain(">Story architect · Harbor storm</option>");
+});
+
+test("buildThreadTree nests partner threads inside the parent thread that started them", () => {
+  const parent: Thread = {
+    id: THREAD_A,
+    title: "Act 1 Storm",
+    parentId: null,
+    modelId: "local:rules",
+    createdAt: 1000,
+  };
+  const standalone: Thread = {
+    id: THREAD_B,
+    title: "Epilogue notes",
+    parentId: null,
+    modelId: "local:rules",
+    createdAt: 1005,
+  };
+  const child1: Thread = {
+    id: "00000000-0000-4000-8000-000000000031",
+    title: "Story architect · Deepen Chapter 1",
+    parentId: THREAD_A,
+    forkAt: 1,
+    modelId: "local:rules",
+    createdAt: 1010,
+    delegated: {
+      batchId: "00000000-0000-4000-8000-000000000099",
+      role: "story-architect",
+    },
+  };
+  const child2: Thread = {
+    id: "00000000-0000-4000-8000-000000000032",
+    title: "Worldbuilder · Deepen Chapter 1",
+    parentId: THREAD_A,
+    forkAt: 1,
+    modelId: "local:rules",
+    createdAt: 1011,
+    delegated: {
+      batchId: "00000000-0000-4000-8000-000000000099",
+      role: "worldbuild",
+    },
+  };
+
+  const tree = buildThreadTree([parent, standalone, child1, child2]);
+  expect(tree).toHaveLength(2);
+  expect(tree[0]?.thread.id).toBe(THREAD_A);
+  expect(tree[0]?.children.map((c) => c.id)).toEqual([child1.id, child2.id]);
+  expect(tree[0]?.children.map(formatNestedThreadLabel)).toEqual(["Story architect", "Worldbuilder"]);
+  expect(tree[1]?.thread.id).toBe(THREAD_B);
+  expect(tree[1]?.children).toEqual([]);
+});
+
+test("OrchestrationBatchCard renders plan approval, inline canon fold, and retry model switcher", () => {
+  const parentThread: Thread = {
+    id: THREAD_A,
+    title: "Plan & Canon Test",
+    createdAt: 1000,
+    modelId: "codex:gpt-5.4",
+    parentId: null,
+  };
+  const approvalBatchId = "00000000-0000-4000-8000-000000000801";
+  const failedBatchId = "00000000-0000-4000-8000-000000000802";
+  const child1 = "00000000-0000-4000-8000-000000000811";
+  const child2 = "00000000-0000-4000-8000-000000000812";
+  const canonId = "00000000-0000-4000-8000-000000000821";
+  const canonId2 = "00000000-0000-4000-8000-000000000822";
+  const msgId = "00000000-0000-4000-8000-000000000831";
+  const runId = "00000000-0000-4000-8000-000000000841";
+
+  const book = makeSnapshot({
+    threads: [
+      parentThread,
+      {
+        id: child1,
+        title: "Story architect · Plan check",
+        createdAt: 1010,
+        modelId: "codex:gpt-5.4",
+        parentId: THREAD_A,
+        forkAt: 0,
+        delegated: { batchId: approvalBatchId, role: "story-architect" },
+      },
+      {
+        id: child2,
+        title: "Worldbuilder · Retry check",
+        createdAt: 1020,
+        modelId: "codex:gpt-5.4",
+        parentId: THREAD_A,
+        forkAt: 0,
+        delegated: { batchId: failedBatchId, role: "worldbuild" },
+      },
+    ],
+    runs: [
+      {
+        id: runId,
+        threadId: THREAD_A,
+        modelId: "codex:gpt-5.4",
+        skill: "lead-editor-plan",
+        createdAt: 1005,
+        status: "completed",
+        error: null,
+        finishedAt: 1008,
+        inputId: msgId,
+        batchId: approvalBatchId,
+      },
+    ],
+    messages: [
+      {
+        id: msgId,
+        threadId: THREAD_A,
+        role: "author",
+        text: "Review the plan before running.",
+        createdAt: 1005,
+        runId,
+      },
+    ],
+    canon: [
+      {
+        id: canonId,
+        version: 1,
+        kind: "location",
+        name: "Salt Pier Lockhouse",
+        description: "Stone lockhouse guarding the inner tide gate.",
+        facts: [{ key: "detail", value: "Brass pressure valve on east wall" }],
+        quote: "",
+        status: "proposed",
+        sourceId: msgId,
+        createdAt: 1030,
+        origin: "agent",
+      },
+      {
+        id: canonId2,
+        version: 1,
+        kind: "rule",
+        name: "Tide-Lock Pressure Rule",
+        description: "Air valves cannot reset until the outer basin levels.",
+        facts: [{ key: "detail", value: "90-second reset cycle" }],
+        quote: "",
+        status: "proposed",
+        sourceId: msgId,
+        createdAt: 1031,
+        origin: "agent",
+      },
+    ],
+    batches: [
+      {
+        id: approvalBatchId,
+        parentThreadId: THREAD_A,
+        forkAt: 0,
+        goal: "Review the plan before running.",
+        depth: "quick",
+        writingMode: "propose",
+        coordinatorModelId: "codex:gpt-5.4",
+        requirePlanApproval: true,
+        planRunId: runId,
+        planSummary: "Draft the harbor lock beats before writing.",
+        planError: null,
+        status: "awaiting-approval",
+        tasks: [
+          {
+            taskId: "00000000-0000-4000-8000-000000000851",
+            role: "story-architect",
+            modelId: "codex:gpt-5.4",
+            childThreadId: child1,
+            runId: null,
+            focus: "Editable architect focus.",
+            deliverable: "Plot beats.",
+            questionsToResolve: [],
+            ownedKinds: ["plot", "event", "conflict", "theme", "decision"],
+            outOfScope: [],
+            targetSceneIds: [],
+            status: "queued",
+            deliveryState: "pending",
+            summary: null,
+            crossRoleNotes: [],
+            error: null,
+            startedAt: null,
+            finishedAt: null,
+          },
+        ],
+        synthesis: {
+          runId: null,
+          messageId: null,
+          status: "pending",
+          summary: null,
+          deduplicatedCount: 0,
+          proposalIds: [],
+          conflicts: [],
+          openDecisions: [],
+          error: null,
+          finishedAt: null,
+        },
+        createdAt: 1005,
+        updatedAt: 1008,
+        finishedAt: null,
+      },
+      {
+        id: failedBatchId,
+        parentThreadId: THREAD_A,
+        forkAt: 0,
+        goal: "Verify inline canon and retry model switcher.",
+        depth: "quick",
+        writingMode: "propose",
+        coordinatorModelId: "codex:gpt-5.4",
+        planRunId: null,
+        planSummary: null,
+        planError: null,
+        status: "partial",
+        tasks: [
+          {
+            taskId: "00000000-0000-4000-8000-000000000852",
+            role: "worldbuild",
+            modelId: "codex:gpt-5.4",
+            childThreadId: child2,
+            runId: null,
+            focus: "Check lockhouse mechanics.",
+            deliverable: "World rules.",
+            questionsToResolve: [],
+            ownedKinds: ["location", "rule", "organization", "technology", "magic", "language"],
+            outOfScope: [],
+            targetSceneIds: [],
+            status: "failed",
+            deliveryState: "disposed",
+            summary: null,
+            crossRoleNotes: [],
+            error: "Rate limited.",
+            startedAt: 1021,
+            finishedAt: 1022,
+          },
+        ],
+        synthesis: {
+          runId: null,
+          messageId: null,
+          status: "completed",
+          summary: "Staged Salt Pier Lockhouse canon.",
+          deduplicatedCount: 0,
+          proposalIds: [canonId, canonId2],
+          conflicts: [],
+          openDecisions: [],
+          error: null,
+          finishedAt: 1030,
+        },
+        createdAt: 1020,
+        updatedAt: 1030,
+        finishedAt: 1030,
+      },
+    ],
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(Conversation, {
+      book,
+      thread: parentThread,
+      catalog: CATALOG,
+      progress: {},
+      dispatch: async () => ({ id: "r1", sequence: 1 }),
+      onNew: () => {},
+      onSelect: () => {},
+      onCanon: () => {},
+      onChangeReview: () => {},
+      onDraftReview: () => {},
+      onSettings: () => {},
+    }),
+  );
+
+  expect(html).toContain("Review plan");
+  expect(html).toContain("Approve &amp; run team");
+  expect(html).toContain("Editable architect focus.");
+  expect(html).toContain("Proposed canon");
+  expect(html).toContain("Salt Pier Lockhouse");
+  expect(html).toContain("Approve all");
+  expect(html).toContain("Retry model for Worldbuilder");
+  expect(html).toContain("Gemini 2.5 Pro");
 });

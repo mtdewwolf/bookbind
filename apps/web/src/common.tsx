@@ -39,12 +39,14 @@ export function IconButton({
   onClick,
   pressed,
   disabled,
+  className,
 }: {
   label: string;
   icon: LucideIcon;
   onClick: () => void;
   pressed?: boolean;
   disabled?: boolean;
+  className?: string;
 }) {
   return (
     <Tooltip>
@@ -54,6 +56,7 @@ export function IconButton({
           type="button"
           variant="ghost"
           size="icon-sm"
+          className={className}
           onClick={onClick}
           aria-pressed={pressed}
           disabled={disabled}

@@ -35,7 +35,8 @@ function start(token: string, geminiKey?: string) {
     port: desktop ? 0 : Number(process.env.BOOKBIND_PORT ?? 0),
     browser,
     assets: browser ? resolve("apps/web/dist") : undefined,
-    provider: geminiKey ? new Providers({ geminiKey }) : undefined,
+    provider: new Providers({ geminiKey, home }),
+    localAdmin: desktop,
   });
   if (desktop) console.log(`BOOKBIND ${instance.port}`);
   else

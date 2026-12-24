@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { assetFile, isStudio, remoteEndpoint, windowBounds } from "./policy";
+import { assetFile, isStudio, isTrustedAuthUrl, remoteEndpoint, windowBounds } from "./policy";
 
 test("only the trusted top-level studio page can invoke desktop capabilities", () => {
   expect(isStudio("bookbind://studio/")).toBe(true);
@@ -85,4 +85,21 @@ test("window bounds stay inside the display workArea so taskbars never cover con
     minWidth: 640,
     minHeight: 420,
   });
+});
+
+test("only verified Google Antigravity OAuth URLs may open in the system browser", () => {
+  expect(
+    isTrustedAuthUrl(
+      "https://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc123",
+    ),
+  ).toBe(true);
+  for (const url of [
+    "https://evil.example/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=a",
+    "https://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fevil.example&state=a",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "https://user@accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=a",
+  ]) {
+    expect(isTrustedAuthUrl(url)).toBe(false);
+  }
 });

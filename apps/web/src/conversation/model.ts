@@ -1,5 +1,16 @@
 import { type Canon, currentCanon, type Fact } from "@bookbind/core";
-import type { Catalog, Change, Message, Model, Run, Snapshot, Thread } from "@bookbind/core/protocol";
+import type {
+  Catalog,
+  Change,
+  DelegatableRole,
+  DraftProposal,
+  Message,
+  Model,
+  Run,
+  Snapshot,
+  Thread,
+  WritingSkill,
+} from "@bookbind/core/protocol";
 
 export type TimelineItem =
   | {
@@ -17,6 +28,7 @@ export type TimelineItem =
       run: Run | undefined;
       proposals: Canon[];
       changes: Change[];
+      drafts: DraftProposal[];
     }
   | {
       kind: "run-state";
@@ -26,6 +38,7 @@ export type TimelineItem =
       sourceMessage: Message | undefined;
       proposals: Canon[];
       changes: Change[];
+      drafts: DraftProposal[];
     };
 
 export type ContextNotice = {
@@ -35,13 +48,22 @@ export type ContextNotice = {
 };
 
 const PROVIDER_LABELS: Record<Model["provider"], string> = {
+  antigravity: "Antigravity",
   codex: "Codex",
-  gemini: "Gemini",
   opencode: "OpenCode",
+  gemini: "Gemini",
+  acp: "ACP",
   local: "Offline",
 };
 
-const PROVIDER_ORDER: readonly Model["provider"][] = ["codex", "opencode", "gemini", "local"];
+const PROVIDER_ORDER: readonly Model["provider"][] = [
+  "antigravity",
+  "codex",
+  "opencode",
+  "gemini",
+  "acp",
+  "local",
+];
 
 export type ModelGroup = {
   provider: Model["provider"];
@@ -55,12 +77,16 @@ export function providerLabel(provider: Model["provider"]): string {
 
 export function providerGroupLabel(provider: Model["provider"], remote = false): string {
   switch (provider) {
+    case "antigravity":
+      return "Antigravity · Google ACP";
     case "codex":
       return "Codex · ChatGPT subscription";
     case "opencode":
       return "OpenCode Go";
     case "gemini":
       return "Google Gemini";
+    case "acp":
+      return "ACP Agents";
     case "local":
       return remote ? "Server rules (non-AI)" : "On-device (non-AI)";
   }
@@ -228,6 +254,8 @@ export function formatChangeStatus(status: Change["status"]): string {
 
 export function formatRunStatus(status: Run["status"]): string {
   switch (status) {
+    case "queued":
+      return "Queued";
     case "running":
       return "In progress";
     case "cancelled":
@@ -262,6 +290,34 @@ export const CREATIVE_ROLES: ReadonlyArray<{
   { skill: "reader-simulation", label: "Beta reader" },
 ];
 
+export const WRITING_ROLES: ReadonlyArray<{
+  skill: WritingSkill;
+  label: string;
+}> = [
+  { skill: "scene-writer", label: "Scene writer" },
+  { skill: "chapter-writer", label: "Chapter writer" },
+  { skill: "scene-reviser", label: "Scene reviser" },
+];
+
+export const ORCHESTRATION_ROLES: ReadonlyArray<{
+  skill: DelegatableRole;
+  label: string;
+  group: "editorial" | "writing";
+}> = [
+  { skill: "story-architect", label: "Story architect", group: "editorial" },
+  { skill: "worldbuild", label: "Worldbuilder", group: "editorial" },
+  { skill: "character-forge", label: "Character dev", group: "editorial" },
+  { skill: "reader-simulation", label: "Beta reader", group: "editorial" },
+  { skill: "discover", label: "Story partner", group: "editorial" },
+  { skill: "scene-writer", label: "Scene writer", group: "writing" },
+  { skill: "chapter-writer", label: "Chapter writer", group: "writing" },
+  { skill: "scene-reviser", label: "Scene reviser", group: "writing" },
+];
+
+export function isWritingSkill(skill: Run["skill"] | undefined): skill is WritingSkill {
+  return skill === "scene-writer" || skill === "chapter-writer" || skill === "scene-reviser";
+}
+
 export function isCreativeSkill(
   skill: Run["skill"] | undefined,
 ): skill is "discover" | "story-architect" | "worldbuild" | "character-forge" | "reader-simulation" {
@@ -277,6 +333,7 @@ export function isCreativeSkill(
 export function resolveActivityStage(run: Run, progress: Record<string, string>): string {
   const stage = progress[run.id]?.trim();
   if (stage) return stage;
+  if (run.status === "queued") return "Queued in orchestration lane…";
   switch (run.skill) {
     case "continuity-check":
       return "Checking scene continuity…";
@@ -292,12 +349,24 @@ export function resolveActivityStage(run: Run, progress: Record<string, string>)
       return "Exploring character depth…";
     case "reader-simulation":
       return "Reading as a first-time reader…";
+    case "lead-editor-plan":
+      return "Lead Editor decomposing briefs…";
+    case "lead-editor-critique":
+      return "Lead Editor pressure-testing outputs…";
+    case "lead-editor-synthesize":
+      return "Lead Editor synthesizing findings…";
+    case "scene-writer":
+      return "Drafting scene prose…";
+    case "chapter-writer":
+      return "Drafting chapter prose…";
+    case "scene-reviser":
+      return "Revising scene prose…";
     default:
       return "Reading your note…";
   }
 }
 
-export function formatSkillRole(skill: Run["skill"] | undefined): string {
+export function formatSkillRole(skill: string | undefined): string {
   switch (skill) {
     case "continuity-check":
       return "Continuity";
@@ -313,6 +382,16 @@ export function formatSkillRole(skill: Run["skill"] | undefined): string {
       return "Character dev";
     case "reader-simulation":
       return "Beta reader";
+    case "lead-editor-plan":
+    case "lead-editor-critique":
+    case "lead-editor-synthesize":
+      return "Lead Editor";
+    case "scene-writer":
+      return "Scene writer";
+    case "chapter-writer":
+      return "Chapter writer";
+    case "scene-reviser":
+      return "Scene reviser";
     default:
       return "Story partner";
   }
@@ -403,8 +482,28 @@ export function buildThreadTimeline(book: Snapshot, threadId: string | undefined
     else changesByRunId.set(item.runId, [item]);
   }
 
+  const draftsByRunId = new Map<string, DraftProposal[]>();
+  for (const item of book.draftProposals ?? []) {
+    const list = draftsByRunId.get(item.runId);
+    if (list) list.push(item);
+    else draftsByRunId.set(item.runId, [item]);
+  }
+
+  const orchestratedBatchIds = new Set(
+    (book.batches ?? []).filter((batch) => batch.parentThreadId === threadId).map((batch) => batch.id),
+  );
+  const isOrchestratorInternalRun = (run: Run | undefined): boolean =>
+    Boolean(
+      run?.batchId &&
+        orchestratedBatchIds.has(run.batchId) &&
+        (run.skill === "lead-editor-plan" ||
+          run.skill === "lead-editor-critique" ||
+          run.skill === "lead-editor-synthesize"),
+    );
+
   const claimedCanonIds = new Set<string>();
   const claimedChangeRunIds = new Set<string>();
+  const claimedDraftRunIds = new Set<string>();
 
   type OrderedEntry = {
     createdAt: number;
@@ -418,6 +517,7 @@ export function buildThreadTimeline(book: Snapshot, threadId: string | undefined
 
   for (const { message } of threadMessages) {
     const run = runsById.get(message.runId);
+    if (isOrchestratorInternalRun(run)) continue;
     const runOrder = runOrderById.get(message.runId) ?? Number.MAX_SAFE_INTEGER;
     if (message.role === "author") {
       entries.push({
@@ -447,6 +547,8 @@ export function buildThreadTimeline(book: Snapshot, threadId: string | undefined
       ? []
       : (changesByRunId.get(message.runId) ?? []);
     if (changes.length > 0) claimedChangeRunIds.add(message.runId);
+    const drafts = claimedDraftRunIds.has(message.runId) ? [] : (draftsByRunId.get(message.runId) ?? []);
+    if (drafts.length > 0) claimedDraftRunIds.add(message.runId);
 
     entries.push({
       createdAt: message.createdAt,
@@ -461,11 +563,13 @@ export function buildThreadTimeline(book: Snapshot, threadId: string | undefined
         run,
         proposals,
         changes,
+        drafts,
       },
     });
   }
 
   for (const { run } of threadRuns) {
+    if (isOrchestratorInternalRun(run)) continue;
     const sourceMessage = authorById.get(run.inputId) ?? authorByRunId.get(run.id);
     const sourceIds = [run.inputId];
     if (sourceMessage && !sourceIds.includes(sourceMessage.id)) sourceIds.push(sourceMessage.id);
@@ -473,10 +577,13 @@ export function buildThreadTimeline(book: Snapshot, threadId: string | undefined
     const proposals = collectProposals(sourceIds, canonBySourceId, claimedCanonIds);
     const changes = claimedChangeRunIds.has(run.id) ? [] : (changesByRunId.get(run.id) ?? []);
     if (changes.length > 0) claimedChangeRunIds.add(run.id);
+    const drafts = claimedDraftRunIds.has(run.id) ? [] : (draftsByRunId.get(run.id) ?? []);
+    if (drafts.length > 0) claimedDraftRunIds.add(run.id);
 
     const hasAgentReply = agentByRunId.has(run.id);
     const needsRunCard =
-      run.status !== "completed" || (!hasAgentReply && (proposals.length > 0 || changes.length > 0));
+      run.status !== "completed" ||
+      (!hasAgentReply && (proposals.length > 0 || changes.length > 0 || drafts.length > 0));
     if (!needsRunCard) continue;
 
     const anchorTime = sourceMessage ? Math.max(sourceMessage.createdAt, run.createdAt) : run.createdAt;
@@ -493,6 +600,7 @@ export function buildThreadTimeline(book: Snapshot, threadId: string | undefined
         sourceMessage,
         proposals,
         changes,
+        drafts,
       },
     });
   }
@@ -510,4 +618,57 @@ export function buildThreadTimeline(book: Snapshot, threadId: string | undefined
 export function sceneTitleForChange(book: Snapshot, change: Change): string {
   const scene = book.scenes.find((item) => item.sceneId === change.sceneId);
   return scene?.title ?? "Scene correction";
+}
+
+export type ThreadTreeNode = {
+  thread: Thread;
+  children: Thread[];
+};
+
+/**
+ * Groups partner / branched child threads inside the root thread that started them
+ * so the sidebar shows a single clean parent row with nested children underneath.
+ */
+export function buildThreadTree(threads: readonly Thread[]): ThreadTreeNode[] {
+  const byId = new Map<string, Thread>();
+  for (const item of threads) byId.set(item.id, item);
+
+  const rootOf = (item: Thread): string => {
+    const visited = new Set<string>([item.id]);
+    let current: Thread = item;
+    while (current.parentId) {
+      const parent = byId.get(current.parentId);
+      if (!parent || visited.has(parent.id)) break;
+      visited.add(parent.id);
+      current = parent;
+    }
+    return current.id;
+  };
+
+  const nodes = new Map<string, ThreadTreeNode>();
+  const order: ThreadTreeNode[] = [];
+  for (const item of threads) {
+    if (rootOf(item) === item.id) {
+      const node: ThreadTreeNode = { thread: item, children: [] };
+      nodes.set(item.id, node);
+      order.push(node);
+    }
+  }
+  for (const item of threads) {
+    const rootId = rootOf(item);
+    if (rootId === item.id) continue;
+    const node = nodes.get(rootId);
+    if (node) node.children.push(item);
+    else order.push({ thread: item, children: [] });
+  }
+  return order;
+}
+
+/**
+ * Shortens delegated partner branch titles when nested inside their parent thread
+ * (e.g. "Story architect" instead of "Story Architect · Deepen Chapter 1…").
+ */
+export function formatNestedThreadLabel(item: Thread): string {
+  if (item.delegated?.role) return formatSkillRole(item.delegated.role);
+  return item.title;
 }

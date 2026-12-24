@@ -3,6 +3,7 @@ import { type Canon, currentCanon, established, type Manuscript, wordCount } fro
 import { applyReplacement, diagnose, matchExceptions } from "@bookbind/core/compiler";
 import type { Book, Change, Command, Scene } from "@bookbind/core/protocol";
 import { type Library, Rejected, requireValue } from "./library";
+import { invalidatePendingDrafts } from "./orchestration/writing";
 
 type CanonAction = Extract<Command, { type: "canon.create" | "canon.edit" | "canon.decide" }>;
 type SceneAction = Extract<
@@ -151,6 +152,7 @@ export function editScene(db: Library, book: Book, cmd: SceneAction) {
     }
     db.append(projectId, item);
     invalidate(book, (change) => change.sceneId === item.sceneId);
+    invalidatePendingDrafts(book, item.sceneId);
     return parent ? item.id : item.sceneId;
   }
   switch (cmd.type) {

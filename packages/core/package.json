@@ -15,6 +15,7 @@
     "./import": "./src/import.ts",
     "./layout": "./src/layout.ts",
     "./lineage": "./src/lineage.ts",
+    "./orchestration": "./src/orchestration.ts",
     "./pdf": "./src/pdf.ts",
     "./prose": "./src/prose.ts",
     "./protocol": "./src/protocol.ts",

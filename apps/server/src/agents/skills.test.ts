@@ -2,15 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { type Canon, type Diagnostic, entityKinds } from "@bookbind/core";
 import type { Book, Message, Run, Thread } from "@bookbind/core/protocol";
 import {
+  chapterArcSchema,
   continuityCheckInput,
   dialogueReviewInput,
   discoverInput,
   formatEditorialReview,
   instructions,
+  leadEditorDeepSynthesisSchema,
+  manuscriptPatchSchema,
   proseRefineInput,
   readerSimulationInput,
   type SkillId,
   skills,
+  specialistDiscoverySchema,
 } from "./skills";
 import { correction, discovery, editorialReview, type Job } from "./types";
 
@@ -169,12 +173,18 @@ describe("Bstack skill registry and metadata", () => {
   test("defines all registered Bstack skills with read-only zero-tool capabilities", () => {
     const ids = Object.keys(skills).sort() as SkillId[];
     expect(ids).toEqual([
+      "chapter-writer",
       "character-forge",
       "continuity-check",
       "dialogue-review",
       "discover",
+      "lead-editor-critique",
+      "lead-editor-plan",
+      "lead-editor-synthesize",
       "prose-refine",
       "reader-simulation",
+      "scene-reviser",
+      "scene-writer",
       "story-architect",
       "worldbuild",
     ]);
@@ -295,6 +305,10 @@ describe("Bstack skill registry and metadata", () => {
 
     assertOpenAiStrictSchema(discoverPrompt.schema);
     assertOpenAiStrictSchema(correctionPrompt.schema);
+    assertOpenAiStrictSchema(specialistDiscoverySchema);
+    assertOpenAiStrictSchema(leadEditorDeepSynthesisSchema);
+    assertOpenAiStrictSchema(manuscriptPatchSchema);
+    assertOpenAiStrictSchema(chapterArcSchema);
 
     const proposalProps = (
       (discoverPrompt.schema.properties as Record<string, Record<string, unknown>>).proposals
