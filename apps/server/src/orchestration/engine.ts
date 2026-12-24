@@ -6,6 +6,7 @@ import {
   isWritingRole,
   type OrchestrationBatch,
   type OrchestrationConflict,
+  orchestrationWaveForRole,
   ownedCanonKindsFor,
   type StagedCanonCandidate,
   type TaskBrief,
@@ -23,6 +24,8 @@ import { instructions, skills } from "../agents/skills";
 import {
   discovery,
   type Job,
+  leadEditorDeepSynthesisOutput,
+  manuscriptPatchOutput,
   type Provider,
   type SpecialistDiscovery,
   specialistDiscovery,
@@ -37,12 +40,50 @@ import {
   sleepAbortable,
 } from "./scheduler";
 import {
+  applyTextPatches,
   formatDraftSummaryMessage,
   MAX_WHOLE_SCENE_REVISION_CHARS,
   stageOrCommitDraft,
 } from "./writing";
 
 const MAX_RATE_LIMIT_RETRIES = 3;
+const COMBINED_DEEP_MAX_REPORT_CHARS = 8_000;
+
+function isQuotaOrFallbackError(error: unknown): boolean {
+  if (isRateLimitError(error)) return true;
+  const text = error instanceof Error ? error.message : String(error);
+  return /\b(?:quota|usage limit|limit reached|insufficient_quota|unavailable|billing|credits?)\b/i.test(
+    text,
+  );
+}
+
+function buildWave1TeamConstraints(batch: OrchestrationBatch): string[] {
+  const constraints: string[] = [];
+  for (const task of batch.tasks) {
+    if ((task.wave ?? 1) !== 1 || task.status !== "completed") continue;
+    const label = ROLE_LABELS[task.role];
+    if (task.summary) {
+      constraints.push(clip(`[${label}] ${task.summary}`, 420));
+    }
+    for (const staged of task.stagedProposals ?? []) {
+      const factStr = staged.concept.facts.map((f) => `${f.key}=${f.value}`).join("; ");
+      constraints.push(
+        clip(
+          `[${label} canon · ${staged.concept.kind}] ${staged.concept.name}: ${staged.concept.description}${factStr ? ` (${factStr})` : ""}`,
+          360,
+        ),
+      );
+      if (constraints.length >= 20) break;
+    }
+    if (constraints.length >= 20) break;
+  }
+  for (const conflict of batch.synthesis?.conflicts ?? []) {
+    if (conflict.resolvedOption) {
+      constraints.push(clip(`[Author decision] ${conflict.title}: ${conflict.resolvedOption}`, 360));
+    }
+  }
+  return constraints.slice(0, 24);
+}
 
 const ROLE_LABELS: Record<DelegatableRole, string> = {
   discover: "Story partner",
@@ -360,6 +401,7 @@ export class OrchestrationEngine {
         summary: null,
         crossRoleNotes: [],
         stagedProposals: [],
+        wave: orchestrationWaveForRole(role, cmd.roles),
         error: null,
         startedAt: null,
         finishedAt: null,
@@ -375,6 +417,7 @@ export class OrchestrationEngine {
       depth,
       writingMode: cmd.writingMode ?? "propose",
       coordinatorModelId: cmd.coordinatorModelId,
+      ...(cmd.fallbackModelId ? { fallbackModelId: cmd.fallbackModelId } : {}),
       planRunId,
       planSummary: null,
       planError: null,
@@ -459,9 +502,9 @@ export class OrchestrationEngine {
       if (cmd.baseId && head.id !== cmd.baseId) {
         throw new Rejected("This scene has changed. Save or refresh before requesting a revision.");
       }
-      if (head.doc.text.length > MAX_WHOLE_SCENE_REVISION_CHARS) {
+      if (head.doc.text.length > MAX_WHOLE_SCENE_REVISION_CHARS && cmd.skill !== "scene-reviser") {
         throw new Rejected(
-          `“${head.title}” exceeds the ${MAX_WHOLE_SCENE_REVISION_CHARS.toLocaleString()}-character whole-scene revision limit. Split or fork a shorter section before revising.`,
+          `“${head.title}” exceeds the ${MAX_WHOLE_SCENE_REVISION_CHARS.toLocaleString()}-character whole-scene revision limit. Use Scene reviser for targeted span patches or split the scene.`,
         );
       }
       sceneId = head.sceneId;
@@ -774,6 +817,133 @@ export class OrchestrationEngine {
     };
   }
 
+  /**
+   * Records the author's 1-click decision on a surfaced Lead Editor conflict.
+   */
+  resolveConflict(book: Book, cmd: Extract<Command, { type: "orchestration.resolveConflict" }>): string {
+    const batch = requireValue(
+      book.batches?.find((item) => item.id === cmd.batchId),
+      "Orchestration batch not found.",
+    );
+    const conflict = requireValue(
+      batch.synthesis?.conflicts.find((item) => item.id === cmd.conflictId),
+      "Conflict item not found in this batch.",
+    );
+    conflict.resolvedOption = cmd.option;
+    batch.updatedAt = Date.now();
+    return conflict.id;
+  }
+
+  /**
+   * Re-drafts or revises the batch's scene incorporating all resolved author
+   * conflict decisions plus Wave 1 specialist constraints.
+   */
+  prepareRedraft(
+    book: Book,
+    cmd: Extract<Command, { type: "orchestration.redraft" }>,
+  ): { runId: string; after: () => void } {
+    const batch = requireValue(
+      book.batches?.find((item) => item.id === cmd.batchId),
+      "Orchestration batch not found.",
+    );
+    if (isInFlightBatchStatus(batch.status)) {
+      throw new Rejected("Wait for the active orchestration batch to finish before re-drafting.");
+    }
+    const parent = requireValue(
+      book.threads.find((t) => t.id === batch.parentThreadId),
+      "Parent thread not found.",
+    );
+    if (
+      book.runs.some(
+        (run) => run.threadId === parent.id && (run.status === "running" || run.status === "queued"),
+      )
+    ) {
+      throw new Rejected("This thread already has a run in progress.");
+    }
+
+    const resolvedDecisions = (batch.synthesis?.conflicts ?? [])
+      .filter((c) => Boolean(c.resolvedOption))
+      .map((c) => `${c.title}: ${c.resolvedOption}`);
+    if (resolvedDecisions.length === 0) {
+      throw new Rejected("Select at least one conflict option before re-drafting with decisions.");
+    }
+
+    const writerTask = batch.tasks.find((t) => isWritingRole(t.role));
+    const modelId = cmd.modelId ?? writerTask?.modelId ?? batch.coordinatorModelId;
+    const writingMode = cmd.writingMode ?? batch.writingMode ?? "propose";
+    const targetSceneId =
+      batch.tasks.find((t) => t.targetSceneIds.length > 0)?.targetSceneIds[0] ?? null;
+
+    let sceneId: string | null = null;
+    let baseId: string | null = null;
+    let sceneTitle: string | null = null;
+    let sceneText: string | null = null;
+    if (targetSceneId) {
+      const head = this.library.head(book.project.id, targetSceneId);
+      sceneId = head.sceneId;
+      baseId = head.id;
+      sceneTitle = head.title;
+      sceneText = head.doc.text;
+    }
+
+    const skill: WritingSkill = sceneId ? "scene-reviser" : "scene-writer";
+    const mode: DraftProposalMode = sceneId ? "revise-scene" : "create-scene";
+    const instruction = [
+      `Re-draft honoring the author's resolved editorial decisions for: ${batch.goal}`,
+      "Resolved decisions (must be strictly reflected in the prose):",
+      ...resolvedDecisions.map((line) => `- ${line}`),
+    ].join("\n");
+    const teamConstraints = buildWave1TeamConstraints(batch);
+
+    const now = Date.now();
+    const runId = uuid();
+    const inputId = uuid();
+    book.messages.push({
+      id: inputId,
+      threadId: parent.id,
+      text: instruction,
+      createdAt: now,
+      role: "author",
+      runId,
+    });
+    book.runs.push({
+      id: runId,
+      threadId: parent.id,
+      modelId,
+      skill,
+      inputId,
+      status: "queued",
+      createdAt: now,
+      error: null,
+      finishedAt: null,
+      batchId: batch.id,
+    });
+
+    const projectId = book.project.id;
+    return {
+      runId,
+      after: () => {
+        void this.scheduler.enqueue(runId, "author", async (signal) => {
+          await this.executeStandaloneDraft({
+            projectId,
+            runId,
+            skill,
+            mode,
+            writingMode,
+            instruction,
+            sceneId,
+            baseId,
+            sceneTitle,
+            sceneText,
+            batchId: batch.id,
+            teamConstraints,
+            signal,
+          });
+        });
+      },
+    };
+  }
+
   cancelRun(runId: string): boolean {
     return this.scheduler.cancel(runId);
   }
@@ -1015,6 +1185,7 @@ export class OrchestrationEngine {
         liveBatch.updatedAt = now;
 
         const assignmentByRole = new Map(plan.assignments.map((item) => [item.role, item]));
+        const firstWave = Math.min(...liveBatch.tasks.map((t) => t.wave ?? 1));
         for (const task of liveBatch.tasks) {
           const assigned = assignmentByRole.get(task.role);
           // Spoiler isolation: NEVER overwrite Beta Reader's brief with text authored by
@@ -1025,32 +1196,37 @@ export class OrchestrationEngine {
             task.questionsToResolve = clipList(assigned.questionsToResolve, 5, 300);
             task.outOfScope = clipList(assigned.outOfScope, 6, 240);
           }
-          const runId = uuid();
-          const inputId = uuid();
-          book.messages.push({
-            id: inputId,
-            threadId: task.childThreadId,
-            text: liveBatch.goal,
-            createdAt: now,
-            role: "author",
-            runId,
-          });
-          book.runs.push({
-            id: runId,
-            threadId: task.childThreadId,
-            modelId: task.modelId,
-            skill: task.role,
-            inputId,
-            status: "queued",
-            createdAt: now,
-            error: null,
-            finishedAt: null,
-            batchId: liveBatch.id,
-            taskId: task.taskId,
-          });
-          task.runId = runId;
           task.status = "queued";
-          tasksToLaunch.push({ taskId: task.taskId, runId });
+          if ((task.wave ?? 1) === firstWave) {
+            const runId = uuid();
+            const inputId = uuid();
+            book.messages.push({
+              id: inputId,
+              threadId: task.childThreadId,
+              text: liveBatch.goal,
+              createdAt: now,
+              role: "author",
+              runId,
+            });
+            book.runs.push({
+              id: runId,
+              threadId: task.childThreadId,
+              modelId: task.modelId,
+              skill: task.role,
+              inputId,
+              status: "queued",
+              createdAt: now,
+              error: null,
+              finishedAt: null,
+              batchId: liveBatch.id,
+              taskId: task.taskId,
+            });
+            task.runId = runId;
+            tasksToLaunch.push({ taskId: task.taskId, runId });
+          } else {
+            // Later-wave tasks wait cleanly until Wave 1 (or Wave 2) settles.
+            task.runId = null;
+          }
         }
 
         book.project.updatedAt = now;
@@ -1134,9 +1310,12 @@ export class OrchestrationEngine {
     const task = batch?.tasks.find((t) => t.taskId === taskId);
     if (!batch || !task) return;
 
+    const taskStartedAt = Date.now();
+    let effectiveModelId = task.modelId;
+    let fallbackFromModelId: string | undefined;
+
     try {
       progress(`${ROLE_LABELS[task.role]} analyzing story context`);
-      const model = await this.resolveModel(task.modelId, stop);
       const scenes = this.library.heads(projectId);
       const crossModelContext = task.modelId !== batch.coordinatorModelId;
       const briefContext = {
@@ -1153,6 +1332,7 @@ export class OrchestrationEngine {
       let targetSceneId: string | null = null;
       let targetBaseId: string | null = null;
       let writingDraftMode: DraftProposalMode = "create-scene";
+      let patchMode = false;
 
       if (isWritingRole(task.role)) {
         const primaryTargetId = task.targetSceneIds[0] ?? null;
@@ -1162,9 +1342,13 @@ export class OrchestrationEngine {
           const head = scenes.find((s) => s.sceneId === primaryTargetId);
           if (head) {
             if (head.doc.text.length > MAX_WHOLE_SCENE_REVISION_CHARS) {
-              throw new Rejected(
-                `“${head.title}” exceeds the ${MAX_WHOLE_SCENE_REVISION_CHARS.toLocaleString()}-character whole-scene revision limit.`,
-              );
+              if (task.role === "scene-reviser") {
+                patchMode = true;
+              } else {
+                throw new Rejected(
+                  `“${head.title}” exceeds the ${MAX_WHOLE_SCENE_REVISION_CHARS.toLocaleString()}-character whole-scene revision limit. Use Scene reviser for targeted span patches.`,
+                );
+              }
             }
             targetSceneId = head.sceneId;
             targetBaseId = head.id;
@@ -1178,19 +1362,59 @@ export class OrchestrationEngine {
             : targetSceneId && task.role === "scene-writer"
               ? "expand-scene"
               : "create-scene";
+        const teamConstraints = buildWave1TeamConstraints(batch);
+        job = {
+          book: started.book,
+          scenes,
+          run: started.run,
+          task:
+            task.role === "scene-reviser"
+              ? {
+                  skill: "scene-reviser",
+                  mode: writingDraftMode,
+                  instruction: `${task.focus}\n\nAuthor goal: ${batch.goal}`,
+                  sceneId: targetSceneId,
+                  baseId: targetBaseId,
+                  sceneTitle,
+                  sceneText,
+                  brief: briefContext,
+                  ...(teamConstraints.length > 0 ? { teamConstraints } : {}),
+                  ...(patchMode ? { patchMode: true } : {}),
+                }
+              : {
+                  skill: task.role,
+                  mode: writingDraftMode,
+                  instruction: `${task.focus}\n\nAuthor goal: ${batch.goal}`,
+                  sceneId: targetSceneId,
+                  baseId: targetBaseId,
+                  sceneTitle,
+                  sceneText,
+                  brief: briefContext,
+                  ...(teamConstraints.length > 0 ? { teamConstraints } : {}),
+                },
+        };
+      } else if (task.role === "reader-simulation") {
+        // Wave 3 Beta Reader: if a writer drafted a scene in Wave 2, evaluate ONLY
+        // that freshly drafted prose (strictly spoiler-isolated: no Story Bible or other scenes).
+        const wave2Draft = (started.book.draftProposals ?? [])
+          .filter((d) => d.batchId === batch.id)
+          .at(-1);
         job = {
           book: started.book,
           scenes,
           run: started.run,
           task: {
-            skill: task.role,
-            mode: writingDraftMode,
-            instruction: `${task.focus}\n\nAuthor goal: ${batch.goal}`,
-            sceneId: targetSceneId,
-            baseId: targetBaseId,
-            sceneTitle,
-            sceneText,
+            skill: "reader-simulation",
+            text: batch.goal,
             brief: briefContext,
+            ...(wave2Draft
+              ? {
+                  draftPassage: {
+                    title: wave2Draft.proposedTitle,
+                    text: wave2Draft.proposedDoc.text,
+                  },
+                }
+              : {}),
           },
         };
       } else {
@@ -1206,11 +1430,52 @@ export class OrchestrationEngine {
         };
       }
 
-      const raw = await this.generateWithBackoff(model, job, stop, progress);
+      let raw: unknown;
+      try {
+        const primaryModel = await this.resolveModel(task.modelId, stop);
+        raw = await this.generateWithBackoff(primaryModel, job, stop, progress);
+      } catch (primaryError) {
+        const fallbackId = batch.fallbackModelId ?? null;
+        if (
+          !stop.aborted &&
+          fallbackId &&
+          fallbackId !== task.modelId &&
+          isQuotaOrFallbackError(primaryError)
+        ) {
+          progress(`Primary model hit quota/limit; falling back to ${fallbackId}`);
+          const fallbackModel = await this.resolveModel(fallbackId, stop);
+          fallbackFromModelId = task.modelId;
+          effectiveModelId = fallbackModel.id;
+          raw = await this.generateWithBackoff(fallbackModel, job, stop, progress);
+        } else {
+          throw primaryError;
+        }
+      }
       stop.throwIfAborted();
+      const durationMs = Math.max(0, Date.now() - taskStartedAt);
 
       if (isWritingRole(task.role)) {
-        const parsed = skills[task.role].output.parse(raw);
+        const parsedDraft = patchMode
+          ? (() => {
+              const patched = manuscriptPatchOutput.parse(raw);
+              const baseHead = targetSceneId ? this.library.head(projectId, targetSceneId) : null;
+              if (!baseHead) {
+                throw new Rejected("Target scene not found for targeted patch revision.");
+              }
+              const applied = applyTextPatches(baseHead.doc, patched.patches);
+              return {
+                output: {
+                  title: patched.title,
+                  text: applied.doc.text,
+                  rationale: patched.rationale,
+                  beatSummary: patched.beatSummary,
+                  suggestedCanonNotes: patched.suggestedCanonNotes,
+                },
+                precomputedDoc: applied,
+              };
+            })()
+          : { output: skills[task.role].output.parse(raw), precomputedDoc: undefined };
+        const parsed = parsedDraft.output;
         this.library.write(uuid(), "run.completed", { projectId, runId }, () => {
           const book = this.library.get(projectId);
           const liveRun = book.runs.find((r) => r.id === runId && r.status === "running");
@@ -1220,6 +1485,11 @@ export class OrchestrationEngine {
             return { projectId, id: runId };
           }
 
+          if (fallbackFromModelId) {
+            liveRun.modelId = effectiveModelId;
+            liveTask.modelId = effectiveModelId;
+            liveTask.fallbackFromModelId = fallbackFromModelId;
+          }
           const proposal = stageOrCommitDraft(this.library, book, {
             run: liveRun,
             skill: task.role as WritingSkill,
@@ -1229,6 +1499,7 @@ export class OrchestrationEngine {
             writingMode: liveBatch.writingMode,
             batchId: liveBatch.id,
             output: parsed,
+            ...(parsedDraft.precomputedDoc ? { precomputedDoc: parsedDraft.precomputedDoc } : {}),
           });
           const messageText = formatDraftSummaryMessage(proposal, parsed.suggestedCanonNotes);
           const now = Date.now();
@@ -1243,6 +1514,7 @@ export class OrchestrationEngine {
           liveRun.status = "completed";
           liveRun.finishedAt = now;
           liveTask.status = "completed";
+          liveTask.durationMs = durationMs;
           liveTask.summary = clip(
             `${proposal.proposedTitle}: ${parsed.beatSummary || parsed.rationale}`,
             1600,
@@ -1302,6 +1574,11 @@ export class OrchestrationEngine {
             return { projectId, id: runId };
           }
 
+          if (fallbackFromModelId) {
+            liveRun.modelId = effectiveModelId;
+            liveTask.modelId = effectiveModelId;
+            liveTask.fallbackFromModelId = fallbackFromModelId;
+          }
           const now = Date.now();
           book.messages.push({
             id: uuid(),
@@ -1317,6 +1594,7 @@ export class OrchestrationEngine {
           liveRun.status = "completed";
           liveRun.finishedAt = now;
           liveTask.status = "completed";
+          liveTask.durationMs = durationMs;
           liveTask.summary = clip(parsed.reply, 1600);
           liveTask.crossRoleNotes = clipList(overflowNotes, 8, 400);
           liveTask.stagedProposals = ownedProposals;
@@ -1377,6 +1655,64 @@ export class OrchestrationEngine {
       const book = this.library.get(projectId);
       const batch = book.batches?.find((b) => b.id === batchId);
       if (batch?.status !== "executing") return;
+
+      // Wave-based DAG progression: if later-wave tasks (Wave 2 writers / Wave 3 Beta Reader)
+      // are waiting with runId === null, launch the next wave once all prior-wave tasks finish.
+      const waitingTasks = batch.tasks.filter((task) => task.status === "queued" && task.runId === null);
+      if (waitingTasks.length > 0) {
+        const nextWave = Math.min(...waitingTasks.map((t) => t.wave ?? 1));
+        const priorDone = batch.tasks
+          .filter((t) => (t.wave ?? 1) < nextWave)
+          .every((t) => isTerminalTaskStatus(t.status));
+        if (!priorDone) return;
+
+        const toLaunch: Array<{ taskId: string; runId: string }> = [];
+        this.library.write(uuid(), "orchestration.wave", { projectId, batchId, wave: nextWave }, () => {
+          const live = this.library.get(projectId);
+          const liveBatch = live.batches?.find((b) => b.id === batchId);
+          if (liveBatch?.status !== "executing") return { projectId, id: batchId };
+          const now = Date.now();
+          for (const task of liveBatch.tasks) {
+            if ((task.wave ?? 1) !== nextWave || task.status !== "queued" || task.runId !== null) {
+              continue;
+            }
+            const runId = uuid();
+            const inputId = uuid();
+            live.messages.push({
+              id: inputId,
+              threadId: task.childThreadId,
+              text: liveBatch.goal,
+              createdAt: now,
+              role: "author",
+              runId,
+            });
+            live.runs.push({
+              id: runId,
+              threadId: task.childThreadId,
+              modelId: task.modelId,
+              skill: task.role,
+              inputId,
+              status: "queued",
+              createdAt: now,
+              error: null,
+              finishedAt: null,
+              batchId: liveBatch.id,
+              taskId: task.taskId,
+            });
+            task.runId = runId;
+            toLaunch.push({ taskId: task.taskId, runId });
+          }
+          liveBatch.updatedAt = now;
+          live.project.updatedAt = now;
+          this.library.save(live);
+          return { projectId, id: batchId };
+        });
+        for (const item of toLaunch) {
+          this.enqueueSpecialistRun(projectId, batchId, item.taskId, item.runId);
+        }
+        return;
+      }
+
       if (!batch.tasks.every((task) => isTerminalTaskStatus(task.status))) return;
 
       const completedTasks = batch.tasks.filter((task) => task.status === "completed");
@@ -1409,6 +1745,15 @@ export class OrchestrationEngine {
       }
 
       if (batch.depth === "deep" && batch.critique && batch.critique.status === "pending") {
+        // Fast combined Deep pass: when reports fit comfortably in one Lead Editor call,
+        // run Deep Critique + Synthesis together (saving ~35-40s per Deep run while keeping
+        // full tensions, blindSpots, continuityRisks, conflicts, and synthesis).
+        const totalReportChars = completedTasks.reduce((sum, t) => sum + (t.summary?.length ?? 0), 0);
+        if (completedTasks.length <= 5 && totalReportChars <= COMBINED_DEEP_MAX_REPORT_CHARS) {
+          this.startSynthesisStage(projectId, batchId, true);
+          return;
+        }
+
         let critiqueRunId: string | null = null;
         this.library.write(uuid(), "orchestration.critiquing", { projectId, batchId }, () => {
           const live = this.library.get(projectId);
@@ -1567,7 +1912,7 @@ export class OrchestrationEngine {
     if (shouldSynthesize) this.startSynthesisStage(projectId, batchId);
   }
 
-  private startSynthesisStage(projectId: string, batchId: string): void {
+  private startSynthesisStage(projectId: string, batchId: string, includeCritique = false): void {
     let synthRunId: string | null = null;
     this.library.write(uuid(), "orchestration.synthesizing", { projectId, batchId }, () => {
       const live = this.library.get(projectId);
@@ -1600,6 +1945,10 @@ export class OrchestrationEngine {
         batchId: liveBatch.id,
       });
       liveBatch.status = "synthesizing";
+      if (includeCritique && liveBatch.critique && liveBatch.critique.status === "pending") {
+        liveBatch.critique.runId = runId;
+        liveBatch.critique.status = "running";
+      }
       for (const task of liveBatch.tasks) {
         if (task.status === "completed") task.deliveryState = "claimed";
       }
@@ -1625,7 +1974,7 @@ export class OrchestrationEngine {
     if (synthRunId) {
       const runId = synthRunId;
       void this.scheduler.enqueue(runId, "synthesis", async (stop) => {
-        await this.executeSynthesisStage(projectId, batchId, runId, stop);
+        await this.executeSynthesisStage(projectId, batchId, runId, stop, includeCritique);
       });
     }
   }
@@ -1635,6 +1984,7 @@ export class OrchestrationEngine {
     batchId: string,
     synthRunId: string,
     stop: AbortSignal,
+    includeCritique = false,
   ): Promise<void> {
     const progress = (stage: string) => {
       if (!stop.aborted && !this.closed) {
@@ -1654,7 +2004,11 @@ export class OrchestrationEngine {
     const dedup = deduplicateCanonProposals(staged, started.book.canon);
 
     try {
-      progress("Lead Editor synthesizing findings and deduplicating canon");
+      progress(
+        includeCritique
+          ? "Lead Editor pressure-testing and synthesizing findings"
+          : "Lead Editor synthesizing findings and deduplicating canon",
+      );
       const model = await this.resolveModel(batch.coordinatorModelId, stop);
       const scenes = this.library.heads(projectId);
       const job: Job = {
@@ -1665,6 +2019,12 @@ export class OrchestrationEngine {
           skill: "lead-editor-synthesize",
           goal: batch.goal,
           depth: batch.depth,
+          ...(includeCritique
+            ? {
+                includeCritique: true,
+                targetSceneIds: batch.tasks[0]?.targetSceneIds ?? [],
+              }
+            : {}),
           reports: batch.tasks.map((t) => ({
             role: t.role,
             status: t.status,
@@ -1695,7 +2055,17 @@ export class OrchestrationEngine {
       };
       const raw = await this.generateWithBackoff(model, job, stop, progress);
       stop.throwIfAborted();
-      const parsed = skills["lead-editor-synthesize"].output.parse(raw);
+      const parsedDeep = includeCritique ? leadEditorDeepSynthesisOutput.safeParse(raw) : null;
+      const parsed = parsedDeep?.success
+        ? parsedDeep.data
+        : skills["lead-editor-synthesize"].output.parse(raw);
+      const combinedCritique = parsedDeep?.success
+        ? {
+            tensions: parsedDeep.data.tensions,
+            blindSpots: parsedDeep.data.blindSpots,
+            continuityRisks: parsedDeep.data.continuityRisks,
+          }
+        : null;
 
       this.library.write(uuid(), "orchestration.completed", { projectId, batchId }, () => {
         const live = this.library.get(projectId);
@@ -1710,6 +2080,13 @@ export class OrchestrationEngine {
         }
 
         const now = Date.now();
+        if (includeCritique && liveBatch.critique && liveBatch.critique.runId === synthRunId) {
+          liveBatch.critique.status = "completed";
+          liveBatch.critique.tensions = clipList(combinedCritique?.tensions ?? [], 8, 400);
+          liveBatch.critique.blindSpots = clipList(combinedCritique?.blindSpots ?? [], 8, 400);
+          liveBatch.critique.continuityRisks = clipList(combinedCritique?.continuityRisks ?? [], 8, 400);
+          liveBatch.critique.finishedAt = now;
+        }
         const liveStaged = collectStagedProposals(liveBatch);
         const finalDedup = deduplicateCanonProposals(liveStaged, live.canon);
         const priorProposalIds = liveBatch.synthesis.proposalIds;
@@ -1853,6 +2230,8 @@ export class OrchestrationEngine {
     readonly baseId: string | null;
     readonly sceneTitle: string | null;
     readonly sceneText: string | null;
+    readonly batchId?: string | null;
+    readonly teamConstraints?: readonly string[];
     readonly signal: AbortSignal;
   }): Promise<void> {
     const progress = (stage: string) => {
@@ -1868,27 +2247,70 @@ export class OrchestrationEngine {
     const started = this.markRunRunning(input.projectId, input.runId);
     if (!started) return;
 
+    const patchMode =
+      input.skill === "scene-reviser" &&
+      input.mode !== "create-scene" &&
+      (input.sceneText?.length ?? 0) > MAX_WHOLE_SCENE_REVISION_CHARS;
+
     try {
-      progress(`${ROLE_LABELS[input.skill]} drafting manuscript prose`);
+      progress(
+        patchMode
+          ? `${ROLE_LABELS[input.skill]} crafting targeted span patches`
+          : `${ROLE_LABELS[input.skill]} drafting manuscript prose`,
+      );
       const model = await this.resolveModel(started.run.modelId, input.signal);
       const scenes = this.library.heads(input.projectId);
       const job: Job = {
         book: started.book,
         scenes,
         run: started.run,
-        task: {
-          skill: input.skill,
-          mode: input.mode,
-          instruction: input.instruction,
-          sceneId: input.sceneId,
-          baseId: input.baseId,
-          sceneTitle: input.sceneTitle,
-          sceneText: input.sceneText,
-        },
+        task:
+          input.skill === "scene-reviser"
+            ? {
+                skill: "scene-reviser",
+                mode: input.mode,
+                instruction: input.instruction,
+                sceneId: input.sceneId,
+                baseId: input.baseId,
+                sceneTitle: input.sceneTitle,
+                sceneText: input.sceneText,
+                ...(input.teamConstraints?.length ? { teamConstraints: input.teamConstraints } : {}),
+                ...(patchMode ? { patchMode: true } : {}),
+              }
+            : {
+                skill: input.skill,
+                mode: input.mode,
+                instruction: input.instruction,
+                sceneId: input.sceneId,
+                baseId: input.baseId,
+                sceneTitle: input.sceneTitle,
+                sceneText: input.sceneText,
+                ...(input.teamConstraints?.length ? { teamConstraints: input.teamConstraints } : {}),
+              },
       };
       const raw = await this.generateWithBackoff(model, job, input.signal, progress);
       input.signal.throwIfAborted();
-      const parsed = skills[input.skill].output.parse(raw);
+      const resolved = patchMode
+        ? (() => {
+            const patched = manuscriptPatchOutput.parse(raw);
+            const baseHead = input.sceneId ? this.library.head(input.projectId, input.sceneId) : null;
+            if (!baseHead) {
+              throw new Rejected("Target scene not found for targeted patch revision.");
+            }
+            const applied = applyTextPatches(baseHead.doc, patched.patches);
+            return {
+              output: {
+                title: patched.title,
+                text: applied.doc.text,
+                rationale: patched.rationale,
+                beatSummary: patched.beatSummary,
+                suggestedCanonNotes: patched.suggestedCanonNotes,
+              },
+              precomputedDoc: applied,
+            };
+          })()
+        : { output: skills[input.skill].output.parse(raw), precomputedDoc: undefined };
+      const parsed = resolved.output;
 
       this.library.write(
         uuid(),
@@ -1906,8 +2328,9 @@ export class OrchestrationEngine {
             sceneId: input.sceneId,
             baseRevisionId: input.baseId,
             writingMode: input.writingMode,
-            batchId: null,
+            batchId: input.batchId ?? null,
             output: parsed,
+            ...(resolved.precomputedDoc ? { precomputedDoc: resolved.precomputedDoc } : {}),
           });
           const now = Date.now();
           book.messages.push({

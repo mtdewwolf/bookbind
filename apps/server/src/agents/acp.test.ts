@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Studio } from "../studio";
-import { extractJsonAnswer, generateAcpText, probeAcpAgent } from "./acp";
+import { acpPoolSize, closeAcpPool, extractJsonAnswer, generateAcpText, probeAcpAgent } from "./acp";
 import { inferSuggestedCommand } from "./acp-registry";
 import {
   Antigravity,
@@ -15,13 +15,16 @@ import { ProviderConfigStore } from "./config";
 
 const posixTest = process.platform !== "win32" ? test : test.skip;
 
-test("extractJsonAnswer strips markdown fences and rejects non-JSON replies", () => {
+test("extractJsonAnswer strips markdown fences, repairs trailing commas, and rejects non-JSON replies", () => {
   expect(extractJsonAnswer('```json\n{"reply":"Hello","question":"","proposals":[]}\n```')).toEqual({
     reply: "Hello",
     question: "",
     proposals: [],
   });
-  expect(extractJsonAnswer('Here is JSON:\n{"ok":true}')).toEqual({ ok: true });
+  expect(extractJsonAnswer('Here is JSON:\n{"ok":true, "list":[1, 2,],}')).toEqual({
+    ok: true,
+    list: [1, 2],
+  });
   expect(() => extractJsonAnswer("not json at all")).toThrow();
 });
 
@@ -279,3 +282,65 @@ process.stdin.once("data", () => process.exit(0));
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+posixTest(
+  "ACP warm worker pool reuses initialized process with fresh isolated sessions and cleans up",
+  async () => {
+    closeAcpPool();
+    const dir = await mkdtemp(join(tmpdir(), "bookbind-acp-pool-test-"));
+    const script = join(dir, "mock-acp.mjs");
+    const wrapper = join(dir, "mock-acp");
+    await writeFile(
+      script,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+let sessions = 0;
+const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...obj }) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { agentInfo: { name: "MockACP", version: "1.0" }, authMethods: [] } });
+  } else if (msg.method === "session/new") {
+    sessions += 1;
+    send({ id: msg.id, result: { sessionId: "sess-" + sessions, models: { currentModelId: "neon", availableModels: [{ modelId: "neon", name: "Neon" }] } } });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: JSON.stringify({ pid: process.pid, sessionId: sid }) } } } });
+    send({ id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    );
+    await writeFile(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    await chmod(wrapper, 0o700);
+    try {
+      const stages: string[] = [];
+      const call = () =>
+        generateAcpText({
+          binary: wrapper,
+          args: [],
+          env: { PATH: process.env.PATH ?? "" },
+          timeoutMs: 10_000,
+          modelId: "neon",
+          prompt: { system: "Return JSON", data: "{}", schema: { type: "object" } },
+          progress: (s) => stages.push(s),
+          label: "MockACP",
+        }) as Promise<{ pid: number; sessionId: string }>;
+
+      const first = await call();
+      expect(acpPoolSize()).toBe(1);
+      const second = await call();
+      // Same warm subprocess PID, but distinct isolated session ID!
+      expect(second.pid).toBe(first.pid);
+      expect(second.sessionId).not.toBe(first.sessionId);
+      expect(stages.some((s) => s.includes("warm session"))).toBe(true);
+      closeAcpPool();
+      expect(acpPoolSize()).toBe(0);
+    } finally {
+      closeAcpPool();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);

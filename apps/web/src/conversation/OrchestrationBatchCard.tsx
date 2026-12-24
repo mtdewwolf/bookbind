@@ -145,6 +145,15 @@ export function OrchestrationBatchCard({
     (batch.critique?.continuityRisks.length ?? 0) +
     (batch.critique?.blindSpots.length ?? 0);
   const conflictCount = batch.synthesis?.conflicts.length ?? 0;
+  const resolvedConflictCount = (batch.synthesis?.conflicts ?? []).filter((c) =>
+    Boolean(c.resolvedOption),
+  ).length;
+  const redrafting = busyKeys.has(`redraft:${batch.id}`);
+  const formatDuration = (ms?: number) => {
+    if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+    if (ms < 1000) return `${ms}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  };
 
   return (
     <section
@@ -289,15 +298,33 @@ export function OrchestrationBatchCard({
                   <div className="conversation-orch-row-main">
                     <div className="conversation-orch-row-head">
                       <span className="conversation-card-title">{m.formatSkillRole(task.role)}</span>
+                      {task.wave && task.wave > 1 && (
+                        <span className="conversation-card-kind" title={`Wave ${task.wave}`}>
+                          W{task.wave}
+                        </span>
+                      )}
                       <span className="conversation-meta-model">
                         {m.formatModelBadge(task.modelId, catalog, remote)}
                       </span>
+                      {task.fallbackFromModelId && (
+                        <span
+                          className="conversation-card-kind"
+                          title={`Fell back from ${task.fallbackFromModelId}`}
+                        >
+                          Fallback
+                        </span>
+                      )}
                       <span className="conversation-status" data-tone={task.status}>
                         {active && (
                           <Loader2 size={10} className="conversation-spin" aria-hidden="true" />
                         )}
                         {m.formatRunStatus(task.status)}
                       </span>
+                      {formatDuration(task.durationMs) && (
+                        <span className="conversation-orch-duration">
+                          {formatDuration(task.durationMs)}
+                        </span>
+                      )}
                     </div>
                     <p className="conversation-orch-preview" title={preview}>
                       {preview}
@@ -370,27 +397,76 @@ export function OrchestrationBatchCard({
             <AlertTriangle size={12} aria-hidden="true" />
             <span>
               Author decisions needed · {conflictCount} {conflictCount === 1 ? "conflict" : "conflicts"}
+              {resolvedConflictCount > 0 ? ` (${resolvedConflictCount} chosen)` : ""}
             </span>
           </summary>
           <div className="conversation-orch-fold-body">
-            {batch.synthesis.conflicts.map((conflict) => (
-              <article key={conflict.id} className="conversation-card">
-                <div className="conversation-card-head">
-                  <span className="conversation-card-title">{conflict.title}</span>
-                  <span className="conversation-card-kind">
-                    {conflict.roles.map((r) => m.formatSkillRole(r)).join(" vs. ")}
-                  </span>
-                </div>
-                <p className="conversation-desc">{conflict.summary}</p>
-                <ul className="conversation-facts">
-                  {conflict.options.map((opt) => (
-                    <li key={opt} className="conversation-fact">
-                      {opt}
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ))}
+            {batch.synthesis.conflicts.map((conflict) => {
+              const saving = busyKeys.has(`resolve:${conflict.id}`);
+              return (
+                <article key={conflict.id} className="conversation-card">
+                  <div className="conversation-card-head">
+                    <span className="conversation-card-title">{conflict.title}</span>
+                    <span className="conversation-card-kind">
+                      {conflict.roles.map((r) => m.formatSkillRole(r)).join(" vs. ")}
+                    </span>
+                  </div>
+                  <p className="conversation-desc">{conflict.summary}</p>
+                  <div className="conversation-orch-options">
+                    {conflict.options.map((opt) => {
+                      const selected = conflict.resolvedOption === opt;
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          className="conversation-orch-option"
+                          aria-pressed={selected}
+                          disabled={saving || inFlight}
+                          onClick={() =>
+                            runBusy(`resolve:${conflict.id}`, () =>
+                              dispatch({
+                                type: "orchestration.resolveConflict",
+                                projectId,
+                                batchId: batch.id,
+                                conflictId: conflict.id,
+                                option: selected ? null : opt,
+                              }),
+                            )
+                          }
+                        >
+                          {selected && <CheckCircle2 size={11} aria-hidden="true" />}
+                          <span>{opt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </article>
+              );
+            })}
+            {resolvedConflictCount > 0 && !inFlight && (
+              <div className="conversation-actions">
+                <button
+                  type="button"
+                  className="conversation-btn"
+                  data-variant="primary"
+                  disabled={redrafting}
+                  onClick={() =>
+                    runBusy(`redraft:${batch.id}`, () =>
+                      dispatch({
+                        type: "orchestration.redraft",
+                        projectId,
+                        batchId: batch.id,
+                      }),
+                    )
+                  }
+                >
+                  <FileDiff size={13} aria-hidden="true" />
+                  {redrafting
+                    ? "Re-drafting with choices…"
+                    : `Re-draft with ${resolvedConflictCount} ${resolvedConflictCount === 1 ? "decision" : "decisions"}`}
+                </button>
+              </div>
+            )}
           </div>
         </details>
       )}

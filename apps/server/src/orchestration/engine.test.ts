@@ -164,6 +164,15 @@ describe("Creative Orchestration Layer V1", () => {
             };
           case "lead-editor-synthesize":
             return {
+              ...(job.task.includeCritique
+                ? {
+                    tensions: ["Twelve-minute tide-lock cycle tightens Mira's smuggling window."],
+                    blindSpots: [
+                      "Clarify whether the harbor master is watching from the customs house.",
+                    ],
+                    continuityRisks: ["Scene 1 says Mara had blue eyes—check against locked canon."],
+                  }
+                : {}),
               summary:
                 "All four partners converge on a taut 12-minute slack-tide dilemma centered on the Salt Pier Tide-Lock and Mira's hidden override key.",
               openDecisions: [
@@ -814,19 +823,56 @@ describe("Creative Orchestration Layer V1", () => {
         threadId: t3,
         modelId: "local:rules",
       });
+      // Whole-scene expansion via scene-writer on > 12,000-char scene is still rejected
+      // to protect against truncation, while scene-reviser uses targeted span patches losslessly!
       await expect(
         studio3.dispatch({
           type: "draft.request",
           projectId: p3,
           threadId: t3,
           modelId: "local:rules",
-          skill: "scene-reviser",
-          mode: "revise-scene",
+          skill: "scene-writer",
+          mode: "expand-scene",
           sceneId: longSceneId,
           writingMode: "direct-commit",
           instruction: "Tighten the opening.",
         }),
       ).rejects.toThrow(/whole-scene revision limit/i);
+
+      // Long formatted scene (> 12,000 chars) revised cleanly via scene-reviser span patches
+      const longBody = `Opening paragraph at Salt Pier.\n\n${"Middle harbor rain paragraph. ".repeat(440)}\n\nClosing bell paragraph.`;
+      const italicStart = longBody.indexOf("Closing bell");
+      const longFmtSceneId = (
+        await studio3.dispatch({
+          type: "scene.create",
+          projectId: p3,
+          title: "Long Formatted Chapter",
+          doc: {
+            text: longBody,
+            marks: [{ type: "italic", from: italicStart, to: italicStart + 12 }],
+          },
+        })
+      ).id;
+      await studio3.dispatch({
+        type: "draft.request",
+        projectId: p3,
+        threadId: t3,
+        modelId: "local:rules",
+        skill: "scene-reviser",
+        mode: "revise-scene",
+        sceneId: longFmtSceneId,
+        writingMode: "direct-commit",
+        instruction: "Add a crisp foghorn cue after the opening.",
+      });
+      await studio3.idle();
+      const patchedHead = studio3.library.head(p3, longFmtSceneId);
+      expect(patchedHead.doc.text).toContain("Add a crisp foghorn cue");
+      expect(patchedHead.doc.text).toContain("Closing bell paragraph.");
+      // Untouched italic mark on the closing paragraph must be remapped losslessly!
+      expect(patchedHead.doc.marks).toHaveLength(1);
+      const remapped = patchedHead.doc.marks[0];
+      if (!remapped) throw new Error("Expected remapped mark");
+      expect(patchedHead.doc.text.slice(remapped.from, remapped.to)).toBe("Closing bell");
 
       // Formatted scene whose marked text survives -> marks preserved on direct-commit!
       const fmtSceneId = (
@@ -858,5 +904,215 @@ describe("Creative Orchestration Layer V1", () => {
     } finally {
       temp.cleanup();
     }
+  });
+
+  test("V2 optimizations: 3-wave DAG handoff, quota fallback model, duration telemetry, and 1-click conflict resolution -> redraft", async () => {
+    const order: string[] = [];
+    let writerSawConstraints: string[] = [];
+    let betaSawDraftTitle: string | null = null;
+    let redraftInstruction = "";
+
+    const v2Provider: Provider = {
+      async catalog() {
+        return {
+          models: [
+            {
+              id: "antigravity:gemini-4-neon-medium",
+              provider: "antigravity",
+              name: "Gemini Neon (Medium)",
+            },
+            { id: "antigravity:gemini-4-neon-low", provider: "antigravity", name: "Gemini Neon (Low)" },
+            { id: "codex:gpt-5", provider: "codex", name: "GPT-5" },
+          ],
+          providers: [
+            { provider: "antigravity", detail: "ready", status: "ready" },
+            { provider: "codex", detail: "ready", status: "ready" },
+          ],
+        };
+      },
+      async generate(model, job: Job, prompt) {
+        const data = JSON.parse(prompt.data) as Record<string, unknown>;
+        if (model.id === "codex:gpt-5") {
+          throw new Error("You have hit your ChatGPT usage limit.");
+        }
+        order.push(`${job.task.skill}@${model.id}`);
+        switch (job.task.skill) {
+          case "lead-editor-plan":
+            return {
+              planSummary: "Run Worldbuilder in Wave 1, Scene Writer in Wave 2, Beta Reader in Wave 3.",
+              assignments: [
+                {
+                  role: "worldbuild",
+                  focus: "Pin the exact foghorn cadence.",
+                  deliverable: "Foghorn mechanical rule.",
+                  questionsToResolve: ["How long is each blast?"],
+                  outOfScope: ["Do not write prose."],
+                },
+                {
+                  role: "scene-writer",
+                  focus: "Expand Chapter 1 honoring Wave 1 foghorn cadence.",
+                  deliverable: "Expanded scene.",
+                  questionsToResolve: [],
+                  outOfScope: ["Do not invent new canon rules."],
+                },
+                {
+                  role: "reader-simulation",
+                  focus: "React to the drafted scene unspoiled.",
+                  deliverable: "Reader notes.",
+                  questionsToResolve: [],
+                  outOfScope: ["No canon."],
+                },
+              ],
+            };
+          case "worldbuild":
+            return {
+              reply: "The pier-root compressed-air foghorn sounds a 4-second blast every 30 seconds.",
+              question: "",
+              proposals: [
+                {
+                  kind: "technology",
+                  name: "Salt Pier Foghorn",
+                  description: "Compressed-air horn at pier root sounding 4s every 30s.",
+                  facts: [{ key: "detail", value: "4-second blast every 30 seconds" }],
+                  quote: "",
+                },
+              ],
+              concreteOptions: ["Drop pressure mid-blast on beat twelve."],
+              risks: [],
+              crossRoleNotes: [],
+            };
+          case "scene-writer":
+            writerSawConstraints = (data.teamConstraints as string[] | undefined) ?? [];
+            return {
+              title: "Chapter 1 · Fog at Salt Pier",
+              text: "Mara stood on Salt Pier. Every thirty seconds the compressed-air foghorn sounded for four seconds—until it choked mid-blast.",
+              rationale: "Aligned with Wave 1 foghorn cadence.",
+              beatSummary: "Foghorn dies mid-blast at 30-second interval.",
+              suggestedCanonNotes: [],
+            };
+          case "reader-simulation":
+            betaSawDraftTitle = (data.draftPassage as { title?: string } | undefined)?.title ?? null;
+            return {
+              reply: "That sudden silence after the thirty-second cadence hooked me right away.",
+              question: "Who cut the air valve?",
+              proposals: [],
+              concreteOptions: [],
+              risks: [],
+              crossRoleNotes: [],
+            };
+          case "lead-editor-synthesize":
+            return {
+              tensions: ["Choose whether the blackout is sabotage or mechanical failure."],
+              blindSpots: [],
+              continuityRisks: [],
+              summary: "All 3 waves aligned around the 30-second compressed-air foghorn cutout.",
+              openDecisions: ["Confirm sabotage vs mechanical failure."],
+              conflicts: [
+                {
+                  title: "Cause of foghorn cutout",
+                  roles: ["worldbuild", "scene-writer"],
+                  summary: "Sabotage hints vs pure mechanical valve blow-out.",
+                  options: ["Pure mechanical failure", "Subtle valve tampering"],
+                },
+              ],
+            };
+          case "scene-reviser":
+            redraftInstruction = String(data.instruction ?? "");
+            return {
+              title: "Chapter 1 · Fog at Salt Pier",
+              text: "Mara stood on Salt Pier. The brass bleed-cock had been turned half-open—subtle valve tampering choked the foghorn mid-blast.",
+              rationale: "Incorporated resolved author decision (Subtle valve tampering).",
+              beatSummary: "Reveals subtle valve tampering.",
+              suggestedCanonNotes: [],
+            };
+          default:
+            throw new Error(`Unexpected skill: ${job.task.skill}`);
+        }
+      },
+    };
+
+    const studio = new Studio(":memory:", v2Provider);
+    const send = (cmd: Command) => studio.dispatch(cmd);
+    const pid = (await send({ type: "project.create", title: "V2 Book", format: "Novel" })).id;
+    const sid = (
+      await send({
+        type: "scene.create",
+        projectId: pid,
+        title: "Chapter 1 · Fog at Salt Pier",
+        doc: { text: "Mara stood on Salt Pier.", marks: [] },
+      })
+    ).id;
+    const tid = (await send({ type: "thread.create", projectId: pid, title: "Act 1" })).id;
+    await send({
+      type: "thread.model",
+      projectId: pid,
+      threadId: tid,
+      modelId: "antigravity:gemini-4-neon-medium",
+    });
+
+    const batchId = (
+      await send({
+        type: "orchestration.start",
+        projectId: pid,
+        parentThreadId: tid,
+        coordinatorModelId: "antigravity:gemini-4-neon-medium",
+        fallbackModelId: "antigravity:gemini-4-neon-low",
+        roles: ["worldbuild", "scene-writer", "reader-simulation"],
+        depth: "deep",
+        roleModels: {
+          worldbuild: "codex:gpt-5", // Quota exhausted -> must fall back to Gemini Neon (Low)!
+        },
+        targetSceneIds: [sid],
+        goal: "Expand Chapter 1 with the foghorn cutout.",
+      })
+    ).id;
+
+    await studio.idle();
+    const snap = studio.library.snapshot(pid);
+    const batch = snap.batches?.find((b) => b.id === batchId);
+    expect(batch?.status).toBe("completed");
+    // Strict wave ordering: plan -> Wave 1 (worldbuild) -> Wave 2 (scene-writer) -> Wave 3 (reader-simulation) -> combined Deep synthesis!
+    expect(order).toEqual([
+      "lead-editor-plan@antigravity:gemini-4-neon-medium",
+      "worldbuild@antigravity:gemini-4-neon-low",
+      "scene-writer@antigravity:gemini-4-neon-medium",
+      "reader-simulation@antigravity:gemini-4-neon-medium",
+      "lead-editor-synthesize@antigravity:gemini-4-neon-medium",
+    ]);
+    // Wave 2 Scene Writer received Wave 1 Worldbuilder constraints!
+    expect(writerSawConstraints.some((c) => c.includes("4-second blast every 30 seconds"))).toBe(true);
+    // Wave 3 Beta Reader evaluated Wave 2's drafted passage!
+    expect(String(betaSawDraftTitle)).toBe("Chapter 1 · Fog at Salt Pier");
+    // Quota fallback & elapsed telemetry recorded on TaskBrief!
+    const wbTask = batch?.tasks.find((t) => t.role === "worldbuild");
+    expect(wbTask?.fallbackFromModelId).toBe("codex:gpt-5");
+    expect(wbTask?.modelId).toBe("antigravity:gemini-4-neon-low");
+    expect(typeof wbTask?.durationMs).toBe("number");
+    // Combined Deep pass populated both critique and synthesis in one call!
+    expect(batch?.critique?.status).toBe("completed");
+    expect(batch?.critique?.tensions).toHaveLength(1);
+
+    // Interactive 1-click conflict resolution -> Redraft with decisions!
+    const conflict = batch?.synthesis?.conflicts[0];
+    if (!conflict) throw new Error("Expected surfaced conflict");
+    await send({
+      type: "orchestration.resolveConflict",
+      projectId: pid,
+      batchId,
+      conflictId: conflict.id,
+      option: "Subtle valve tampering",
+    });
+    const resolvedBatch = studio.library.snapshot(pid).batches?.find((b) => b.id === batchId);
+    expect(resolvedBatch?.synthesis?.conflicts[0]?.resolvedOption).toBe("Subtle valve tampering");
+
+    await send({
+      type: "orchestration.redraft",
+      projectId: pid,
+      batchId,
+    });
+    await studio.idle();
+    expect(redraftInstruction).toContain("Subtle valve tampering");
+    expect(studio.library.snapshot(pid).draftProposals?.length).toBe(2);
+    studio.close();
   });
 });

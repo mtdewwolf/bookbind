@@ -374,7 +374,7 @@ export class Providers implements Provider {
         }
         if (job.task.skill === "lead-editor-synthesize") {
           const completed = job.task.reports.filter((r) => r.status === "completed");
-          return {
+          const base = {
             summary: `Offline Lead Editor synthesized ${completed.length} of ${job.task.reports.length} partner reports (${job.task.depth} mode) for “${job.task.goal.slice(0, 120)}”. Review each branch and approve only canon or drafts that fit your book.`,
             openDecisions: ["Which specialist recommendation best sharpens the central dramatic turn?"],
             conflicts: job.task.detectedTraitConflicts.slice(0, 6).map((c) => ({
@@ -384,6 +384,20 @@ export class Providers implements Provider {
               options: c.values.slice(0, 4).map((v) => `Use “${v.value}”`),
             })),
           };
+          if (job.task.includeCritique) {
+            return {
+              tensions:
+                completed.length > 1
+                  ? [
+                      `Check pacing alignment between ${completed[0]?.role} and ${completed[1]?.role} recommendations.`,
+                    ]
+                  : [],
+              blindSpots: ["Verify unspoken character stakes and sensory grounding in the scene."],
+              continuityRisks: [],
+              ...base,
+            };
+          }
+          return base;
         }
         if (
           job.task.skill === "scene-writer" ||
@@ -394,6 +408,23 @@ export class Providers implements Provider {
             job.task.sceneTitle ??
             (job.task.skill === "chapter-writer" ? "Drafted Chapter" : "Drafted Scene");
           const promptLine = job.task.instruction.replace(/\s+/g, " ").trim();
+          if (job.task.skill === "scene-reviser" && job.task.patchMode && job.task.sceneText) {
+            const firstPara =
+              job.task.sceneText.split(/\n\n+/)[0]?.trim() || job.task.sceneText.slice(0, 120);
+            return {
+              title: baseTitle,
+              patches: [
+                {
+                  findText: firstPara,
+                  replaceText: `${firstPara}\n\n${promptLine}`,
+                },
+              ],
+              rationale:
+                "Offline targeted patch generated locally so you can test long-scene diff review, formatting preservation, and rollback.",
+              beatSummary: promptLine.slice(0, 240),
+              suggestedCanonNotes: [],
+            };
+          }
           const body =
             job.task.sceneText && job.task.mode !== "create-scene"
               ? `${job.task.sceneText.trimEnd()}\n\n${promptLine}`

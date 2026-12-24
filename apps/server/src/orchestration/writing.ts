@@ -12,13 +12,140 @@ import type {
   WritingMode,
   WritingSkill,
 } from "@bookbind/core/protocol";
-import type { ManuscriptDraftOutput } from "../agents/types";
+import type { ManuscriptDraftOutput, TextPatch } from "../agents/types";
 import { type Library, Rejected, requireValue } from "../library";
 
 export const MAX_WHOLE_SCENE_REVISION_CHARS = 12_000;
 
 export class StaleBaseError extends Rejected {}
 export class FormattingPreservationError extends Rejected {}
+export class PatchApplicationError extends Rejected {}
+
+/**
+ * Applies anchored span patches to a manuscript document while preserving exact
+ * UTF-16 bold/italic marks on all untouched spans. Fails closed if any anchor is
+ * missing, ambiguous (matches multiple times), or overlaps another patch.
+ */
+export function applyTextPatches(
+  baseDoc: Manuscript,
+  patches: readonly TextPatch[],
+): { readonly doc: Manuscript; readonly lossy: boolean } {
+  if (patches.length === 0) {
+    throw new PatchApplicationError("At least one targeted patch is required.");
+  }
+
+  const located: Array<{ from: number; to: number; replaceText: string }> = [];
+  for (const patch of patches) {
+    const first = baseDoc.text.indexOf(patch.findText);
+    if (first < 0) {
+      throw new PatchApplicationError(
+        "A targeted revision passage no longer matched the scene text. Re-run or revise a shorter excerpt.",
+      );
+    }
+    const second = baseDoc.text.indexOf(patch.findText, first + 1);
+    if (second >= 0) {
+      throw new PatchApplicationError(
+        "A targeted revision passage matched multiple places in the scene. Include more surrounding context.",
+      );
+    }
+    located.push({
+      from: first,
+      to: first + patch.findText.length,
+      replaceText: patch.replaceText,
+    });
+  }
+
+  located.sort((a, b) => a.from - b.from);
+  for (let i = 1; i < located.length; i++) {
+    const prev = located[i - 1];
+    const curr = located[i];
+    if (prev && curr && curr.from < prev.to) {
+      throw new PatchApplicationError("Targeted revision passages overlapped each other.");
+    }
+  }
+
+  let nextText = baseDoc.text;
+  let nextMarks = baseDoc.marks.map((mark) => ({ ...mark }));
+  let lossy = false;
+
+  // Apply patches from end to start so earlier offsets remain stable.
+  for (let i = located.length - 1; i >= 0; i--) {
+    const span = located[i];
+    if (!span) continue;
+    const delta = span.replaceText.length - (span.to - span.from);
+    const updatedMarks: Manuscript["marks"] = [];
+    for (const mark of nextMarks) {
+      if (mark.to <= span.from) {
+        updatedMarks.push(mark);
+      } else if (mark.from >= span.to) {
+        updatedMarks.push({
+          type: mark.type,
+          from: mark.from + delta,
+          to: mark.to + delta,
+        });
+      } else {
+        // Mark intersects replaced span: preserve if the marked substring still appears inside replaceText.
+        const snippet = nextText.slice(mark.from, mark.to);
+        const rel = snippet ? span.replaceText.indexOf(snippet) : -1;
+        if (rel >= 0 && mark.from >= span.from && mark.to <= span.to) {
+          updatedMarks.push({
+            type: mark.type,
+            from: span.from + rel,
+            to: span.from + rel + snippet.length,
+          });
+        } else {
+          lossy = true;
+        }
+      }
+    }
+    nextText = `${nextText.slice(0, span.from)}${span.replaceText}${nextText.slice(span.to)}`;
+    nextMarks = updatedMarks;
+  }
+
+  nextMarks.sort((a, b) => a.from - b.from || a.to - b.to || a.type.localeCompare(b.type));
+  return { doc: { text: nextText, marks: nextMarks }, lossy };
+}
+
+/**
+ * Builds a focused multi-paragraph excerpt from a long (> 12,000 char) scene so
+ * `scene-reviser` can issue exact anchored patches without whole-scene truncation.
+ */
+export function selectLongSceneExcerpt(
+  text: string,
+  queryText: string,
+  maxChars = MAX_WHOLE_SCENE_REVISION_CHARS,
+): string {
+  if (text.length <= maxChars) return text;
+  const paragraphs = text.split(/\n\n+/);
+  const tokens = new Set(queryText.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+  const scored = paragraphs.map((paragraph, index) => {
+    let score = index === 0 || index === paragraphs.length - 1 ? 20 : 0;
+    for (const word of paragraph.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []) {
+      if (tokens.has(word)) score += 5;
+    }
+    return { paragraph, index, score };
+  });
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  const chosen = new Set<number>();
+  let used = 0;
+  for (const item of scored) {
+    const cost = item.paragraph.length + 12;
+    if (used + cost > maxChars && chosen.size > 0) continue;
+    chosen.add(item.index);
+    used += cost;
+    if (used >= maxChars * 0.92) break;
+  }
+  const ordered = [...chosen].sort((a, b) => a - b);
+  const parts: string[] = [];
+  let prev = -1;
+  for (const idx of ordered) {
+    if (prev >= 0 && idx > prev + 1) parts.push("[…]");
+    const p = paragraphs[idx];
+    if (p !== undefined) parts.push(p);
+    prev = idx;
+  }
+  return parts.join("\n\n").slice(0, maxChars);
+}
 
 function reasonForDraftMode(mode: DraftProposalMode): Scene["reason"] {
   switch (mode) {
@@ -194,6 +321,7 @@ export function stageOrCommitDraft(
     readonly writingMode: WritingMode;
     readonly batchId: string | null;
     readonly output: ManuscriptDraftOutput;
+    readonly precomputedDoc?: { readonly doc: Manuscript; readonly lossy: boolean };
   },
 ): DraftProposal {
   const now = Date.now();
@@ -210,9 +338,11 @@ export function stageOrCommitDraft(
     }
   }
 
-  const preserved = baseRevision
-    ? preserveMarksOnRevision(baseRevision.doc, input.output.text)
-    : { doc: { text: input.output.text, marks: [] }, lossy: false };
+  const preserved = input.precomputedDoc
+    ? input.precomputedDoc
+    : baseRevision
+      ? preserveMarksOnRevision(baseRevision.doc, input.output.text)
+      : { doc: { text: input.output.text, marks: [] }, lossy: false };
   const doc = preserved.doc;
   const rationale = preserved.lossy
     ? `${input.output.rationale} (Note: original scene contained bold/italic formatting that could not all be mapped automatically; staged for review.)`.slice(

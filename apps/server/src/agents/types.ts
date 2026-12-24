@@ -83,6 +83,44 @@ export const leadEditorSynthesisOutput = z.strictObject({
     .max(10),
 });
 
+export const leadEditorDeepSynthesisOutput = z.strictObject({
+  tensions: z.array(z.string().trim().min(1).max(1000)).max(12),
+  blindSpots: z.array(z.string().trim().min(1).max(1000)).max(12),
+  continuityRisks: z.array(z.string().trim().min(1).max(1000)).max(12),
+  summary: z.string().trim().min(1).max(8000),
+  openDecisions: z.array(z.string().trim().min(1).max(600)).max(10),
+  conflicts: z
+    .array(
+      z.strictObject({
+        title: z.string().trim().min(1).max(240),
+        roles: z.array(z.enum(delegatableRoles)).min(1).max(8),
+        summary: z.string().trim().min(1).max(1600),
+        options: z.array(z.string().trim().min(1).max(500)).min(1).max(6),
+      }),
+    )
+    .max(10),
+});
+
+export const textPatch = z.strictObject({
+  findText: z
+    .string()
+    .min(1)
+    .max(8_000)
+    .refine((value) => !value.includes("\r") && !value.includes("\0") && value.trim().length > 0),
+  replaceText: z
+    .string()
+    .max(24_000)
+    .refine((value) => !value.includes("\r") && !value.includes("\0")),
+});
+
+export const manuscriptPatchOutput = z.strictObject({
+  title,
+  patches: z.array(textPatch).min(1).max(12),
+  rationale: z.string().trim().min(1).max(1600),
+  beatSummary: z.string().trim().max(800),
+  suggestedCanonNotes: z.array(z.string().trim().min(1).max(300)).max(6),
+});
+
 export const manuscriptDraftOutput = z.strictObject({
   title,
   text: z
@@ -103,6 +141,9 @@ export type EditorialReview = z.infer<typeof editorialReview>;
 export type LeadEditorPlanOutput = z.infer<typeof leadEditorPlanOutput>;
 export type LeadEditorCritiqueOutput = z.infer<typeof leadEditorCritiqueOutput>;
 export type LeadEditorSynthesisOutput = z.infer<typeof leadEditorSynthesisOutput>;
+export type LeadEditorDeepSynthesisOutput = z.infer<typeof leadEditorDeepSynthesisOutput>;
+export type TextPatch = z.infer<typeof textPatch>;
+export type ManuscriptPatchOutput = z.infer<typeof manuscriptPatchOutput>;
 export type ManuscriptDraftOutput = z.infer<typeof manuscriptDraftOutput>;
 
 export interface SpecialistBriefContext {
@@ -132,7 +173,12 @@ export type Job = {
     | { skill: "story-architect"; text: string; brief?: SpecialistBriefContext }
     | { skill: "worldbuild"; text: string; brief?: SpecialistBriefContext }
     | { skill: "character-forge"; text: string; brief?: SpecialistBriefContext }
-    | { skill: "reader-simulation"; text: string; brief?: SpecialistBriefContext }
+    | {
+        skill: "reader-simulation";
+        text: string;
+        brief?: SpecialistBriefContext;
+        draftPassage?: { readonly title: string; readonly text: string };
+      }
     | {
         skill: "continuity-check";
         diagnostic: Diagnostic;
@@ -177,6 +223,8 @@ export type Job = {
         skill: "lead-editor-synthesize";
         goal: string;
         depth: OrchestrationDepth;
+        includeCritique?: boolean;
+        targetSceneIds?: readonly string[];
         reports: ReadonlyArray<{
           readonly role: DelegatableRole;
           readonly status: string;
@@ -209,6 +257,7 @@ export type Job = {
         sceneTitle: string | null;
         sceneText: string | null;
         brief?: SpecialistBriefContext;
+        teamConstraints?: readonly string[];
       }
     | {
         skill: "chapter-writer";
@@ -219,6 +268,7 @@ export type Job = {
         sceneTitle: string | null;
         sceneText: string | null;
         brief?: SpecialistBriefContext;
+        teamConstraints?: readonly string[];
       }
     | {
         skill: "scene-reviser";
@@ -229,6 +279,8 @@ export type Job = {
         sceneTitle: string | null;
         sceneText: string | null;
         brief?: SpecialistBriefContext;
+        teamConstraints?: readonly string[];
+        patchMode?: boolean;
       };
 };
 

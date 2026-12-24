@@ -978,6 +978,49 @@
   color: var(--muted-foreground);
 }
 
+.conversation-orch-duration {
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
+.conversation-orch-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+}
+
+.conversation-orch-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--foreground);
+  font-size: 0.74rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.conversation-orch-option[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--accent);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.conversation-orch-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.conversation-orch-option:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
 .conversation-team-controls {
   display: flex;
   flex-wrap: wrap;

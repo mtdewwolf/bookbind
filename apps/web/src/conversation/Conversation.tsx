@@ -61,6 +61,54 @@ export type ConversationProps = {
   onSettings: (tab?: "providers" | "acp") => void;
 };
 
+type TeamPreset = {
+  teamRoles: DelegatableRole[];
+  teamDepth: OrchestrationDepth;
+  writingMode: WritingMode;
+  roleModels: Partial<Record<DelegatableRole, string>>;
+  fallbackModelId: string;
+};
+
+const DEFAULT_TEAM_ROLES: DelegatableRole[] = ["story-architect", "worldbuild", "character-forge"];
+
+function loadTeamPreset(projectId: string): TeamPreset {
+  const fallback: TeamPreset = {
+    teamRoles: [...DEFAULT_TEAM_ROLES],
+    teamDepth: "quick",
+    writingMode: "propose",
+    roleModels: {},
+    fallbackModelId: "",
+  };
+  if (typeof localStorage === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(`bookbind.${projectId}.teamPreset`);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<TeamPreset>;
+    const roles = Array.isArray(parsed.teamRoles)
+      ? parsed.teamRoles.filter((r): r is DelegatableRole => typeof r === "string")
+      : DEFAULT_TEAM_ROLES;
+    return {
+      teamRoles: roles.length >= 1 && roles.length <= 6 ? roles : [...DEFAULT_TEAM_ROLES],
+      teamDepth: parsed.teamDepth === "deep" ? "deep" : "quick",
+      writingMode: parsed.writingMode === "direct-commit" ? "direct-commit" : "propose",
+      roleModels:
+        parsed.roleModels && typeof parsed.roleModels === "object" ? { ...parsed.roleModels } : {},
+      fallbackModelId: typeof parsed.fallbackModelId === "string" ? parsed.fallbackModelId : "",
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveTeamPreset(projectId: string, preset: TeamPreset): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(`bookbind.${projectId}.teamPreset`, JSON.stringify(preset));
+  } catch {
+    // Ignore quota or privacy-mode storage errors.
+  }
+}
+
 export function Conversation({
   notes: providedNotes,
   remote = false,
@@ -89,17 +137,17 @@ export function Conversation({
   const [pendingModels, setPendingModels] = useState<Record<string, string>>({});
   const [role, setRole] = useState<DelegatableRole>("discover");
   const [draftMode, setDraftMode] = useState<DraftProposalMode>("create-scene");
-  const [writingMode, setWritingMode] = useState<WritingMode>("propose");
+  const [initialPreset] = useState(() => loadTeamPreset(book.project.id));
+  const [writingMode, setWritingMode] = useState<WritingMode>(initialPreset.writingMode);
   const [targetSceneId, setTargetSceneId] = useState<string>("");
   const [teamOpen, setTeamOpen] = useState(false);
-  const [teamDepth, setTeamDepth] = useState<OrchestrationDepth>("quick");
+  const [teamDepth, setTeamDepth] = useState<OrchestrationDepth>(initialPreset.teamDepth);
   const [routingOpen, setRoutingOpen] = useState(false);
-  const [roleModels, setRoleModels] = useState<Partial<Record<DelegatableRole, string>>>({});
-  const [teamRoles, setTeamRoles] = useState<DelegatableRole[]>([
-    "story-architect",
-    "worldbuild",
-    "character-forge",
-  ]);
+  const [roleModels, setRoleModels] = useState<Partial<Record<DelegatableRole, string>>>(
+    initialPreset.roleModels,
+  );
+  const [fallbackModelId, setFallbackModelId] = useState<string>(initialPreset.fallbackModelId);
+  const [teamRoles, setTeamRoles] = useState<DelegatableRole[]>(initialPreset.teamRoles);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
 
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -150,13 +198,31 @@ export function Conversation({
     () => (thread?.parentId ? book.threads.find((t) => t.id === thread.parentId) : undefined),
     [book.threads, thread?.parentId],
   );
+  const lastProjectIdRef = useRef(projectId);
   useEffect(() => {
-    void projectId;
+    if (lastProjectIdRef.current !== projectId) {
+      lastProjectIdRef.current = projectId;
+      const loaded = loadTeamPreset(projectId);
+      setTeamRoles(loaded.teamRoles);
+      setTeamDepth(loaded.teamDepth);
+      setWritingMode(loaded.writingMode);
+      setRoleModels(loaded.roleModels);
+      setFallbackModelId(loaded.fallbackModelId);
+    }
     void threadId;
     setTeamOpen(false);
     setRoutingOpen(false);
-    setRoleModels({});
   }, [projectId, threadId]);
+
+  useEffect(() => {
+    saveTeamPreset(projectId, {
+      teamRoles,
+      teamDepth,
+      writingMode,
+      roleModels,
+      fallbackModelId,
+    });
+  }, [projectId, teamRoles, teamDepth, writingMode, roleModels, fallbackModelId]);
 
   const feed = useMemo(() => {
     const msgIndex = new Map<string, number>();
@@ -286,6 +352,10 @@ export function Conversation({
           overrides[r] = chosen;
         }
       }
+      const validFallback =
+        fallbackModelId && catalog.models.some((x) => x.id === fallbackModelId)
+          ? fallbackModelId
+          : undefined;
       nearBottomRef.current = true;
       runBusy(`submit:${id}`, async () => {
         if (!(await notes.flush())) return;
@@ -298,6 +368,7 @@ export function Conversation({
           depth: teamDepth,
           writingMode,
           ...(Object.keys(overrides).length > 0 ? { roleModels: overrides } : {}),
+          ...(validFallback ? { fallbackModelId: validFallback } : {}),
           ...(targetSceneId ? { targetSceneIds: [targetSceneId] } : {}),
           goal,
         });
@@ -1169,6 +1240,22 @@ export function Conversation({
                       </select>
                     </label>
                   ))}
+                  <label className="conversation-routing-row">
+                    <span>Fallback on quota/429</span>
+                    <select
+                      className="conversation-routing-select"
+                      aria-label="Fallback model on quota or rate limit"
+                      value={fallbackModelId}
+                      onChange={(e) => setFallbackModelId(e.target.value)}
+                    >
+                      <option value="">None (stop on limit)</option>
+                      {catalog.models.map((modelItem) => (
+                        <option key={modelItem.id} value={modelItem.id}>
+                          {m.formatModelOptionLabel(modelItem, remote)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
               )}
               <span className="conversation-team-hint">

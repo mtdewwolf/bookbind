@@ -90,6 +90,28 @@ export function isCoordinatorSkill(skill: string): skill is CoordinatorSkill {
 }
 
 /**
+ * Assigns each role to a dependency wave so writers receive Wave 1 specialist
+ * constraints before drafting prose, and Beta Reader evaluates the freshly
+ * drafted prose (still strictly spoiler-isolated) when a writer is on the team.
+ */
+export function orchestrationWaveForRole(
+  role: DelegatableRole,
+  teamRoles: readonly DelegatableRole[],
+): 1 | 2 | 3 {
+  const hasAdvisory = teamRoles.some(
+    (item) =>
+      item === "story-architect" ||
+      item === "worldbuild" ||
+      item === "character-forge" ||
+      item === "discover",
+  );
+  const hasWriter = teamRoles.some((item) => isWritingRole(item));
+  if (isWritingRole(role)) return hasAdvisory ? 2 : 1;
+  if (role === "reader-simulation") return hasWriter ? 3 : 1;
+  return 1;
+}
+
+/**
  * Returns the disjoint set of canon entity kinds a role is permitted to propose
  * within a given team roster. When `discover` runs alongside specialists, it yields
  * any kinds owned by those specialists so ownership remains strictly non-overlapping.
@@ -150,6 +172,9 @@ export const taskBrief = z.strictObject({
   summary: z.string().max(1600).nullable(),
   crossRoleNotes: z.array(z.string().trim().min(1).max(400)).max(8),
   stagedProposals: z.array(stagedCanonCandidateSchema).max(8).optional(),
+  wave: z.int().min(1).max(3).optional(),
+  durationMs: z.int().nonnegative().max(3_600_000).optional(),
+  fallbackFromModelId: modelId.optional(),
   error: z.string().max(500).nullable(),
   startedAt: timestamp.nullable(),
   finishedAt: timestamp.nullable(),
@@ -162,6 +187,7 @@ export const orchestrationConflict = z.strictObject({
   roles: z.array(z.enum(delegatableRoles)).min(1).max(8),
   summary: z.string().trim().min(1).max(800),
   options: z.array(z.string().trim().min(1).max(300)).min(1).max(4),
+  resolvedOption: z.string().trim().min(1).max(300).nullable().optional(),
 });
 export type OrchestrationConflict = z.infer<typeof orchestrationConflict>;
 
@@ -211,6 +237,7 @@ export const orchestrationBatch = z.strictObject({
   depth: orchestrationDepth,
   writingMode,
   coordinatorModelId: modelId,
+  fallbackModelId: modelId.nullable().optional(),
   planRunId: id.nullable(),
   planSummary: z.string().max(1200).nullable(),
   planError: z.string().max(500).nullable().optional(),

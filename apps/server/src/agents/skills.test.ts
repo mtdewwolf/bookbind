@@ -7,10 +7,13 @@ import {
   discoverInput,
   formatEditorialReview,
   instructions,
+  leadEditorDeepSynthesisSchema,
+  manuscriptPatchSchema,
   proseRefineInput,
   readerSimulationInput,
   type SkillId,
   skills,
+  specialistDiscoverySchema,
 } from "./skills";
 import { correction, discovery, editorialReview, type Job } from "./types";
 
@@ -301,6 +304,9 @@ describe("Bstack skill registry and metadata", () => {
 
     assertOpenAiStrictSchema(discoverPrompt.schema);
     assertOpenAiStrictSchema(correctionPrompt.schema);
+    assertOpenAiStrictSchema(specialistDiscoverySchema);
+    assertOpenAiStrictSchema(leadEditorDeepSynthesisSchema);
+    assertOpenAiStrictSchema(manuscriptPatchSchema);
 
     const proposalProps = (
       (discoverPrompt.schema.properties as Record<string, Record<string, unknown>>).proposals

@@ -157,4 +157,81 @@ describe("buildManuscriptContext", () => {
     expect(spoilerFree.continuityIssues).toEqual([]);
     expect(spoilerFree.sceneSummaries[0]?.unresolvedIssues).toBe(0);
   });
+
+  test("prioritizes focused scene, immediate neighbors, and Story Bible entity matches in 24-chapter books", () => {
+    const projectId = crypto.randomUUID();
+    const book: Book = {
+      project: {
+        id: projectId,
+        title: "Long Maritime Novel",
+        format: "Novel",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      threads: [],
+      messages: [],
+      runs: [],
+      canon: [
+        {
+          id: crypto.randomUUID(),
+          version: 1,
+          kind: "character",
+          name: "Captain Vey",
+          description: "Smuggling guild harbor master.",
+          facts: [],
+          quote: "",
+          status: "locked",
+          sourceId: null,
+          createdAt: 1,
+          origin: "author",
+        },
+      ],
+      changes: [],
+      exceptions: [],
+      voice: { preferences: "", sample: "" },
+    };
+
+    const scenes: Scene[] = Array.from({ length: 24 }, (_, idx) => {
+      const sid = crypto.randomUUID();
+      const text =
+        idx === 21
+          ? "Captain Vey unlocked the brass ledger beneath the tide-lock."
+          : idx === 10
+            ? "Focus chapter at Salt Pier."
+            : `Filler chapter ${idx + 1} with unrelated coastal errands.`;
+      return {
+        id: crypto.randomUUID(),
+        sceneId: sid,
+        parentId: null,
+        sourceId: null,
+        createdAt: idx + 1,
+        title: `Chapter ${idx + 1}`,
+        reason: "created",
+        changeId: null,
+        words: 10,
+        doc: { text, marks: [] },
+      };
+    });
+
+    const targetId = scenes[10]?.sceneId;
+    if (!targetId) throw new Error("Expected focused scene");
+    const ctx = buildManuscriptContext({
+      book,
+      scenes,
+      queryText: "How does Captain Vey affect the Salt Pier standoff?",
+      targetSceneIds: [targetId],
+      includeDiagnostics: true,
+    });
+    expect(ctx.totalScenes).toBe(24);
+    expect(ctx.sceneSummaries.length).toBeLessThanOrEqual(16);
+    const summaryTitles = ctx.sceneSummaries.map((s) => s.title);
+    // Focused chapter (11), adjacent neighbors (10 & 12), AND distant entity match (22) must be included in book order!
+    expect(summaryTitles).toContain("Chapter 10");
+    expect(summaryTitles).toContain("Chapter 11");
+    expect(summaryTitles).toContain("Chapter 12");
+    expect(summaryTitles).toContain("Chapter 22");
+    expect(summaryTitles.indexOf("Chapter 11")).toBeLessThan(summaryTitles.indexOf("Chapter 22"));
+    expect(ctx.relevantScenes.map((s) => s.title)).toContain("Chapter 11");
+    expect(ctx.relevantScenes.map((s) => s.title)).toContain("Chapter 22");
+  });
 });

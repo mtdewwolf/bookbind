@@ -6,6 +6,7 @@ import { decodeBase64Bytes, inspectRaster, MAX_ARTWORK_BYTES } from "@bookbind/c
 import { type Spread, spreadSchemaVersion } from "@bookbind/core/layout";
 import type { Book, Command, CreativeSkill, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
 import { analyzeSeries, type SeriesReport } from "@bookbind/core/series";
+import { closeAcpPool } from "./agents/acp";
 import { Providers } from "./agents/providers";
 import { formatEditorialReview, instructions, skills } from "./agents/skills";
 import type { Job, Provider } from "./agents/types";
@@ -652,6 +653,16 @@ export class Studio {
           after = resumed.after;
           break;
         }
+        case "orchestration.resolveConflict": {
+          id = this.orchestration.resolveConflict(book, cmd);
+          break;
+        }
+        case "orchestration.redraft": {
+          const redrafted = this.orchestration.prepareRedraft(book, cmd);
+          id = redrafted.runId;
+          after = redrafted.after;
+          break;
+        }
         case "draft.request": {
           const requested = this.orchestration.prepareDraftRequest(book, cmd);
           id = requested.runId;
@@ -973,6 +984,7 @@ export class Studio {
     this.closed = true;
     for (const task of this.active.values()) task.abort.abort();
     this.orchestration.close();
+    closeAcpPool();
     this.library.close();
   }
 }

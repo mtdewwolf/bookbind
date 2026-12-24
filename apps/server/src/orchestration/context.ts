@@ -126,31 +126,67 @@ export function buildManuscriptContext(input: {
     }
   }
 
-  // In targetOnly (beta-reader) mode, omit cross-scene summaries completely so
-  // future or unrelated unpublished scenes never leak spoilers.
-  const sceneSummaries: SceneSummaryPacket[] = targetOnly
-    ? []
-    : scopedScenes.slice(0, MAX_SCENE_SUMMARIES).map((scene) => ({
-        sceneId: scene.sceneId,
-        title: scene.title,
-        words: scene.words,
-        excerpt: compactExcerpt(scene.doc.text, MAX_SUMMARY_EXCERPT_CHARS),
-        unresolvedIssues: diagnosticsByScene.get(scene.sceneId)?.length ?? 0,
-      }));
+  // Entity-aware + adjacency-aware scene scoring so novel-scale books (50+ scenes)
+  // surface the focused scene, immediate neighbors, and chapters sharing active
+  // Story Bible entities—while targetOnly (Beta Reader) stays strictly isolated.
+  const targetIndices = new Set<number>();
+  scopedScenes.forEach((scene, index) => {
+    if (targetSet.has(scene.sceneId)) targetIndices.add(index);
+  });
 
+  const activeEntityNames: string[] = [];
+  if (!targetOnly && establishedCanon.length > 0) {
+    const focusHaystack = [
+      queryText.toLowerCase(),
+      ...scopedScenes
+        .filter((s) => targetSet.has(s.sceneId))
+        .map((s) => `${s.title}\n${s.doc.text.slice(0, 3000)}`.toLowerCase()),
+    ].join("\n");
+    for (const entry of establishedCanon) {
+      const normalized = entry.name.trim().toLowerCase();
+      if (normalized.length >= 3 && focusHaystack.includes(normalized)) {
+        activeEntityNames.push(normalized);
+      }
+    }
+  }
+
+  const queryLower = queryText.toLowerCase();
   const queryTokens = tokenize(queryText);
   const scored = scopedScenes.map((scene, index) => {
     let score = 0;
     if (targetSet.has(scene.sceneId)) score += 1000;
+    if (targetIndices.has(index - 1) || targetIndices.has(index + 1)) score += 120;
     const titleLower = scene.title.toLowerCase();
-    if (titleLower && queryText.toLowerCase().includes(titleLower)) score += 120;
-    for (const token of tokenize(`${scene.title} ${scene.doc.text.slice(0, 2000)}`)) {
+    if (titleLower && queryLower.includes(titleLower)) score += 140;
+    const sceneSample = `${scene.title}\n${scene.doc.text.slice(0, 3000)}`;
+    const sampleLower = sceneSample.toLowerCase();
+    for (const entityName of activeEntityNames) {
+      if (sampleLower.includes(entityName)) score += 200;
+    }
+    for (const token of tokenize(sceneSample)) {
       if (queryTokens.has(token)) score += 4;
     }
-    if ((diagnosticsByScene.get(scene.sceneId)?.length ?? 0) > 0) score += 10;
-    // Slight recency preference for latest scenes when scores tie.
+    if ((diagnosticsByScene.get(scene.sceneId)?.length ?? 0) > 0) score += 25;
     return { scene, score, index };
   });
+
+  // In targetOnly (beta-reader) mode, omit cross-scene summaries completely so
+  // future or unrelated unpublished scenes never leak spoilers.
+  // For large books (> MAX_SCENE_SUMMARIES), select the highest-scoring scenes
+  // and present them back in chronological book order.
+  const sceneSummaries: SceneSummaryPacket[] = targetOnly
+    ? []
+    : [...scored]
+        .sort((a, b) => b.score - a.score || a.index - b.index)
+        .slice(0, MAX_SCENE_SUMMARIES)
+        .sort((a, b) => a.index - b.index)
+        .map(({ scene }) => ({
+          sceneId: scene.sceneId,
+          title: scene.title,
+          words: scene.words,
+          excerpt: compactExcerpt(scene.doc.text, MAX_SUMMARY_EXCERPT_CHARS),
+          unresolvedIssues: diagnosticsByScene.get(scene.sceneId)?.length ?? 0,
+        }));
 
   scored.sort((a, b) => b.score - a.score || b.index - a.index);
 

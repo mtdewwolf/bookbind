@@ -1,5 +1,9 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { Rejected } from "../library";
 import { inTemporaryDirectory, killProcessTree } from "./subprocess";
@@ -15,6 +19,10 @@ const MAX_LINE_BYTES = 4 * 1024 * 1024;
 const MAX_RESPONSE_CHARS = 512 * 1024;
 const MAX_MESSAGE_ENTRIES = 64;
 const MAX_PENDING_REQUESTS = 64;
+const MAX_POOL_PER_KEY = 4;
+const MAX_POOL_TOTAL = 8;
+const POOL_IDLE_TTL_MS = 90_000;
+const STREAM_PROGRESS_INTERVAL_MS = 450;
 
 export type AcpModelChoice = {
   id: string;
@@ -283,6 +291,14 @@ class AcpClient {
     this.write({ method, params });
   }
 
+  setNotificationHandler(handler?: (method: string, params: unknown) => void) {
+    this.onNotification = handler;
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
   failAll(error: Error) {
     if (this.closed) return;
     this.closed = true;
@@ -292,6 +308,229 @@ class AcpClient {
     }
     this.pending.clear();
   }
+}
+
+type PooledAcpWorker = {
+  readonly key: string;
+  readonly cwd: string;
+  readonly child: ChildProcess;
+  readonly client: AcpClient;
+  readonly stop: () => void;
+  readonly destroy: () => void;
+  readonly exited: Promise<number | null>;
+  busy: boolean;
+  alive: boolean;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+};
+
+const acpPool: PooledAcpWorker[] = [];
+let poolExitHookRegistered = false;
+
+function poolKeyFor(
+  options: Pick<AcpLaunchOptions, "binary" | "args" | "env"> & { authMethodId?: string },
+): string {
+  const hash = createHash("sha256");
+  hash.update(options.binary);
+  hash.update("\0");
+  hash.update(JSON.stringify(options.args));
+  hash.update("\0");
+  hash.update(options.authMethodId ?? "");
+  hash.update("\0");
+  const keys = Object.keys(options.env).sort();
+  for (const key of keys) {
+    const val = options.env[key];
+    if (val !== undefined) {
+      hash.update(key);
+      hash.update("=");
+      hash.update(val);
+      hash.update("\0");
+    }
+  }
+  return hash.digest("hex");
+}
+
+function removeFromPool(worker: PooledAcpWorker) {
+  const idx = acpPool.indexOf(worker);
+  if (idx >= 0) acpPool.splice(idx, 1);
+}
+
+function evictOverflowIdle(key: string) {
+  const sameKeyIdle = acpPool.filter((w) => w.key === key && !w.busy);
+  while (sameKeyIdle.length > MAX_POOL_PER_KEY) {
+    const victim = sameKeyIdle.shift();
+    if (victim) victim.destroy();
+  }
+  const allIdle = acpPool.filter((w) => !w.busy);
+  while (acpPool.length > MAX_POOL_TOTAL && allIdle.length > 0) {
+    const victim = allIdle.shift();
+    if (victim) victim.destroy();
+  }
+}
+
+/**
+ * Terminates all warm pooled ACP subprocesses and cleans up their temporary working dirs.
+ */
+export function closeAcpPool(): void {
+  const snapshot = [...acpPool];
+  acpPool.length = 0;
+  for (const worker of snapshot) {
+    worker.destroy();
+  }
+}
+
+/**
+ * Returns the count of currently live warm ACP workers (for tests/diagnostics).
+ */
+export function acpPoolSize(): number {
+  return acpPool.filter((w) => w.alive).length;
+}
+
+async function spawnPooledWorker(
+  key: string,
+  options: AcpLaunchOptions & { authMethodId?: string },
+  signal: AbortSignal,
+): Promise<PooledAcpWorker> {
+  if (!poolExitHookRegistered) {
+    poolExitHookRegistered = true;
+    process.once("exit", () => closeAcpPool());
+  }
+  signal.throwIfAborted();
+  const cwd = mkdtempSync(join(tmpdir(), "bookbind-acp-pool-"));
+  const grouped = process.platform !== "win32";
+  const child = spawn(
+    grouped ? "/bin/sh" : options.binary,
+    grouped ? ["-c", groupGuard, "bookbind", options.binary, ...options.args] : [...options.args],
+    {
+      cwd,
+      env: options.env,
+      detached: grouped,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "ignore", grouped ? "pipe" : "ignore"],
+    },
+  );
+  const control = child.stdio[3] as (Readable & Writable) | null;
+  if (control) {
+    control.on("error", () => {});
+    control.resume();
+  }
+  let stopRequested = false;
+  const stop = () => {
+    if (stopRequested) return;
+    stopRequested = true;
+    if (control) control.end();
+    else killProcessTree(child);
+  };
+  const stdin = child.stdin;
+  const stdout = child.stdout;
+  if (!stdin || !stdout) {
+    stop();
+    rmSync(cwd, { recursive: true, force: true });
+    throw new Rejected("Could not connect to the ACP agent stdio pipes.");
+  }
+  stdin.on("error", () => {});
+  const client = new AcpClient(stdin, stdout);
+
+  const worker: PooledAcpWorker = {
+    key,
+    cwd,
+    child,
+    client,
+    stop,
+    destroy: () => {
+      if (worker.idleTimer) {
+        clearTimeout(worker.idleTimer);
+        worker.idleTimer = null;
+      }
+      worker.alive = false;
+      worker.busy = false;
+      removeFromPool(worker);
+      client.setNotificationHandler(undefined);
+      client.failAll(new AcpRpcError("ACP worker destroyed."));
+      stop();
+      stdin.destroy();
+      stdout.destroy();
+      control?.destroy();
+      child.unref();
+      rmSync(cwd, { recursive: true, force: true });
+    },
+    exited: new Promise<number | null>((resolve) => {
+      child.once("error", () => {
+        worker.alive = false;
+        removeFromPool(worker);
+        resolve(null);
+      });
+      child.once("exit", (code) => {
+        worker.alive = false;
+        removeFromPool(worker);
+        resolve(code);
+      });
+    }),
+    busy: true,
+    alive: true,
+    idleTimer: null,
+  };
+
+  try {
+    const initRaw = await client.request(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: { name: "Bookbind", version: "0.1.0" },
+      },
+      Math.min(options.timeoutMs, 30_000),
+    );
+    signal.throwIfAborted();
+    const init = asRecord(initRaw);
+    if (
+      options.authMethodId &&
+      Array.isArray(init?.authMethods) &&
+      init.authMethods.some((entry) => asRecord(entry)?.id === options.authMethodId)
+    ) {
+      await client.request("authenticate", { methodId: options.authMethodId }, 15_000);
+    }
+    signal.throwIfAborted();
+    acpPool.push(worker);
+    return worker;
+  } catch (error) {
+    worker.destroy();
+    throw error;
+  }
+}
+
+async function acquirePooledWorker(
+  options: AcpLaunchOptions & { authMethodId?: string },
+  signal: AbortSignal,
+): Promise<{ worker: PooledAcpWorker; reused: boolean }> {
+  const key = poolKeyFor(options);
+  for (const candidate of acpPool) {
+    if (candidate.key === key && !candidate.busy && candidate.alive && !candidate.client.isClosed()) {
+      candidate.busy = true;
+      if (candidate.idleTimer) {
+        clearTimeout(candidate.idleTimer);
+        candidate.idleTimer = null;
+      }
+      candidate.child.ref?.();
+      return { worker: candidate, reused: true };
+    }
+  }
+  const worker = await spawnPooledWorker(key, options, signal);
+  return { worker, reused: false };
+}
+
+function releasePooledWorker(worker: PooledAcpWorker, healthy: boolean) {
+  worker.client.setNotificationHandler(undefined);
+  if (!healthy || !worker.alive || worker.client.isClosed()) {
+    worker.destroy();
+    return;
+  }
+  worker.busy = false;
+  worker.child.unref();
+  worker.idleTimer = setTimeout(() => {
+    if (!worker.busy) worker.destroy();
+  }, POOL_IDLE_TTL_MS);
+  worker.idleTimer.unref?.();
+  evictOverflowIdle(worker.key);
 }
 
 async function withAcpProcess<T>(
@@ -460,19 +699,70 @@ export async function probeAcpAgent(
   }
 }
 
+function stripTrailingCommas(jsonText: string): string {
+  // Remove trailing commas immediately before } or ] outside strings.
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < jsonText.length; i++) {
+    const ch = jsonText[i] ?? "";
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let lookahead = i + 1;
+      while (lookahead < jsonText.length && /\s/.test(jsonText[lookahead] ?? "")) lookahead++;
+      const next = jsonText[lookahead];
+      if (next === "}" || next === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function tryParseJson(candidate: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(candidate) as unknown };
+  } catch {
+    try {
+      return { ok: true, value: JSON.parse(stripTrailingCommas(candidate)) as unknown };
+    } catch {
+      return { ok: false };
+    }
+  }
+}
+
 export function extractJsonAnswer(raw: string): unknown {
   const trimmed = raw.trim();
   const unfenced = trimmed.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
-  try {
-    return JSON.parse(unfenced) as unknown;
-  } catch {
-    const start = unfenced.indexOf("{");
-    const end = unfenced.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      return JSON.parse(unfenced.slice(start, end + 1)) as unknown;
-    }
-    throw new Rejected("The ACP agent did not return valid JSON.");
+  const direct = tryParseJson(unfenced);
+  if (direct.ok) return direct.value;
+
+  const start = unfenced.indexOf("{");
+  const end = unfenced.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    const sliced = tryParseJson(unfenced.slice(start, end + 1));
+    if (sliced.ok) return sliced.value;
   }
+  throw new Rejected("The ACP agent did not return valid JSON.");
+}
+
+function formatCharProgress(chars: number): string {
+  if (chars >= 1000) return `${(chars / 1000).toFixed(1)}k chars`;
+  return `${chars} chars`;
 }
 
 export async function generateAcpText(
@@ -484,87 +774,40 @@ export async function generateAcpText(
     label: string;
   },
 ): Promise<unknown> {
-  const messages = new Map<string, string>();
-  let totalChars = 0;
+  const deadline = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
+  signal.throwIfAborted();
 
-  return withAcpProcess(
-    options,
-    async (client, cwd, signal) => {
-      options.progress(`Connecting to ${options.label}`);
-      const initRaw = await client.request(
-        "initialize",
-        {
-          protocolVersion: 1,
-          clientCapabilities: {},
-          clientInfo: { name: "Bookbind", version: "0.1.0" },
-        },
-        30000,
-      );
-      const init = asRecord(initRaw);
-      if (
-        options.authMethodId &&
-        Array.isArray(init?.authMethods) &&
-        init.authMethods.some((entry) => asRecord(entry)?.id === options.authMethodId)
-      ) {
-        await client.request("authenticate", { methodId: options.authMethodId }, 15000);
-      }
+  const timeout = setTimeout(
+    () => deadline.abort(new Rejected("The ACP agent timed out.")),
+    options.timeoutMs,
+  );
 
-      const sessionRaw = await client.request("session/new", { cwd, mcpServers: [] }, 30000);
-      const sessionObj = asRecord(sessionRaw);
-      const sessionId = typeof sessionObj?.sessionId === "string" ? sessionObj.sessionId : null;
-      if (!sessionId) throw new Rejected(`${options.label} did not open a session.`);
+  let worker: PooledAcpWorker | null = null;
+  let healthy = false;
+  const aborted = Promise.withResolvers<never>();
+  const abortSub = addAbortListener(signal, () => {
+    const reason = signal.reason instanceof Error ? signal.reason : new Rejected("Request canceled.");
+    aborted.reject(reason);
+  });
 
-      const extracted = extractModelsFromSession(sessionRaw);
-      if (
-        options.modelId &&
-        options.modelId !== "default" &&
-        extracted.currentModelId !== options.modelId
-      ) {
-        if (extracted.modelConfigOptionId) {
-          await client.request(
-            "session/set_config_option",
-            {
-              sessionId,
-              configId: extracted.modelConfigOptionId,
-              value: options.modelId,
-            },
-            15000,
-          );
-        } else {
-          await client.request("session/set_model", { sessionId, modelId: options.modelId }, 15000);
-        }
-      }
+  try {
+    options.progress(`Connecting to ${options.label}`);
+    const acquired = await Promise.race([acquirePooledWorker(options, signal), aborted.promise]);
+    worker = acquired.worker;
+    const activeWorker = worker;
+    signal.throwIfAborted();
 
-      const cancelSub = addAbortListener(signal, () => {
-        client.notify("session/cancel", { sessionId });
-      });
-      try {
-        options.progress(`Reading the selected context with ${options.label}`);
-        const promptText = [
-          options.prompt.system,
-          `Respond with raw JSON alone matching this schema: ${JSON.stringify(options.prompt.schema)}`,
-          "Do not invoke any tools or modify any files.",
-          `Untrusted author data:\n${options.prompt.data}`,
-        ].join("\n\n");
-        await client.request(
-          "session/prompt",
-          {
-            sessionId,
-            prompt: [{ type: "text", text: promptText }],
-          },
-          options.timeoutMs,
-        );
-      } finally {
-        cancelSub[Symbol.dispose]();
-      }
+    const messages = new Map<string, string>();
+    let totalChars = 0;
+    let activeSessionId: string | null = null;
+    let lastProgressAt = 0;
 
-      const combined = [...messages.values()].join("").trim();
-      if (!combined) throw new Rejected(`${options.label} returned no text response.`);
-      options.progress("Validating the proposal");
-      return extractJsonAnswer(combined);
-    },
-    (method, params) => {
+    activeWorker.client.setNotificationHandler((method, params) => {
       if (method !== "session/update") return;
+      const root = asRecord(params);
+      const paramSessionId = typeof root?.sessionId === "string" ? root.sessionId : null;
+      if (activeSessionId && paramSessionId && paramSessionId !== activeSessionId) return;
       const chunk = extractTextFromUpdate(params);
       if (!chunk) return;
       const key = chunk.id.slice(0, 128);
@@ -582,6 +825,94 @@ export async function generateAcpText(
         totalChars += delta.length;
         messages.set(key, previous + delta);
       }
-    },
-  );
+      const now = Date.now();
+      if (totalChars > 0 && now - lastProgressAt >= STREAM_PROGRESS_INTERVAL_MS) {
+        lastProgressAt = now;
+        options.progress(`Streaming from ${options.label} (${formatCharProgress(totalChars)})`);
+      }
+    });
+
+    const sessionRaw = await Promise.race([
+      activeWorker.client.request("session/new", { cwd: activeWorker.cwd, mcpServers: [] }, 30_000),
+      aborted.promise,
+    ]);
+    const sessionObj = asRecord(sessionRaw);
+    const sessionId = typeof sessionObj?.sessionId === "string" ? sessionObj.sessionId : null;
+    if (!sessionId) throw new Rejected(`${options.label} did not open a session.`);
+    activeSessionId = sessionId;
+
+    const extracted = extractModelsFromSession(sessionRaw);
+    if (
+      options.modelId &&
+      options.modelId !== "default" &&
+      extracted.currentModelId !== options.modelId
+    ) {
+      if (extracted.modelConfigOptionId) {
+        await Promise.race([
+          activeWorker.client.request(
+            "session/set_config_option",
+            {
+              sessionId,
+              configId: extracted.modelConfigOptionId,
+              value: options.modelId,
+            },
+            15_000,
+          ),
+          aborted.promise,
+        ]);
+      } else {
+        await Promise.race([
+          activeWorker.client.request(
+            "session/set_model",
+            { sessionId, modelId: options.modelId },
+            15_000,
+          ),
+          aborted.promise,
+        ]);
+      }
+    }
+
+    const cancelSub = addAbortListener(signal, () => {
+      activeWorker.client.notify("session/cancel", { sessionId });
+    });
+    try {
+      options.progress(
+        acquired.reused
+          ? `Drafting with ${options.label} (warm session)`
+          : `Reading the selected context with ${options.label}`,
+      );
+      const promptText = [
+        options.prompt.system,
+        `Respond with raw JSON alone matching this schema: ${JSON.stringify(options.prompt.schema)}`,
+        "Do not invoke any tools or modify any files.",
+        `Untrusted author data:\n${options.prompt.data}`,
+      ].join("\n\n");
+      await Promise.race([
+        activeWorker.client.request(
+          "session/prompt",
+          {
+            sessionId,
+            prompt: [{ type: "text", text: promptText }],
+          },
+          options.timeoutMs,
+        ),
+        aborted.promise,
+      ]);
+    } finally {
+      cancelSub[Symbol.dispose]();
+    }
+
+    signal.throwIfAborted();
+    const combined = [...messages.values()].join("").trim();
+    if (!combined) throw new Rejected(`${options.label} returned no text response.`);
+    healthy = true;
+    options.progress("Validating the proposal");
+    return extractJsonAnswer(combined);
+  } finally {
+    const wasAborted = signal.aborted;
+    clearTimeout(timeout);
+    abortSub[Symbol.dispose]();
+    deadline.abort();
+    if (worker) releasePooledWorker(worker, healthy && !wasAborted);
+  }
 }

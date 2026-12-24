@@ -352,6 +352,7 @@ export const command = z.discriminatedUnion("type", [
     depth: orchestrationDepth.optional(),
     writingMode: writingMode.optional(),
     roleModels: z.partialRecord(z.enum(delegatableRoles), modelId).optional(),
+    fallbackModelId: modelId.optional(),
     targetSceneIds: z.array(id).max(8).optional(),
     goal: z
       .string()
@@ -376,6 +377,20 @@ export const command = z.discriminatedUnion("type", [
     type: z.literal("orchestration.retrySynthesis"),
     ...scope,
     batchId: id,
+  }),
+  z.strictObject({
+    type: z.literal("orchestration.resolveConflict"),
+    ...scope,
+    batchId: id,
+    conflictId: id,
+    option: z.string().trim().min(1).max(300).nullable(),
+  }),
+  z.strictObject({
+    type: z.literal("orchestration.redraft"),
+    ...scope,
+    batchId: id,
+    modelId: modelId.optional(),
+    writingMode: writingMode.optional(),
   }),
   z.strictObject({
     type: z.literal("draft.request"),
