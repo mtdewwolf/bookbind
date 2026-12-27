@@ -7,7 +7,7 @@
 Every Bstack skill implements `SkillDefinition<TId, TInput, TOutput>`:
 
 - **Identity:** Stable `id`, human-readable `name`, and `description`.
-- **Permissions (`SkillPermissions`):** Explicit read scopes (`book:format`, `book:voice`, `thread:history`, `canon:established`, `note:current`, `scene:excerpt`, `continuity:diagnostic`) with **`write: []`**, **`canonMutation: false`**, and **`manuscriptMutation: false`**.
+- **Permissions (`SkillPermissions`):** Explicit read scopes (`book:format`, `book:voice`, `thread:history`, `canon:established`, `note:current`, `scene:excerpt`, `continuity:diagnostic`, and manuscript context scopes for writing/orchestration skills) plus explicit write declarations (`write`, `canonMutation`, `manuscriptMutation`) distinguishing read-only advisory/discovery skills from author-directed manuscript-drafting skills.
 - **Capabilities (`SkillCapabilities`):** **`tools: []`**, **`shell: false`**, **`web: false`**, **`filesystem: false`**, and **`structuredOutput: true`**.
 - **Dependencies (`SkillDependency[]`):** Explicit declarations of core/protocol/output contracts consumed by the skill.
 - **Typed validation:** Strict Zod `input` and `output` schemas plus JSON Schema (`outputSchema`) passed to providers. Malformed or out-of-schema replies fail cleanly without mutating book state.
@@ -30,9 +30,9 @@ All four specialist discovery roles (`story-architect`, `worldbuild`, `character
 
 ## Planned incremental skills
 
-Future skills will be added only when backed by real runtime logic, tests, and author approval gates rather than empty stubs:
+Future skills will be added backed by real runtime logic, tests, provenance-tracked revisions, and full rollback rather than empty stubs:
 
-- `scene-builder` / `chapter-builder` — structured beat-to-draft suggestions bound to scene diffs.
+- `scene-writer` / `chapter-writer` — author-directed prose drafting, scene expansion, and revision skills that write versioned manuscript scenes directly into the book with full revision provenance and instant rollback.
+- `lead-editor` / `orchestrator` — multi-stage creative orchestration (brief decomposition, disjoint role ownership, multi-pass pressure-testing, cross-partner synthesis, and manuscript drafting pipelines).
 - `storyboard` / `illustration-lock` — panel composition, visual continuity, and lettering review integrated with `bookbind.spread/1`.
 - `book-compile` / `manuscript-verify` — full-book preflight and editorial readiness synthesis.
-- `plot-arena` / `story-council` — multi-branch comparative trade-off summaries over existing `thread.delegate` batches.

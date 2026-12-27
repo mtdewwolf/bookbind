@@ -12,6 +12,7 @@ export interface ServerOptions {
   browser?: boolean;
   assets?: string;
   provider?: Provider;
+  localAdmin?: boolean;
 }
 function same(a: string, b: string) {
   const provided = Buffer.from(a);
@@ -34,10 +35,15 @@ export function serveStudio(options: ServerOptions) {
   const joinPath = `/join/${ticket}`;
   let canJoin = options.browser === true;
   const clients = new Set<Bun.ServerWebSocket<{ pending: number }>>();
-  const studio = new Studio(options.path, options.provider, (notice) => {
-    const data = JSON.stringify(notice);
-    for (const ws of clients) ws.send(data);
-  });
+  const studio = new Studio(
+    options.path,
+    options.provider,
+    (notice) => {
+      const data = JSON.stringify(notice);
+      for (const ws of clients) ws.send(data);
+    },
+    options.localAdmin === true,
+  );
   const denied = () => new Response(null, { status: 403 });
   const server = Bun.serve<{ pending: number }>({
     port: options.port ?? 0,

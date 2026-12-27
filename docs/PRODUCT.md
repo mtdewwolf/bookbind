@@ -1,11 +1,11 @@
 # Bookbind Product Specification
 
-Bookbind is an agent-first book development environment inspired by T3 Code and professional IDEs. The human author owns every creative decision; AI agents act as a bounded creative development team; the Bookbind library is the single source of truth.
+Bookbind is an agent-first book development environment inspired by T3 Code and professional IDEs. The human author sets creative direction and retains final control; AI agents act as an orchestrated creative and drafting team capable of both developing story structure/canon and actively writing, expanding, and revising manuscript scenes and chapters; the Bookbind library is the single source of truth.
 
 ## Core principles
 
-- **Author sovereignty:** Agents return typed proposals only. Approved and locked canon, manuscript prose, and intentional exceptions change only through explicit author commands.
-- **Zero silent loss:** Raw brain dumps, unsent idea drafts, manuscript edits, and prior scene revisions are preserved verbatim and survive crashes or restarts.
+- **Author-directed co-writing & control:** Agents may draft new scenes/chapters, write and revise manuscript prose, and propose canon/story-bible entries when directed by the author. Every agent-written draft is stored as a recoverable, provenance-tagged revision so the author can edit, accept, fork, lock, or roll back any passage at any time.
+- **Zero silent loss:** Raw brain dumps, unsent idea drafts, author edits, and every prior scene revision (author- or agent-authored) are preserved verbatim and survive crashes or restarts.
 - **No silent AI calls:** Threads start with no model selected until the author chooses one. External context disclosure is shown before sending author material to any AI provider; an explicit offline non-AI rule engine (`local:rules`) is available without network access.
 - **Portable ownership:** Projects export and restore as documented `bookbind/1` JSON archives and clean Markdown manuscripts with no proprietary lock-in.
 

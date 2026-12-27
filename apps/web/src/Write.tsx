@@ -14,6 +14,8 @@ import {
   Feather,
   History,
   LoaderCircle,
+  Maximize2,
+  Minimize2,
   PenLine,
   Plus,
   Sparkles,
@@ -54,6 +56,8 @@ type WriterProps = {
   drafts: Drafts;
   thread?: Thread;
   catalog: Catalog;
+  focused?: boolean;
+  onToggleFocus?: () => void;
   onHistory: () => void;
   onReview: (id: string) => void;
   onEntry: (id: string) => void;
@@ -62,11 +66,14 @@ type WriterProps = {
 };
 
 export function Write(props: WriterProps) {
-  const { book, drafts, scene: head, onCopy, onHistory } = props;
+  const { book, drafts, scene: head, onCopy, onHistory, focused = false, onToggleFocus } = props;
   const scene = drafts.value(head);
   const [selection, setSelection] = useState<number | null>(null);
   const [proseOpen, setProseOpen] = useState(false);
   const [proseIndex, setProseIndex] = useState(0);
+  const [reviseOpen, setReviseOpen] = useState(false);
+  const [selectedText, setSelectedText] = useState("");
+  const [lockedPassage, setLockedPassage] = useState("");
   const canon = useMemo(() => currentCanon(book.canon).filter(established), [book.canon]);
   const { findings, exceptions } = useMemo(() => {
     const all = diagnose(scene.doc.text, canon);
@@ -90,8 +97,14 @@ export function Write(props: WriterProps) {
   const source = first?.sourceId && book.revisions.find((r) => r.id === first.sourceId);
   const number = book.scenes.findIndex((s) => s.sceneId === head.sceneId) + 1;
   const { run, busy } = useAction();
+  const activePassage = useMemo(() => {
+    const candidate = selectedText.trim() ? selectedText : lockedPassage;
+    if (!candidate.trim()) return "";
+    return scene.doc.text.includes(candidate) ? candidate : "";
+  }, [selectedText, lockedPassage, scene.doc.text]);
   const show = (n: number) => {
     setProseOpen(false);
+    setReviseOpen(false);
     setSelection(n);
     document.querySelector(`[data-diagnostic-index="${n}"]`)?.scrollIntoView({ block: "center" });
   };
@@ -101,9 +114,14 @@ export function Write(props: WriterProps) {
         <ManuscriptEditor
           value={scene.doc}
           onChange={(doc) => drafts.edit(head, { doc })}
+          onSelectionChange={(text) => {
+            setSelectedText(text);
+            if (text.trim()) setLockedPassage(text);
+          }}
           diagnostics={findings}
           onDiagnostic={(d) => {
             setProseOpen(false);
+            setReviseOpen(false);
             setSelection(
               Math.max(
                 0,
@@ -128,7 +146,19 @@ export function Write(props: WriterProps) {
               />
             </div>
           }
-          tools={<IconButton label="Revision history" icon={History} onClick={onHistory} />}
+          tools={
+            <>
+              <IconButton label="Revision history" icon={History} onClick={onHistory} />
+              {onToggleFocus && (
+                <IconButton
+                  label={focused ? "Exit focus mode" : "Focus mode"}
+                  icon={focused ? Minimize2 : Maximize2}
+                  pressed={focused}
+                  onClick={onToggleFocus}
+                />
+              )}
+            </>
+          }
         />
       </div>
       {drafts.state === "failed" && (
@@ -162,6 +192,7 @@ export function Write(props: WriterProps) {
             aria-expanded={selection !== null}
             onClick={() => {
               setProseOpen(false);
+              setReviseOpen(false);
               setSelection(selection === null ? 0 : null);
             }}
           >
@@ -180,6 +211,7 @@ export function Write(props: WriterProps) {
             aria-expanded={proseOpen}
             onClick={() => {
               setSelection(null);
+              setReviseOpen(false);
               setProseOpen((open) => !open);
             }}
           >
@@ -187,6 +219,23 @@ export function Write(props: WriterProps) {
             Prose craft
             {proseOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
           </button>
+          {(reviseOpen || activePassage.length > 0) && (
+            <button
+              type="button"
+              data-active={true}
+              className="check-toggle"
+              aria-expanded={reviseOpen}
+              onClick={() => {
+                setSelection(null);
+                setProseOpen(false);
+                setReviseOpen((open) => !open);
+              }}
+            >
+              <Sparkles size={14} />
+              Revise selection
+              {reviseOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+            </button>
+          )}
           {selection !== null && count > 1 && (
             <div className="paging">
               <IconButton
@@ -270,6 +319,16 @@ export function Write(props: WriterProps) {
             format={book.project.format}
             index={activeProseIndex}
             text={scene.doc.text}
+          />
+        )}
+        {reviseOpen && (
+          <ReviseSelection
+            {...props}
+            passage={activePassage}
+            onClose={() => {
+              setReviseOpen(false);
+              setLockedPassage("");
+            }}
           />
         )}
       </div>
@@ -548,6 +607,130 @@ function ProseCraft({
             )}
           </div>
         </div>
+      )}
+    </section>
+  );
+}
+
+function ReviseSelection({
+  book,
+  scene,
+  drafts,
+  thread,
+  catalog,
+  onChat,
+  passage,
+  onClose,
+}: WriterProps & {
+  passage: string;
+  onClose: () => void;
+}) {
+  const [instruction, setInstruction] = useState("");
+  const { run, busy } = useAction();
+  const model = catalog.models.find((m) => m.id === thread?.modelId);
+  const active =
+    book.runs.some(
+      (r) => r.threadId === thread?.id && (r.status === "running" || r.status === "queued"),
+    ) ||
+    (book.batches ?? []).some(
+      (b) =>
+        b.parentThreadId === thread?.id &&
+        (b.status === "planning" ||
+          b.status === "awaiting-approval" ||
+          b.status === "executing" ||
+          b.status === "critiquing" ||
+          b.status === "synthesizing"),
+    );
+  const preview = passage.length > 360 ? `${passage.slice(0, 360).trimEnd()}…` : passage;
+
+  const submit = () =>
+    run(async () => {
+      if (!thread || !model || !passage) return;
+      const currentText = drafts.value(scene).doc.text;
+      if (!(await drafts.flush())) return;
+      const latest = session.snapshot().book?.scenes.find((s) => s.sceneId === scene.sceneId);
+      if (!latest || latest.doc.text !== currentText) {
+        throw Error("The scene has changed. Re-select the passage and try again.");
+      }
+      if (!latest.doc.text.includes(passage)) {
+        throw Error("The highlighted passage no longer matches this scene. Re-select it first.");
+      }
+      await session.dispatch({
+        type: "draft.request",
+        projectId: book.project.id,
+        threadId: thread.id,
+        modelId: model.id,
+        skill: "scene-reviser",
+        mode: "revise-scene",
+        sceneId: scene.sceneId,
+        baseId: latest.id,
+        writingMode: "propose",
+        selectedText: passage,
+        instruction:
+          instruction.trim() ||
+          "Tighten and elevate this passage while preserving author voice and established canon.",
+      });
+      setInstruction("");
+      onClose();
+      onChat();
+    });
+
+  return (
+    <section className="check-body revise-selection" aria-label="Revise selection">
+      {!passage ? (
+        <p className="hint">
+          Highlight any sentence or paragraph in the manuscript above to stage a surgical,
+          voice-preserving revision without altering surrounding text or formatting.
+        </p>
+      ) : (
+        <form
+          className="issue"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy && thread && model && !active) void submit();
+          }}
+        >
+          <div className="row-between">
+            <span className="prose-badge">Selected passage</span>
+            <span className="hint">{passage.length} chars · lossless span patch</span>
+          </div>
+          <blockquote>{preview}</blockquote>
+          <label className="field">
+            How should Scene reviser revise this passage?
+            <input
+              maxLength={600}
+              placeholder="Tighten the tension, sharpen the subtext, cut filter verbs…"
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+            />
+          </label>
+          {model && model.provider !== "local" && (
+            <p className="hint">
+              {model.name} stages a diff patch targeting only this passage. Surrounding paragraphs and
+              formatting stay untouched.
+            </p>
+          )}
+          <div className="action-row">
+            <Button type="button" size="sm" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            {active ? (
+              <Button type="button" size="sm" variant="outline" onClick={onChat}>
+                <LoaderCircle className="animate-spin" />
+                View activity
+              </Button>
+            ) : model ? (
+              <Button type="submit" size="sm" disabled={busy}>
+                <Sparkles />
+                Stage selection revision
+              </Button>
+            ) : (
+              <Button type="button" size="sm" variant="outline" onClick={onChat}>
+                {thread ? "Choose a model" : "Start a thread"}
+              </Button>
+            )}
+          </div>
+        </form>
       )}
     </section>
   );

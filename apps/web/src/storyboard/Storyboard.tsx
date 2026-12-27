@@ -867,87 +867,98 @@ export function Storyboard({ book, onOpenScene }: Props) {
             </div>
 
             <div className="storyboard-tools">
-              <form
-                className="storyboard-card"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  addLettering();
-                }}
-              >
-                <h3>Add lettering & speech bubble</h3>
-                <div className="storyboard-grid">
-                  <label className="field">
-                    Kind
-                    <select
-                      aria-label="Lettering kind"
-                      value={bubbleKind}
-                      onChange={(e) => setBubbleKind(e.target.value as LetteringItem["kind"])}
-                    >
-                      {letteringKinds.map((kind) => (
-                        <option key={kind} value={kind}>
-                          {kind}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field">
-                    Panel
-                    <select
-                      aria-label="Target panel"
-                      value={bubblePanelId || active.panels[0]?.id || ""}
-                      onChange={(e) => setBubblePanelId(e.target.value)}
-                    >
-                      {active.panels.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {approvedCharacters.length > 0 && (
-                    <label className="field">
-                      Speaker
-                      <select
-                        aria-label="Speaker"
-                        value={bubbleSpeakerId}
-                        onChange={(e) => setBubbleSpeakerId(e.target.value)}
-                      >
-                        <option value="">Narrator / none</option>
-                        {approvedCharacters.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
+              <div className="storyboard-card storyboard-card-wide">
+                <form
+                  className="storyboard-art-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    addLettering();
+                  }}
+                >
+                  <div className="row-between">
+                    <h3>Linked scenes & lettering ({active.lettering.length})</h3>
+                  </div>
+                  <div className="storyboard-inline-row">
+                    <label className="field storyboard-grow">
+                      Text
+                      <input
+                        maxLength={400}
+                        value={bubbleText}
+                        placeholder="Add speech, caption, or narration line…"
+                        aria-describedby={
+                          draftLetteringIssue ? "storyboard-draft-proof-warn" : undefined
+                        }
+                        onChange={(e) => setBubbleText(e.target.value)}
+                      />
                     </label>
+                    <Button type="submit" size="sm" disabled={busy || !bubbleText.trim()}>
+                      <MessageSquarePlus size={14} />
+                      Add lettering
+                    </Button>
+                  </div>
+                  <details className="storyboard-more">
+                    <summary>
+                      Lettering options ({bubbleKind} ·{" "}
+                      {active.panels.find((p) => p.id === (bubblePanelId || active.panels[0]?.id))
+                        ?.name ?? "Panel 1"}
+                      )
+                    </summary>
+                    <div className="storyboard-grid">
+                      <label className="field">
+                        Kind
+                        <select
+                          aria-label="Lettering kind"
+                          value={bubbleKind}
+                          onChange={(e) => setBubbleKind(e.target.value as LetteringItem["kind"])}
+                        >
+                          {letteringKinds.map((kind) => (
+                            <option key={kind} value={kind}>
+                              {kind}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="field">
+                        Panel
+                        <select
+                          aria-label="Target panel"
+                          value={bubblePanelId || active.panels[0]?.id || ""}
+                          onChange={(e) => setBubblePanelId(e.target.value)}
+                        >
+                          {active.panels.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {approvedCharacters.length > 0 && (
+                        <label className="field">
+                          Speaker
+                          <select
+                            aria-label="Speaker"
+                            value={bubbleSpeakerId}
+                            onChange={(e) => setBubbleSpeakerId(e.target.value)}
+                          >
+                            <option value="">Narrator / none</option>
+                            {approvedCharacters.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                    </div>
+                  </details>
+                  {draftLetteringIssue && (
+                    <p id="storyboard-draft-proof-warn" className="storyboard-proof-warn" role="status">
+                      <CircleAlert size={14} />
+                      <span>Comic proof: {draftLetteringIssue}</span>
+                    </p>
                   )}
-                </div>
-                <label className="field">
-                  Text
-                  <input
-                    maxLength={400}
-                    value={bubbleText}
-                    placeholder="Speech, caption, or narration line…"
-                    aria-describedby={draftLetteringIssue ? "storyboard-draft-proof-warn" : undefined}
-                    onChange={(e) => setBubbleText(e.target.value)}
-                  />
-                </label>
-                {draftLetteringIssue && (
-                  <p id="storyboard-draft-proof-warn" className="storyboard-proof-warn" role="status">
-                    <CircleAlert size={14} />
-                    <span>Comic proof: {draftLetteringIssue}</span>
-                  </p>
-                )}
-                <div className="action-row">
-                  <Button type="submit" size="sm" disabled={busy || !bubbleText.trim()}>
-                    <MessageSquarePlus size={14} />
-                    Add lettering
-                  </Button>
-                </div>
-              </form>
+                </form>
 
-              <div className="storyboard-card">
-                <h3>Linked scenes & lettering ({active.lettering.length})</h3>
                 {active.links.scenes.length > 0 && (
                   <ul className="storyboard-list">
                     {active.links.scenes.map((link) => {
@@ -1011,8 +1022,8 @@ export function Storyboard({ book, onOpenScene }: Props) {
                   }}
                 >
                   <h3>Artwork & illustration layers ({active.assets.length})</h3>
-                  <div className="storyboard-grid">
-                    <label className="field">
+                  <div className="storyboard-inline-row">
+                    <label className="field storyboard-grow">
                       Artwork file
                       <input
                         ref={fileInputRef}
@@ -1023,62 +1034,73 @@ export function Storyboard({ book, onOpenScene }: Props) {
                         }}
                       />
                     </label>
-                    <label className="field">
-                      Artwork label
-                      <input
-                        maxLength={140}
-                        value={artLabel}
-                        placeholder="Panel artwork"
-                        onChange={(e) => setArtLabel(e.target.value)}
-                      />
-                    </label>
-                    <label className="field">
-                      Placement
-                      <select
-                        aria-label="Artwork placement"
-                        value={effectiveArtPanelId}
-                        onChange={(e) => setArtPanelId(e.target.value)}
-                      >
-                        {active.panels.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                        <option value="__spread__">Full spread</option>
-                      </select>
-                    </label>
-                    <label className="field">
-                      Origin
-                      <select
-                        aria-label="Artwork origin"
-                        value={artOrigin}
-                        onChange={(e) => setArtOrigin(e.target.value as AssetOrigin)}
-                      >
-                        {assetOrigins.map((origin) => (
-                          <option key={origin} value={origin}>
-                            {origin}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="field">
-                      Creator
-                      <input
-                        maxLength={160}
-                        value={artCreator}
-                        placeholder="Author"
-                        onChange={(e) => setArtCreator(e.target.value)}
-                      />
-                    </label>
+                    <Button type="submit" size="sm" disabled={busy || !artFile}>
+                      <ImagePlus size={14} />
+                      Attach artwork
+                    </Button>
                   </div>
-                  <label className="storyboard-check">
-                    <input
-                      type="checkbox"
-                      checked={artCleared}
-                      onChange={(e) => setArtCleared(e.target.checked)}
-                    />
-                    <span>Rights cleared for publication</span>
-                  </label>
+                  <details className="storyboard-more">
+                    <summary>
+                      Artwork details ({artOrigin} · {artCleared ? "rights cleared" : "rights pending"})
+                    </summary>
+                    <div className="storyboard-grid">
+                      <label className="field">
+                        Artwork label
+                        <input
+                          maxLength={140}
+                          value={artLabel}
+                          placeholder="Panel artwork"
+                          onChange={(e) => setArtLabel(e.target.value)}
+                        />
+                      </label>
+                      <label className="field">
+                        Placement
+                        <select
+                          aria-label="Artwork placement"
+                          value={effectiveArtPanelId}
+                          onChange={(e) => setArtPanelId(e.target.value)}
+                        >
+                          {active.panels.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                          <option value="__spread__">Full spread</option>
+                        </select>
+                      </label>
+                      <label className="field">
+                        Origin
+                        <select
+                          aria-label="Artwork origin"
+                          value={artOrigin}
+                          onChange={(e) => setArtOrigin(e.target.value as AssetOrigin)}
+                        >
+                          {assetOrigins.map((origin) => (
+                            <option key={origin} value={origin}>
+                              {origin}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="field">
+                        Creator
+                        <input
+                          maxLength={160}
+                          value={artCreator}
+                          placeholder="Author"
+                          onChange={(e) => setArtCreator(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <label className="storyboard-check">
+                      <input
+                        type="checkbox"
+                        checked={artCleared}
+                        onChange={(e) => setArtCleared(e.target.checked)}
+                      />
+                      <span>Rights cleared for publication</span>
+                    </label>
+                  </details>
                   {artFile && (
                     <p className="hint">
                       Ready: {artFile.name} ({artFile.summary})
@@ -1090,12 +1112,6 @@ export function Storyboard({ book, onOpenScene }: Props) {
                       <span>{artError}</span>
                     </p>
                   )}
-                  <div className="action-row">
-                    <Button type="submit" size="sm" disabled={busy || !artFile}>
-                      <ImagePlus size={14} />
-                      Attach artwork
-                    </Button>
-                  </div>
                 </form>
                 {active.assets.length > 0 && (
                   <ul className="storyboard-list">

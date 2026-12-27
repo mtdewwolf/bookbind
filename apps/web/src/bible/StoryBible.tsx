@@ -937,17 +937,17 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
               )}
             </div>
 
-            <div className="bible-visibility-note" data-tone={visibility.tone}>
-              {visibility.tone === "active" ? (
-                <Eye size={15} className="bible-visibility-icon" aria-hidden="true" />
-              ) : (
-                <EyeOff size={15} className="bible-visibility-icon" aria-hidden="true" />
-              )}
-              <div>
+            <details className="bible-visibility-note" data-tone={visibility.tone}>
+              <summary className="bible-visibility-summary">
+                {visibility.tone === "active" ? (
+                  <Eye size={14} className="bible-visibility-icon" aria-hidden="true" />
+                ) : (
+                  <EyeOff size={14} className="bible-visibility-icon" aria-hidden="true" />
+                )}
                 <span className="bible-visibility-headline">{visibility.headline}</span>
-                {visibility.detail}
-              </div>
-            </div>
+              </summary>
+              <p className="bible-visibility-detail">{visibility.detail}</p>
+            </details>
 
             {hasSavedDraft && !isEditing && (
               <div className="bible-alert" data-tone="warning" role="status">
@@ -1437,8 +1437,8 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
             )}
 
             {/* Revision history */}
-            <section className="bible-section" aria-label="Revision history">
-              <div className="bible-section-head">
+            <details className="bible-section bible-history-fold" aria-label="Revision history">
+              <summary className="bible-section-head bible-fold-summary">
                 <h2 className="bible-section-label">
                   <History
                     size={12}
@@ -1448,7 +1448,7 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
                   Revision history
                 </h2>
                 <span className="bible-field-hint">{m.formatCount(history.length, "version")}</span>
-              </div>
+              </summary>
               <ol className="bible-history-list">
                 {reversedHistory.map((item) => {
                   const prevVersion = history.find((v) => v.version === item.version - 1);
@@ -1494,7 +1494,7 @@ export function StoryBible({ book, selected, onSelect, onThread, dispatch }: Sto
                   );
                 })}
               </ol>
-            </section>
+            </details>
           </article>
         </div>
       </section>

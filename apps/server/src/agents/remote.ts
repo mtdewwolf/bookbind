@@ -79,12 +79,18 @@ export class Gemini {
   }
   async catalog(): Promise<Catalog> {
     const models: Model[] = [];
-    const report = (detail: string): Catalog => ({
+    const report = (
+      detail: string,
+      status: "ready" | "needs-auth" | "not-installed" | "error",
+    ): Catalog => ({
       models,
-      providers: [{ provider: "gemini", detail }],
+      providers: [{ provider: "gemini", detail, status }],
     });
     if (!this.key)
-      return report("Add a Gemini API key in Book settings (or set BOOKBIND_GEMINI_KEY) to connect.");
+      return report(
+        "Add a Gemini API key in Settings → Providers (or set BOOKBIND_GEMINI_KEY) to connect.",
+        "needs-auth",
+      );
     try {
       const raw = await json(`${google}?pageSize=1000`, {
         headers: { "x-goog-api-key": this.key },
@@ -104,9 +110,9 @@ export class Gemini {
         });
         if (selected.success) models.push(selected.data);
       }
-      return report("Google Gemini API · Connected");
+      return report("Google Gemini API · Connected", "ready");
     } catch {
-      return report("Google model discovery failed. Check your API key and connection.");
+      return report("Google model discovery failed. Check your API key and connection.", "error");
     }
   }
   async generate(selected: Model, prompt: Instructions, signal: AbortSignal, progress: Progress) {
@@ -164,9 +170,9 @@ function openCodeFallbackDirs(): string[] {
   return dirs;
 }
 
-function resolveOpenCodeBinary(): string | null {
+function resolveOpenCodeBinary(configuredOverride?: string): string | null {
   return findCli("opencode", {
-    override: process.env.BOOKBIND_OPENCODE,
+    override: configuredOverride ?? process.env.BOOKBIND_OPENCODE,
     fallbackDirs: openCodeFallbackDirs(),
   });
 }
@@ -202,23 +208,44 @@ async function listeningPort(stdout: ReadableStream<Uint8Array>) {
 }
 
 export class OpenCode {
-  private binary = resolveOpenCodeBinary();
+  private readonly getOverride: () => string | undefined;
+  private binary: string | null;
+  private lastOverride: string | undefined;
+
+  constructor(options?: { getOverride?: () => string | undefined }) {
+    this.getOverride = options?.getOverride ?? (() => undefined);
+    this.lastOverride = this.getOverride();
+    this.binary = resolveOpenCodeBinary(this.lastOverride);
+  }
 
   private resolveBinary(): string | null {
+    const override = this.getOverride();
+    if (override !== this.lastOverride) {
+      this.lastOverride = override;
+      this.binary = resolveOpenCodeBinary(override);
+      return this.binary;
+    }
     if (this.binary && isExecutableFile(this.binary)) return this.binary;
-    this.binary = resolveOpenCodeBinary();
+    this.binary = resolveOpenCodeBinary(override);
     return this.binary;
   }
 
   async catalog(): Promise<Catalog> {
     const models: Model[] = [];
-    const report = (detail: string): Catalog => ({
+    const report = (
+      detail: string,
+      status: "ready" | "needs-auth" | "not-installed" | "error",
+      binaryPath: string | null = null,
+    ): Catalog => ({
       models,
-      providers: [{ provider: "opencode", detail }],
+      providers: [{ provider: "opencode", detail, status, binaryPath }],
     });
     const binary = this.resolveBinary();
     if (!binary)
-      return report("Install OpenCode and sign in with opencode auth login, then click Refresh.");
+      return report(
+        "Install OpenCode and sign in with opencode auth login, then click Refresh.",
+        "not-installed",
+      );
     try {
       const text = await inTemporaryDirectory("bookbind-models-", (cwd) =>
         runCli(
@@ -235,9 +262,15 @@ export class OpenCode {
         models.length
           ? "OpenCode Go · Connected via local CLI"
           : "No connected OpenCode Go models. Sign in with opencode auth login, then click Refresh.",
+        models.length ? "ready" : "needs-auth",
+        binary,
       );
     } catch {
-      return report("OpenCode is unavailable. Check opencode auth login and click Refresh.");
+      return report(
+        "OpenCode is unavailable. Check opencode auth login and click Refresh.",
+        "error",
+        binary,
+      );
     }
   }
 

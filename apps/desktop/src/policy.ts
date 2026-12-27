@@ -40,6 +40,26 @@ export function windowBounds(workArea: DisplayRect) {
   return { x, y, width, height, minWidth, minHeight };
 }
 
+export function isTrustedAuthUrl(raw: string): boolean {
+  if (raw.length > 4096 || /\s/.test(raw)) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  return (
+    url.origin === "https://accounts.google.com" &&
+    (url.pathname === "/o/oauth2/auth" || url.pathname === "/o/oauth2/v2/auth") &&
+    !url.username &&
+    !url.password &&
+    !url.hash &&
+    url.searchParams.get("response_type") === "code" &&
+    url.searchParams.get("redirect_uri") === "https://antigravity.google/oauth-callback" &&
+    Boolean(url.searchParams.get("state"))
+  );
+}
+
 export class CloseRequest {
   private pending: string | null = null;
   begin() {

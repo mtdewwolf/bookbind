@@ -28,12 +28,14 @@ const engine: Provider = {
       return extract(task.text);
     if (task.skill === "continuity-check")
       return { replacement: task.diagnostic.expected, rationale: "This matches the approved fact." };
-    return {
-      summary: `Editorial review of ${task.title}.`,
-      strengths: ["Clear imagery."],
-      suggestions: [],
-      question: "",
-    };
+    if (task.skill === "prose-refine" || task.skill === "dialogue-review")
+      return {
+        summary: `Editorial review of ${task.title}.`,
+        strengths: ["Clear imagery."],
+        suggestions: [],
+        question: "",
+      };
+    throw new Error(`Unexpected skill in mock provider: ${task.skill}`);
   },
 };
 const studios: Studio[] = [];

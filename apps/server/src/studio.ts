@@ -1,16 +1,20 @@
 import { createHash, randomUUID as uuid } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { dirname } from "node:path";
 import { currentCanon, established } from "@bookbind/core";
 import { decodeBase64Bytes, inspectRaster, MAX_ARTWORK_BYTES } from "@bookbind/core/artwork";
 import { type Spread, spreadSchemaVersion } from "@bookbind/core/layout";
 import type { Book, Command, CreativeSkill, Notice, Query, Receipt, Run } from "@bookbind/core/protocol";
 import { analyzeSeries, type SeriesReport } from "@bookbind/core/series";
+import { closeAcpPool } from "./agents/acp";
 import { Providers } from "./agents/providers";
 import { formatEditorialReview, instructions, skills } from "./agents/skills";
 import type { Job, Provider } from "./agents/types";
 import { restoreCopy, validateSpreadReferences } from "./archive";
 import { canonName, checkEstablishedTraits, editCanon, editScene, inspect } from "./editing";
 import { Library, Rejected, requireValue } from "./library";
+import { OrchestrationEngine } from "./orchestration/engine";
+import { decideDraftBatch, decideDraftProposal } from "./orchestration/writing";
 
 function buildStarterSpread(
   db: Library,
@@ -173,7 +177,11 @@ function begin(
 ): Job {
   const thread = threadOf(book, cmd.threadId);
   if (thread.modelId !== cmd.modelId) throw new Rejected("Confirm your selected model before sending.");
-  if (book.runs.some((run) => run.threadId === thread.id && run.status === "running"))
+  if (
+    book.runs.some(
+      (run) => run.threadId === thread.id && (run.status === "running" || run.status === "queued"),
+    )
+  )
     throw new Rejected("This thread already has a run in progress.");
   let task: Job["task"];
   let text: string;
@@ -241,7 +249,12 @@ function begin(
     runId: run.id,
   });
   book.runs.push(run);
-  return { book, run, task };
+  return {
+    book,
+    scenes: cmd.type === "idea.submit" ? db.heads(book.project.id) : undefined,
+    run,
+    task,
+  };
 }
 
 function resolveResult(db: Library, book: Book, run: Run, task: Job["task"], raw: unknown) {
@@ -274,7 +287,7 @@ function resolveResult(db: Library, book: Book, run: Run, task: Job["task"], raw
   } else if (task.skill === "prose-refine" || task.skill === "dialogue-review") {
     const data = skills[task.skill].output.parse(raw);
     text = formatEditorialReview(data);
-  } else {
+  } else if (task.skill === "continuity-check") {
     const data = skills["continuity-check"].output.parse(raw);
     if (data.replacement !== task.diagnostic.expected)
       throw new Rejected("The model proposed a different fact. No edit was created.");
@@ -295,6 +308,8 @@ function resolveResult(db: Library, book: Book, run: Run, task: Job["task"], raw
       status: "pending",
       decidedAt: null,
     });
+  } else {
+    throw new Rejected(`Unsupported direct run skill: ${task.skill}`);
   }
   book.messages.push({
     id: uuid(),
@@ -310,21 +325,30 @@ function resolveResult(db: Library, book: Book, run: Run, task: Job["task"], raw
 
 export class Studio {
   readonly library: Library;
+  private readonly orchestration: OrchestrationEngine;
   private active = new Map<string, { abort: AbortController; done: Promise<void> }>();
   private closed = false;
   private seriesCache?: { projectId: string; report: SeriesReport | null };
   constructor(
     path: string,
-    private provider: Provider = new Providers(),
+    private provider: Provider = new Providers({
+      home: path !== ":memory:" ? dirname(path) : undefined,
+    }),
     private publish: (event: Notice) => void = () => {},
+    private localAdmin = false,
   ) {
     this.library = new Library(path, (event) => {
       // Invalidate the last report on changes to membership, evidence or decisions.
       // Typing in a thread does not require recompiling the series.
-      if (/^(project\.|canon\.|scene\.|exception\.|change\.|run\.completed)/.test(event.kind))
+      if (
+        /^(project\.|canon\.|scene\.|exception\.|change\.|draft\.|orchestration\.|run\.completed)/.test(
+          event.kind,
+        )
+      )
         this.seriesCache = undefined;
       publish({ type: "committed", event });
     });
+    this.orchestration = new OrchestrationEngine(this.library, this.provider, this.publish);
   }
   async query(q: Query, requestId: string): Promise<unknown> {
     switch (q.method) {
@@ -332,6 +356,47 @@ export class Studio {
         return this.library.list();
       case "catalog":
         return this.provider.catalog(q.refresh === true);
+      case "providers.config.get":
+        return this.provider.getConfig ? this.provider.getConfig() : { acpAgents: [] };
+      case "providers.config.set":
+        if (!this.localAdmin)
+          throw new Rejected(
+            "Host provider configuration can only be changed from the local desktop app.",
+          );
+        if (!this.provider.setConfig)
+          throw new Rejected("Provider configuration is unavailable on this server.");
+        return this.provider.setConfig(q.config);
+      case "acp.registry.search":
+        if (!this.provider.searchAcpRegistry) return [];
+        return this.provider.searchAcpRegistry(q.search);
+      case "antigravity.auth.status":
+        return this.provider.antigravityAuthStatus
+          ? this.provider.antigravityAuthStatus()
+          : { phase: "idle", authorizationUrl: null, message: null };
+      case "antigravity.auth.start":
+        if (!this.localAdmin)
+          throw new Rejected("Antigravity sign-in is only available in the local desktop app.");
+        if (!this.provider.antigravityAuthStart)
+          throw new Rejected("Antigravity sign-in is unavailable on this server.");
+        return this.provider.antigravityAuthStart();
+      case "antigravity.auth.submit":
+        if (!this.localAdmin)
+          throw new Rejected("Antigravity sign-in is only available in the local desktop app.");
+        if (!this.provider.antigravityAuthSubmit)
+          throw new Rejected("Antigravity sign-in is unavailable on this server.");
+        return this.provider.antigravityAuthSubmit(q.code);
+      case "antigravity.auth.cancel":
+        if (!this.localAdmin)
+          throw new Rejected("Antigravity sign-in is only available in the local desktop app.");
+        return this.provider.antigravityAuthCancel
+          ? this.provider.antigravityAuthCancel()
+          : { phase: "idle", authorizationUrl: null, message: null };
+      case "antigravity.auth.logout":
+        if (!this.localAdmin)
+          throw new Rejected("Antigravity sign-in is only available in the local desktop app.");
+        return this.provider.antigravityAuthLogout
+          ? this.provider.antigravityAuthLogout()
+          : { phase: "idle", authorizationUrl: null, message: null };
       case "snapshot":
         return this.library.snapshot(q.projectId);
       case "series": {
@@ -494,7 +559,7 @@ export class Studio {
         case "idea.submit":
         case "correction.request":
         case "editorial.review": {
-          if (this.active.size >= 4)
+          if (this.active.size + this.orchestration.activeCount >= 4)
             throw new Rejected("Four runs are already active. Wait for one to finish.");
           const job = begin(db, book, cmd);
           id = job.run.id;
@@ -502,7 +567,7 @@ export class Studio {
           break;
         }
         case "thread.delegate": {
-          const available = 4 - this.active.size;
+          const available = 4 - (this.active.size + this.orchestration.activeCount);
           if (cmd.roles.length > available)
             throw new Rejected(
               `Not enough run slots for ${cmd.roles.length} parallel partners (${Math.max(0, available)} of 4 available across open books). Wait for active runs to finish or select fewer partners.`,
@@ -551,8 +616,10 @@ export class Studio {
             book.runs.push(run);
             pending.push({ run, skill: role });
           }
+          const scenes = db.heads(book.project.id);
           const jobs: Job[] = pending.map(({ run, skill }) => ({
             book: structuredClone(book),
+            scenes,
             run: structuredClone(run),
             task: { skill, text: cmd.text },
           }));
@@ -562,17 +629,76 @@ export class Studio {
           };
           break;
         }
+        case "orchestration.start": {
+          const started = this.orchestration.prepareStart(book, cmd);
+          id = started.batchId;
+          after = started.after;
+          break;
+        }
+        case "orchestration.approvePlan": {
+          const approved = this.orchestration.prepareApprovePlan(book, cmd);
+          id = approved.id;
+          after = approved.after;
+          break;
+        }
+        case "orchestration.cancel": {
+          const cancelled = this.orchestration.prepareCancel(book, cmd);
+          id = cancelled.id;
+          after = cancelled.after;
+          break;
+        }
+        case "orchestration.retryTask": {
+          const retried = this.orchestration.prepareRetryTask(book, cmd);
+          id = retried.runId;
+          after = retried.after;
+          break;
+        }
+        case "orchestration.retrySynthesis": {
+          const resumed = this.orchestration.prepareRetrySynthesis(book, cmd);
+          id = resumed.id;
+          after = resumed.after;
+          break;
+        }
+        case "orchestration.resolveConflict": {
+          id = this.orchestration.resolveConflict(book, cmd);
+          break;
+        }
+        case "orchestration.redraft": {
+          const redrafted = this.orchestration.prepareRedraft(book, cmd);
+          id = redrafted.runId;
+          after = redrafted.after;
+          break;
+        }
+        case "draft.request": {
+          const requested = this.orchestration.prepareDraftRequest(book, cmd);
+          id = requested.runId;
+          after = requested.after;
+          break;
+        }
+        case "draft.decide": {
+          id = decideDraftProposal(db, book, cmd);
+          break;
+        }
+        case "draft.decideBatch": {
+          id = decideDraftBatch(db, book, cmd);
+          break;
+        }
         case "run.cancel": {
           const run = requireValue(
-            book.runs.find((r) => r.id === cmd.runId && r.status === "running"),
+            book.runs.find(
+              (r) => r.id === cmd.runId && (r.status === "running" || r.status === "queued"),
+            ),
             "This run has already ended.",
           );
           run.status = "cancelled";
           run.finishedAt = now;
+          const postCancel = this.orchestration.syncCancelledRun(book, run, now);
           id = run.id;
           after = () => {
             this.active.get(run.id)?.abort.abort();
             this.active.delete(run.id);
+            this.orchestration.cancelRun(run.id);
+            postCancel?.();
           };
           break;
         }
@@ -859,11 +985,16 @@ export class Studio {
     }
   }
   async idle() {
-    await Promise.all([...this.active.values()].map((task) => task.done));
+    await Promise.all([
+      Promise.all([...this.active.values()].map((task) => task.done)),
+      this.orchestration.idle(),
+    ]);
   }
   close() {
     this.closed = true;
     for (const task of this.active.values()) task.abort.abort();
+    this.orchestration.close();
+    closeAcpPool();
     this.library.close();
   }
 }

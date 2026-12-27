@@ -4,6 +4,7 @@ import {
   analyzeProse,
   type ProseNote,
   type ProseOptions,
+  profileAuthorVoice,
   proseCategories,
   proseMetrics,
   proseNote,
@@ -374,4 +375,31 @@ test("analyzes a 50,000-character scene in under 50ms", () => {
   expect(report.metrics.sentences).toBeGreaterThan(0);
   expect(report.notes.length).toBeLessThanOrEqual(60);
   expect(fastest).toBeLessThan(50);
+});
+
+test("profileAuthorVoice extracts POV, tense, cadence, dialogue density, and excerpts deterministically", () => {
+  expect(profileAuthorVoice({ texts: ["Too short."] })).toBeNull();
+
+  const firstPersonPunchy =
+    "I gripped the iron rail. Rain hit my face—cold and sudden. I didn't blink.\n\n" +
+    "The bell stopped. I watched the dark water swell beneath the pier. Nothing moved out past the shoals—not a skiff, not a lantern.\n\n" +
+    "I reached for the flare cord. My gloves were soaked through.";
+  const p1 = profileAuthorVoice({ texts: [firstPersonPunchy], format: "Novel" });
+  expect(p1).not.toBeNull();
+  expect(p1?.pov).toBe("first-person");
+  expect(p1?.tense).toBe("past");
+  expect(p1?.cadence).toBe("punchy");
+  expect(p1?.dialogueDensity).toBe("sparse");
+  expect(p1?.excerpts.length).toBeGreaterThanOrEqual(1);
+  expect(p1?.summary).toContain("First-person past tense");
+
+  const thirdPersonDialogue =
+    'She leaned over the ledger and tapped the inkwell. "You promised the lock would hold," she said.\n\n' +
+    'He shrugged without looking up from the chart. "I promised it would hold until slack tide. That was twenty minutes ago, Mara."\n\n' +
+    '"Then call the watchman back to the gantry," she told him. "Before the collier hits the piling."';
+  const p2 = profileAuthorVoice({ texts: [thirdPersonDialogue], format: "Novel" });
+  expect(p2).not.toBeNull();
+  expect(p2?.pov).toBe("close-third");
+  expect(p2?.tense).toBe("past");
+  expect(p2?.dialogueDensity).toBe("dialogue-heavy");
 });

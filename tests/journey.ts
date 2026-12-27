@@ -57,14 +57,26 @@ export async function create(page: Page) {
   await dialog(page).waitFor({ state: "hidden" });
 }
 export async function model(page: Page, id: string) {
-  const select = label(page, "Model");
+  const trigger = page.getByRole("combobox", { name: "Model", exact: true });
+  await trigger.waitFor({ timeout: 30000 });
+  // Wait until model discovery finishes before opening the picker.
   await page.waitForFunction(
-    (id) => Array.from(document.querySelectorAll("option")).some((o) => o.value === id),
+    () => !document.querySelector(".conversation-model-select")?.textContent?.includes("Checking"),
+    null,
+    { timeout: 30000 },
+  );
+  await trigger.click();
+  const search = page.getByLabel("Search models", { exact: true });
+  await search.fill(id);
+  const option = page.locator(`[role="option"][data-model-id="${id}"]`);
+  await option.waitFor({ timeout: 30000 });
+  await option.click();
+  await page.waitForFunction(
+    (expected) =>
+      document.querySelector(".conversation-model-select")?.getAttribute("data-model-id") === expected,
     id,
     { timeout: 30000 },
   );
-  await select.selectOption(id);
-  assert.equal(await select.inputValue(), id);
 }
 async function waitResult(page: Page, kind: "discovery" | "correction") {
   const ok =
@@ -178,13 +190,16 @@ export async function review(page: Page, name: string, reject: boolean) {
       .waitFor();
     await button(page, "Team").click();
     await label(page, "Story idea").fill("How do the disappearing streets affect the harbor clocks?");
-    await button(page, "Delegate (3)").click();
+    await button(page, "Run team (3)").click();
     const batch = page.locator(".conversation-delegation").first();
-    await batch.getByText("Delegated team · 3 partners").waitFor();
+    await batch.getByText("Lead Editor team · 3 partners").waitFor();
     await batch.getByText("Completed", { exact: true }).first().waitFor();
+    await batch.getByText("Lead Editor synthesis").waitFor();
+    await shoot(page, `${name}-orchestration`);
+    await batch.getByText(/Partners · 3\/3 done/).click();
     await batch.getByRole("button", { name: /Open Story architect branch/ }).click();
     await page.getByRole("button", { name: /Back to The disappearing streets/ }).click();
-    await batch.getByText("Delegated team · 3 partners").waitFor();
+    await batch.getByText("Lead Editor team · 3 partners").waitFor();
   }
   await button(page, "Prose craft").click();
   await button(page, "Story map").click();
@@ -252,9 +267,10 @@ export async function confirmRestored(page: Page, id: string) {
   assert.equal(await button(page, "Open library").innerText(), title);
   assert.equal(await label(page, "Edit scene title").inputValue(), sceneName);
   await page.waitForFunction(
-    (id) =>
-      document.querySelector<HTMLSelectElement>(".conversation-model-select")?.value === id &&
-      !document.querySelector<HTMLOptionElement>(".conversation-model-select option:checked")?.disabled,
+    (id) => {
+      const el = document.querySelector(".conversation-model-select");
+      return el?.getAttribute("data-model-id") === id && el.getAttribute("data-unavailable") === "false";
+    },
     id,
     { timeout: 30000 },
   );

@@ -2,7 +2,7 @@ import type { Diagnostic, Manuscript } from "@bookbind/core";
 import type { JSONContent } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { Bold, Italic, Redo2, Undo2 } from "lucide-react";
+import { Bold, Italic, Minus, Redo2, Undo2 } from "lucide-react";
 import { type MouseEvent, type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 import { DiagnosticsPluginKey } from "./diagnosticsExtension.ts";
 import { createManuscriptExtensions } from "./extensions.ts";
@@ -23,6 +23,7 @@ export type ManuscriptEditorProps = {
   onChange: (value: Manuscript) => void;
   diagnostics: Diagnostic[];
   onDiagnostic: (item: Diagnostic) => void;
+  onSelectionChange?: (selectedText: string) => void;
   readOnly?: boolean;
   heading?: ReactNode;
   tools?: ReactNode;
@@ -35,12 +36,14 @@ export function ManuscriptEditor({
   onChange,
   diagnostics,
   onDiagnostic,
+  onSelectionChange,
   readOnly = false,
   heading,
   tools,
 }: ManuscriptEditorProps) {
   const onChangeRef = useRef(onChange);
   const onDiagnosticRef = useRef(onDiagnostic);
+  const onSelectionChangeRef = useRef(onSelectionChange);
   const diagnosticsRef = useRef<readonly Diagnostic[]>(diagnostics);
   const readOnlyRef = useRef(readOnly);
 
@@ -134,14 +137,24 @@ export function ManuscriptEditor({
       lastEmittedValueRef.current = next;
       onChangeRef.current(next);
     },
+    onSelectionUpdate({ editor: activeEditor }) {
+      const cb = onSelectionChangeRef.current;
+      if (!cb) return;
+      if (activeEditor.state.selection.empty) {
+        cb("");
+        return;
+      }
+      cb(serializeSliceToPlainText(activeEditor.state.selection.content()));
+    },
   });
 
   useLayoutEffect(() => {
     onChangeRef.current = onChange;
     onDiagnosticRef.current = onDiagnostic;
+    onSelectionChangeRef.current = onSelectionChange;
     diagnosticsRef.current = diagnostics;
     readOnlyRef.current = readOnly;
-  }, [onChange, onDiagnostic, diagnostics, readOnly]);
+  }, [onChange, onDiagnostic, onSelectionChange, diagnostics, readOnly]);
 
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -262,6 +275,26 @@ export function ManuscriptEditor({
             onClick={() => editor?.chain().focus().toggleItalic().run()}
           >
             <Italic size={15} strokeWidth={2} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="manuscript-toolbar-button"
+            aria-label="Insert scene break"
+            title="Insert scene break (* * *)"
+            disabled={readOnly || !editor}
+            onMouseDown={keepFocus}
+            onClick={() =>
+              editor
+                ?.chain()
+                .focus()
+                .insertContent([
+                  { type: "paragraph", content: [{ type: "text", text: "* * *" }] },
+                  { type: "paragraph" },
+                ])
+                .run()
+            }
+          >
+            <Minus size={15} strokeWidth={2} aria-hidden="true" />
           </button>
           <span className="manuscript-toolbar-divider" aria-hidden="true" />
           <button

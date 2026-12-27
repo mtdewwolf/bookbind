@@ -135,9 +135,9 @@ function codexFallbackDirs(): string[] {
   return dirs;
 }
 
-function resolveCodexBinary(): string | null {
+function resolveCodexBinary(configuredOverride?: string): string | null {
   return findCli("codex", {
-    override: process.env.BOOKBIND_CODEX,
+    override: configuredOverride ?? process.env.BOOKBIND_CODEX,
     fallbackDirs: codexFallbackDirs(),
   });
 }
@@ -161,22 +161,45 @@ function environment(binary: string) {
   return env;
 }
 export class Codex {
-  private binary = resolveCodexBinary();
+  private readonly getOverride: () => string | undefined;
+  private binary: string | null;
+  private lastOverride: string | undefined;
   private entries = new Map<string, Record<string, unknown>>();
 
+  constructor(options?: { getOverride?: () => string | undefined }) {
+    this.getOverride = options?.getOverride ?? (() => undefined);
+    this.lastOverride = this.getOverride();
+    this.binary = resolveCodexBinary(this.lastOverride);
+  }
+
   private resolveBinary(): string | null {
+    const override = this.getOverride();
+    if (override !== this.lastOverride) {
+      this.lastOverride = override;
+      this.binary = resolveCodexBinary(override);
+      return this.binary;
+    }
     if (this.binary && isExecutableFile(this.binary)) return this.binary;
-    this.binary = resolveCodexBinary();
+    this.binary = resolveCodexBinary(override);
     return this.binary;
   }
 
   async catalog(): Promise<Catalog> {
     const models: Model[] = [];
-    const report = (detail: string): Catalog => ({ models, providers: [{ provider: "codex", detail }] });
+    const report = (
+      detail: string,
+      status: "ready" | "needs-auth" | "not-installed" | "error",
+      extra?: { version?: string | null; binaryPath?: string | null },
+    ): Catalog => ({
+      models,
+      providers: [{ provider: "codex", detail, status, ...extra }],
+    });
     const binary = this.resolveBinary();
     if (!binary) {
       this.entries = new Map();
-      return report("Install the Codex CLI and sign in with codex login.");
+      return report("Install the Codex CLI and sign in with codex login.", "not-installed", {
+        binaryPath: null,
+      });
     }
     return inTemporaryDirectory("bookbind-probe-", async (cwd) => {
       try {
@@ -187,9 +210,19 @@ export class Codex {
           this.entries = new Map();
           return report(
             "Bookbind has verified text-only access with Codex CLI 0.179.x. Other versions are disabled.",
+            "error",
+            { version, binaryPath: binary },
           );
         }
-        await probe("login", "status");
+        try {
+          await probe("login", "status");
+        } catch {
+          this.entries = new Map();
+          return report("Codex is not signed in. Run codex login, then click Refresh.", "needs-auth", {
+            version,
+            binaryPath: binary,
+          });
+        }
         const data = manifest.parse(JSON.parse(await probe("debug", "models")));
         const entries = new Map<string, Record<string, unknown>>();
         for (const entry of data.models) {
@@ -204,10 +237,19 @@ export class Codex {
           entries.set(option.data.id, entry);
         }
         this.entries = entries;
-        return report(`${version} · Signed in via ChatGPT subscription`);
+        return report(`${version} · Signed in via ChatGPT subscription`, "ready", {
+          version,
+          binaryPath: binary,
+        });
       } catch {
         this.entries = new Map();
-        return report("Codex discovery failed. Run codex login, then click Refresh.");
+        return report(
+          "Codex discovery failed. Check your Codex installation and click Refresh.",
+          "error",
+          {
+            binaryPath: binary,
+          },
+        );
       }
     });
   }

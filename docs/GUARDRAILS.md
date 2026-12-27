@@ -2,11 +2,11 @@
 
 Bookbind enforces product and editorial guardrails in code rather than relying on prompt etiquette alone.
 
-## 1. Author ownership & approval gates
+## 1. Author control, provenance & recoverable drafting
 
-- **No silent canon promotion:** Extracted ideas enter as `proposed` canon. Only an explicit author `canon.decide` command promotes an entity to `approved` or `locked`.
-- **No silent overwrites:** Approved/locked canon cannot be mutated by agents. Scene edits proposed by `continuity-check` are stored as `pending` changes pinned to an exact scene revision `baseId`; accepting a stale change fails closed if newer prose exists.
-- **Recoverable history:** Every edit, accepted correction, snapshot, restore, and fork creates an immutable revision. Authors can inspect word, sentence, or paragraph diffs and restore prior formatted versions or fork alternative scenes.
+- **Agent manuscript writing with full provenance:** When directed by the author (or an author-launched orchestration run), writing/drafting agents may create new scenes/chapters and write or revise manuscript prose. Every agent-authored revision records its `runId`, `modelId`, role, and `parentId` as an append-only revision—never destructively erasing prior prose.
+- **Canon protection & locking:** Locked canon cannot be overwritten silently by agents. Canon proposals enter as `proposed` unless promoted through an explicit author or author-authorized workflow, and every version remains diffable and reversible.
+- **Recoverable history:** Every author edit, agent-written draft/revision, accepted correction, snapshot, restore, and fork creates an immutable revision. Authors can inspect word, sentence, or paragraph diffs and restore prior formatted versions or fork alternative scenes at any time.
 
 ## 2. Untrusted content boundary
 

@@ -1,15 +1,19 @@
-import type { Change, Scene, Snapshot } from "@bookbind/core/protocol";
+import type { Change, DraftProposal, Scene, Snapshot } from "@bookbind/core/protocol";
 import { diffLines, diffSentences, diffWordsWithSpace } from "diff";
 import { ArrowRight, Check, FileDiff, GitBranch, History, RotateCcw, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { countLabel, dateLabel, Modal, useAction } from "./common";
-import { formatCanonStatus, formatModelBadge } from "./conversation/model";
+import { formatCanonStatus, formatModelBadge, formatSkillRole } from "./conversation/model";
 import { read, session } from "./session";
 import { Button } from "./ui/button";
 
-function useRevision(projectId: string, id: string) {
+function useRevision(projectId: string, id: string | null) {
   const [saved, setSaved] = useState<Scene>();
   useEffect(() => {
+    if (!id) {
+      setSaved(undefined);
+      return;
+    }
     let current = true;
     read({ method: "revision", projectId, revisionId: id })
       .then((value) => {
@@ -20,31 +24,137 @@ function useRevision(projectId: string, id: string) {
       current = false;
     };
   }, [projectId, id]);
-  return saved?.id === id ? saved : undefined;
+  return id && saved?.id === id ? saved : undefined;
 }
 
-export function ReviewList({ book, onReview }: { book: Snapshot; onReview: (id: string) => void }) {
+function formatWordDelta(after: number, before: number | null): string {
+  if (before === null) return `New scene · ${countLabel(after, "word")}`;
+  const delta = after - before;
+  if (delta === 0) return countLabel(after, "word");
+  return `${delta > 0 ? "+" : ""}${delta} ${Math.abs(delta) === 1 ? "word" : "words"}`;
+}
+
+export function ReviewList({
+  book,
+  onReview,
+  onDraftReview,
+}: {
+  book: Snapshot;
+  onReview: (id: string) => void;
+  onDraftReview?: (id: string) => void;
+}) {
+  const drafts = book.draftProposals ?? [];
+  const pendingCount =
+    book.changes.filter((c) => c.status === "pending").length +
+    drafts.filter((d) => d.status === "pending").length;
+  const totalCount = book.changes.length + drafts.length;
+  const resolvedCount = totalCount - pendingCount;
+  const [filter, setFilter] = useState<"all" | "pending" | "resolved">(() =>
+    pendingCount > 0 ? "pending" : "all",
+  );
+  const activeFilter = filter === "pending" && pendingCount === 0 ? "all" : filter;
+  const matchesFilter = (status: string) =>
+    activeFilter === "all" || (activeFilter === "pending" ? status === "pending" : status !== "pending");
+  const visibleDrafts = drafts
+    .slice()
+    .reverse()
+    .filter((proposal) => matchesFilter(proposal.status));
+  const visibleChanges = book.changes
+    .slice()
+    .reverse()
+    .filter((item) => matchesFilter(item.status));
+
   return (
     <section className="review-list">
-      <header className="pane-heading">
+      <header className="pane-heading review-pane-head">
         <FileDiff size={16} />
         <h2>Changes</h2>
+        {totalCount > 0 && (
+          <fieldset className="review-filters" aria-label="Filter changes">
+            {pendingCount > 0 && (
+              <button
+                type="button"
+                className="review-filter-pill"
+                aria-pressed={activeFilter === "pending"}
+                onClick={() => setFilter("pending")}
+              >
+                Pending <span>{pendingCount}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="review-filter-pill"
+              aria-pressed={activeFilter === "all"}
+              onClick={() => setFilter("all")}
+            >
+              All <span>{totalCount}</span>
+            </button>
+            {resolvedCount > 0 && (
+              <button
+                type="button"
+                className="review-filter-pill"
+                aria-pressed={activeFilter === "resolved"}
+                onClick={() => setFilter("resolved")}
+              >
+                Resolved <span>{resolvedCount}</span>
+              </button>
+            )}
+          </fieldset>
+        )}
       </header>
       <div className="review-body">
-        {book.changes.length === 0 ? (
+        {totalCount === 0 ? (
           <div className="quiet-state">
             <FileDiff size={24} />
             <h2>No edits to review</h2>
             <p>
-              Proposals from continuity checks will appear here. You decide which edits enter the
-              manuscript.
+              Proposals from continuity checks and writing partners will appear here. Every accepted
+              revision keeps prior author prose intact for rollback.
             </p>
           </div>
+        ) : visibleDrafts.length === 0 && visibleChanges.length === 0 ? (
+          <div className="quiet-state">
+            <FileDiff size={22} />
+            <p>No changes match this filter.</p>
+          </div>
         ) : (
-          book.changes
-            .slice()
-            .reverse()
-            .map((item) => {
+          <>
+            {visibleDrafts.map((proposal) => {
+              const target = proposal.sceneId
+                ? book.scenes.find((s) => s.sceneId === proposal.sceneId)
+                : undefined;
+              const proposedWords = proposal.proposedDoc.text.match(/\S+/gu)?.length ?? 0;
+              return (
+                <button
+                  className="change-row"
+                  key={`draft:${proposal.id}`}
+                  type="button"
+                  onClick={() => onDraftReview?.(proposal.id)}
+                >
+                  <span className="row-between">
+                    <strong>{proposal.proposedTitle}</strong>
+                    <span className="chip" data-tone={proposal.status}>
+                      {proposal.status}
+                    </span>
+                  </span>
+                  <span className="hint">
+                    {formatSkillRole(proposal.skill)} ·{" "}
+                    {formatWordDelta(
+                      proposedWords,
+                      proposal.mode === "create-scene" ? null : (target?.words ?? null),
+                    )}
+                    {proposal.continuityWarnings.length > 0
+                      ? ` · ${countLabel(proposal.continuityWarnings.length, "warning")}`
+                      : ""}
+                  </span>
+                  {(proposal.beatSummary || proposal.rationale) && (
+                    <span className="change-summary">{proposal.beatSummary || proposal.rationale}</span>
+                  )}
+                  <span className="hint">{dateLabel(proposal.createdAt)}</span>
+                </button>
+              );
+            })}
+            {visibleChanges.map((item) => {
               const scene = book.scenes.find((s) => s.sceneId === item.sceneId);
               return (
                 <button
@@ -67,7 +177,8 @@ export function ReviewList({ book, onReview }: { book: Snapshot; onReview: (id: 
                   <span className="hint">{dateLabel(item.createdAt)}</span>
                 </button>
               );
-            })
+            })}
+          </>
         )}
       </div>
     </section>
@@ -179,8 +290,153 @@ const revisionLabels: Record<Scene["reason"], string> = {
   forked: "Alternative",
   correction: "Accepted edit",
   restored: "Restored",
+  "agent-draft": "Agent draft",
+  "agent-revision": "Agent revision",
+  "agent-expansion": "Agent expansion",
 };
-function Compare({ previous, current }: { previous: Scene; current: Scene }) {
+
+export function DraftReview({
+  book,
+  proposal,
+  onClose,
+  onApplied,
+}: {
+  book: Snapshot;
+  proposal: DraftProposal;
+  onClose: () => void;
+  onApplied: (sceneId: string) => void;
+}) {
+  const base = useRevision(book.project.id, proposal.baseRevisionId);
+  const baseLoading = proposal.baseRevisionId !== null && !base;
+  const { busy, run } = useAction();
+  const modelLabel = formatModelBadge(
+    proposal.modelId,
+    session.snapshot().catalog,
+    Boolean(window.bookbind?.remoteHost),
+  );
+  const proposedScene: Scene = {
+    id: proposal.id,
+    sceneId: proposal.sceneId ?? proposal.id,
+    parentId: proposal.baseRevisionId,
+    sourceId: null,
+    createdAt: proposal.createdAt,
+    title: proposal.proposedTitle,
+    reason: proposal.mode === "create-scene" ? "agent-draft" : "agent-revision",
+    changeId: null,
+    words: proposal.proposedDoc.text.match(/\S+/gu)?.length ?? 0,
+    doc: proposal.proposedDoc,
+  };
+  const compareBase: Scene = base ?? {
+    ...proposedScene,
+    id: "empty-base",
+    doc: { text: "", marks: [] },
+    words: 0,
+  };
+
+  const decide = (decision: "accept" | "fork" | "reject") =>
+    run(async () => {
+      await session.dispatch({
+        type: "draft.decide",
+        projectId: book.project.id,
+        proposalId: proposal.id,
+        decision,
+        ...(decision === "fork" ? { title: `${proposal.proposedTitle.slice(0, 125)} · Alt` } : {}),
+      });
+      const updated = session.snapshot().book?.draftProposals?.find((item) => item.id === proposal.id);
+      if ((decision === "accept" || decision === "fork") && updated?.appliedSceneId) {
+        onApplied(updated.appliedSceneId);
+      }
+      onClose();
+    });
+
+  return (
+    <Modal
+      title="Review manuscript draft"
+      wide
+      onClose={onClose}
+      description={`${formatSkillRole(proposal.skill)} · ${modelLabel} · ${dateLabel(proposal.createdAt)}`}
+    >
+      {baseLoading ? (
+        <p role="status">Loading original scene revision…</p>
+      ) : (
+        <Compare previous={proposedScene} current={compareBase} addedLabel="Proposed" />
+      )}
+      <section className="reason">
+        <div className="row-between">
+          <strong>{proposal.beatSummary || proposal.proposedTitle}</strong>
+          <span className="hint">
+            {formatWordDelta(
+              proposedScene.words,
+              proposal.mode === "create-scene" ? null : compareBase.words,
+            )}
+          </span>
+        </div>
+        <p>{proposal.rationale}</p>
+        {proposal.continuityWarnings.length > 0 && (
+          <p className="review-warning-box">
+            Continuity warnings ({proposal.continuityWarnings.length}):{" "}
+            {proposal.continuityWarnings
+              .slice(0, 3)
+              .map((w) => w.message)
+              .join(" · ")}
+          </p>
+        )}
+      </section>
+      {proposal.status === "pending" ? (
+        <div className="action-row">
+          <Button variant="outline" disabled={busy} onClick={() => decide("reject")}>
+            <X />
+            Reject
+          </Button>
+          <Button variant="outline" disabled={busy || baseLoading} onClick={() => decide("fork")}>
+            <GitBranch />
+            Fork as new scene
+          </Button>
+          <Button disabled={busy || baseLoading} onClick={() => decide("accept")}>
+            <Check />
+            {proposal.mode === "create-scene" ? "Create scene" : "Accept as revision"}
+          </Button>
+        </div>
+      ) : proposal.status === "outdated" ? (
+        <div className="action-row">
+          <p className="hint">
+            The target scene changed since this draft was written. You can still fork it into a new
+            scene.
+          </p>
+          <Button disabled={busy} onClick={() => decide("fork")}>
+            <GitBranch />
+            Fork as new scene
+          </Button>
+        </div>
+      ) : (
+        <div className="action-row">
+          <p className="hint">
+            This draft was {proposal.status}. Prior author revisions stay immutable in Revision history.
+          </p>
+          {proposal.appliedSceneId && (
+            <Button
+              onClick={() => {
+                if (proposal.appliedSceneId) onApplied(proposal.appliedSceneId);
+                onClose();
+              }}
+            >
+              Open scene
+            </Button>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+function Compare({
+  previous,
+  current,
+  addedLabel = "Restored",
+}: {
+  previous: Scene;
+  current: Scene;
+  addedLabel?: string;
+}) {
   const [mode, setMode] = useState<"words" | "sentences" | "paragraphs" | "text">("words");
   const diff = useMemo(() => {
     if (mode === "text" || previous.id === current.id) return;
@@ -218,13 +474,23 @@ function Compare({ previous, current }: { previous: Scene; current: Scene }) {
         )}
       </div>
       {previous.id !== current.id && (
-        <p className="hint">
-          {mode === "text"
-            ? "Saved version"
-            : diff
-              ? "What restoring this version will change. Formatting is hidden."
-              : "Large change. Showing the saved text."}
-        </p>
+        <div className="revision-legend-row">
+          <p className="hint">
+            {mode === "text"
+              ? "Saved version"
+              : diff
+                ? addedLabel === "Proposed"
+                  ? "Comparing proposed draft against current scene."
+                  : "What restoring this version will change. Formatting is hidden."
+                : "Large change. Showing the saved text."}
+          </p>
+          {diff && (
+            <span className="diff-legend" aria-hidden="true">
+              <del>Current</del>
+              <ins>{addedLabel}</ins>
+            </span>
+          )}
+        </div>
       )}
       <div className="revision-copy">
         {diff
@@ -283,6 +549,14 @@ export function RevisionHistory({
               <strong>
                 {revisionLabels[item.reason]} · v{history.length - i}
               </strong>
+              {item.provenance?.origin === "agent" && (
+                <small>
+                  Agent · {formatSkillRole(item.provenance.skill)}
+                  {item.provenance.modelId
+                    ? ` · ${formatModelBadge(item.provenance.modelId, session.snapshot().catalog, Boolean(window.bookbind?.remoteHost))}`
+                    : ""}
+                </small>
+              )}
               <small>{dateLabel(item.createdAt)}</small>
               <small>
                 {countLabel(item.words, "word")}

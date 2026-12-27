@@ -71,6 +71,15 @@ export function StoryMap({
   }, [book, briefThreadId]);
   const nodesById = useMemo(() => new Map(map.nodes.map((node) => [node.id, node])), [map.nodes]);
   const selected = (selectedId ? nodesById.get(selectedId) : undefined) ?? map.nodes[0];
+  const graphViewBox = useMemo(() => {
+    if (map.nodes.length === 0 || map.nodes.length > 3) return "0 0 720 420";
+    const ys = map.nodes.map((node) => node.y);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const top = Math.max(0, Math.round(minY - 56));
+    const height = Math.max(144, Math.min(420 - top, Math.round(maxY - top + 76)));
+    return `0 ${top} 720 ${height}`;
+  }, [map.nodes]);
 
   return (
     <section className="story-map" aria-label="Story map">
@@ -446,6 +455,63 @@ export function StoryMap({
 
         <div className="story-map-section">
           <div className="story-map-section-head">
+            <h3>Scene timeline</h3>
+            <span className="hint">Narrative sequence, appearances, and continuity status.</span>
+          </div>
+          {map.timeline.length === 0 ? (
+            <p className="hint">Create or import a scene to build your manuscript timeline.</p>
+          ) : (
+            <ol className="story-map-timeline">
+              {map.timeline.map((item) => (
+                <li className="story-map-scene" key={item.sceneId}>
+                  <div className="story-map-scene-head">
+                    <div className="story-map-scene-title">
+                      <span className="eyebrow">Scene {String(item.order).padStart(2, "0")}</span>
+                      <strong>{item.title}</strong>
+                      <span className="hint">{item.words} words</span>
+                    </div>
+                    <div className="action-row">
+                      <span className="story-map-status" data-issues={item.issueCount > 0}>
+                        {item.issueCount > 0 ? <CircleAlert size={14} /> : <BookCheck size={14} />}
+                        {item.issueCount > 0
+                          ? `${item.issueCount} ${item.issueCount === 1 ? "issue" : "issues"}`
+                          : item.exceptionCount > 0
+                            ? `${item.exceptionCount} intentional`
+                            : "Clear"}
+                      </span>
+                      <Button size="sm" variant="ghost" onClick={() => onOpenScene(item.sceneId)}>
+                        Open scene
+                        <ArrowRight size={14} />
+                      </Button>
+                    </div>
+                  </div>
+                  {item.excerpt && <p className="story-map-excerpt">{item.excerpt}</p>}
+                  {item.entityIds.length > 0 && (
+                    <div className="story-map-facts">
+                      {item.entityIds.map((entityId) => {
+                        const entity = nodesById.get(entityId);
+                        if (!entity) return null;
+                        return (
+                          <button
+                            type="button"
+                            className="story-map-chip"
+                            key={entity.id}
+                            onClick={() => onOpenEntry(entity.id)}
+                          >
+                            {entity.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+
+        <div className="story-map-section">
+          <div className="story-map-section-head">
             <h3>Entity connections</h3>
             <span className="hint">Solid lines link canon facts; dashed lines show shared scenes.</span>
           </div>
@@ -461,7 +527,8 @@ export function StoryMap({
             <div className="story-map-canvas-wrap">
               <svg
                 className="story-map-svg"
-                viewBox="0 0 720 420"
+                data-sparse={map.nodes.length <= 3}
+                viewBox={graphViewBox}
                 role="img"
                 aria-label="Story entity relationship graph"
               >
@@ -561,125 +628,80 @@ export function StoryMap({
           )}
         </div>
 
-        <div className="story-map-section">
-          <div className="story-map-section-head">
-            <h3>Scene timeline</h3>
-            <span className="hint">Narrative sequence, appearances, and continuity status.</span>
-          </div>
-          {map.timeline.length === 0 ? (
-            <p className="hint">Create or import a scene to build your manuscript timeline.</p>
-          ) : (
-            <ol className="story-map-timeline">
-              {map.timeline.map((item) => (
-                <li className="story-map-scene" key={item.sceneId}>
-                  <div className="story-map-scene-head">
-                    <div className="story-map-scene-title">
-                      <span className="eyebrow">Scene {String(item.order).padStart(2, "0")}</span>
-                      <strong>{item.title}</strong>
-                      <span className="hint">{item.words} words</span>
-                    </div>
-                    <div className="action-row">
-                      <span className="story-map-status" data-issues={item.issueCount > 0}>
-                        {item.issueCount > 0 ? <CircleAlert size={14} /> : <BookCheck size={14} />}
-                        {item.issueCount > 0
-                          ? `${item.issueCount} ${item.issueCount === 1 ? "issue" : "issues"}`
-                          : item.exceptionCount > 0
-                            ? `${item.exceptionCount} intentional`
-                            : "Clear"}
-                      </span>
-                      <Button size="sm" variant="ghost" onClick={() => onOpenScene(item.sceneId)}>
-                        Open scene
-                        <ArrowRight size={14} />
-                      </Button>
-                    </div>
-                  </div>
-                  {item.excerpt && <p className="story-map-excerpt">{item.excerpt}</p>}
-                  {item.entityIds.length > 0 && (
-                    <div className="story-map-facts">
-                      {item.entityIds.map((entityId) => {
-                        const entity = nodesById.get(entityId);
-                        if (!entity) return null;
-                        return (
-                          <button
-                            type="button"
-                            className="story-map-chip"
-                            key={entity.id}
-                            onClick={() => onOpenEntry(entity.id)}
-                          >
-                            {entity.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
-
         {lineage.nodes.length > 0 && (
           <div className="story-map-section">
             <div className="story-map-section-head">
               <h3>Creative thread lineage</h3>
-              <span className="hint">Branch history, active skills, and compact resume briefs.</span>
+              <span className="hint">Branch history, active partners, and resume briefs.</span>
             </div>
             <ul className="story-map-timeline">
-              {lineage.nodes.map((node) => (
-                <li
-                  className="story-map-scene"
-                  key={node.threadId}
-                  style={{ marginLeft: `${Math.min(node.depth, 4) * 18}px` }}
-                >
-                  <div className="story-map-scene-head">
-                    <div className="story-map-scene-title">
-                      {node.depth > 0 && <GitBranch size={14} />}
-                      <strong>{node.title}</strong>
-                      <span className="hint">
-                        {node.messageCount} {node.messageCount === 1 ? "message" : "messages"} ·{" "}
-                        {node.proposalCount} {node.proposalCount === 1 ? "proposal" : "proposals"}
-                      </span>
-                    </div>
-                    <div className="action-row">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          setBriefThreadId((current) =>
-                            current === node.threadId ? null : node.threadId,
-                          )
-                        }
-                      >
-                        {briefThreadId === node.threadId ? "Hide brief" : "Context brief"}
-                      </Button>
-                      {onOpenThread && (
-                        <Button size="sm" variant="outline" onClick={() => onOpenThread(node.threadId)}>
-                          Open thread
-                          <ArrowRight size={14} />
+              {lineage.nodes.map((node) => {
+                const visibleSkills = node.skillsUsed.filter(
+                  (s) =>
+                    s !== "lead-editor-plan" &&
+                    s !== "lead-editor-critique" &&
+                    s !== "lead-editor-synthesize",
+                );
+                return (
+                  <li
+                    className="story-map-scene"
+                    key={node.threadId}
+                    style={{ marginLeft: `${Math.min(node.depth, 4) * 18}px` }}
+                  >
+                    <div className="story-map-scene-head">
+                      <div className="story-map-scene-title">
+                        {node.depth > 0 && <GitBranch size={14} />}
+                        <strong>{node.title}</strong>
+                        <span className="hint">
+                          {node.messageCount} {node.messageCount === 1 ? "message" : "messages"} ·{" "}
+                          {node.proposalCount} {node.proposalCount === 1 ? "proposal" : "proposals"}
+                        </span>
+                      </div>
+                      <div className="action-row">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setBriefThreadId((current) =>
+                              current === node.threadId ? null : node.threadId,
+                            )
+                          }
+                        >
+                          {briefThreadId === node.threadId ? "Hide brief" : "Context brief"}
                         </Button>
-                      )}
+                        {onOpenThread && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onOpenThread(node.threadId)}
+                          >
+                            Open thread
+                            <ArrowRight size={14} />
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  {(node.delegated || node.skillsUsed.length > 0 || node.hasUnsentDraft) && (
-                    <div className="story-map-facts">
-                      {node.delegated && (
-                        <span className="story-map-chip">
-                          delegated · {formatSkillRole(node.delegated.role)}
-                        </span>
-                      )}
-                      {node.skillsUsed.map((skill) => (
-                        <span className="story-map-chip" key={skill}>
-                          {skill}
-                        </span>
-                      ))}
-                      {node.hasUnsentDraft && <span className="story-map-chip">unsent draft</span>}
-                    </div>
-                  )}
-                  {brief && brief.threadId === node.threadId && (
-                    <pre className="story-map-brief">{brief.markdown}</pre>
-                  )}
-                </li>
-              ))}
+                    {(node.delegated || visibleSkills.length > 0 || node.hasUnsentDraft) && (
+                      <div className="story-map-facts">
+                        {node.delegated && (
+                          <span className="story-map-chip">
+                            delegated · {formatSkillRole(node.delegated.role)}
+                          </span>
+                        )}
+                        {visibleSkills.map((skill) => (
+                          <span className="story-map-chip" key={skill}>
+                            {formatSkillRole(skill)}
+                          </span>
+                        ))}
+                        {node.hasUnsentDraft && <span className="story-map-chip">unsent draft</span>}
+                      </div>
+                    )}
+                    {brief && brief.threadId === node.threadId && (
+                      <pre className="story-map-brief">{brief.markdown}</pre>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}

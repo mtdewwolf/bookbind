@@ -35,10 +35,46 @@ export function restoreCopy(input: Archive): Archive {
   const copy: Archive = structuredClone(input);
   const now = Date.now();
   for (const run of copy.book.runs) {
-    if (run.status !== "running") continue;
+    if (run.status !== "running" && run.status !== "queued") continue;
     run.status = "interrupted";
     run.finishedAt = now;
     run.error = ARCHIVED_RUN_INTERRUPTED;
+  }
+  if (copy.book.batches) {
+    for (const batch of copy.book.batches) {
+      const inFlight =
+        batch.status === "planning" ||
+        batch.status === "executing" ||
+        batch.status === "critiquing" ||
+        batch.status === "synthesizing";
+      if (!inFlight) continue;
+      batch.status = "interrupted";
+      batch.updatedAt = now;
+      batch.finishedAt = now;
+      for (const task of batch.tasks) {
+        if (task.status === "queued" || task.status === "running") {
+          task.status = "interrupted";
+          task.error = ARCHIVED_RUN_INTERRUPTED;
+          task.finishedAt = now;
+        }
+      }
+      if (
+        batch.critique &&
+        (batch.critique.status === "pending" || batch.critique.status === "running")
+      ) {
+        batch.critique.status = "interrupted";
+        batch.critique.error = ARCHIVED_RUN_INTERRUPTED;
+        batch.critique.finishedAt = now;
+      }
+      if (
+        batch.synthesis &&
+        (batch.synthesis.status === "pending" || batch.synthesis.status === "running")
+      ) {
+        batch.synthesis.status = "interrupted";
+        batch.synthesis.error = ARCHIVED_RUN_INTERRUPTED;
+        batch.synthesis.finishedAt = now;
+      }
+    }
   }
   copy.book.project.id = randomUUID();
   // A restored snapshot must never become a new authority for the live series.
@@ -194,8 +230,11 @@ function verify(input: Archive): void {
     }
     threads.set(thread.id, thread);
   });
-  for (const batch of delegationBatches.values()) {
-    if (batch.roles.size < 2 || batch.roles.size > 4)
+  const orchestratedBatchIds = new Set((book.batches ?? []).map((item) => item.id));
+  for (const [batchId, batch] of delegationBatches.entries()) {
+    const minRoles = orchestratedBatchIds.has(batchId) ? 1 : 2;
+    const maxRoles = orchestratedBatchIds.has(batchId) ? 6 : 4;
+    if (batch.roles.size < minRoles || batch.roles.size > maxRoles)
       throw new Rejected(`Archive thread ${batch.index} has an invalid delegation batch size.`);
   }
 
@@ -351,6 +390,84 @@ function verify(input: Archive): void {
     if (!bound) throw new Rejected(`Archive exception ${index} is not bound to the manuscript.`);
     exceptions.add(exception.id);
   });
+
+  const batchIds = new Set<string>();
+  if (book.batches) {
+    book.batches.forEach((batch, index) => {
+      if (batchIds.has(batch.id)) throw new Rejected(`Archive batch ${index} repeats an id.`);
+      batchIds.add(batch.id);
+      if (!threads.has(batch.parentThreadId))
+        throw new Rejected(`Archive batch ${index} names an unknown parent thread.`);
+      if (batch.forkAt > book.messages.length)
+        throw new Rejected(`Archive batch ${index} has an invalid fork boundary.`);
+      if (batch.planRunId !== null && !runs.has(batch.planRunId))
+        throw new Rejected(`Archive batch ${index} names an unknown planning run.`);
+      if (batch.critique?.runId && !runs.has(batch.critique.runId))
+        throw new Rejected(`Archive batch ${index} names an unknown critique run.`);
+      if (batch.synthesis?.runId && !runs.has(batch.synthesis.runId))
+        throw new Rejected(`Archive batch ${index} names an unknown synthesis run.`);
+      if (batch.synthesis?.messageId && !messages.has(batch.synthesis.messageId))
+        throw new Rejected(`Archive batch ${index} names an unknown synthesis message.`);
+      const taskIds = new Set<string>();
+      for (const task of batch.tasks) {
+        if (taskIds.has(task.taskId)) throw new Rejected(`Archive batch ${index} repeats a task id.`);
+        taskIds.add(task.taskId);
+        const child = threads.get(task.childThreadId);
+        if (
+          !child ||
+          child.parentId !== batch.parentThreadId ||
+          child.delegated?.batchId !== batch.id ||
+          child.delegated.role !== task.role
+        )
+          throw new Rejected(`Archive batch ${index} names an unlinked child thread.`);
+        if (task.runId !== null) {
+          const taskRun = runs.get(task.runId);
+          if (!taskRun || taskRun.threadId !== task.childThreadId)
+            throw new Rejected(`Archive batch ${index} names an unknown task run.`);
+        }
+      }
+    });
+  }
+
+  if (book.draftProposals) {
+    const proposalIds = new Set<string>();
+    const sceneIds = new Set(revisions.map((item) => item.sceneId));
+    book.draftProposals.forEach((proposal, index) => {
+      if (proposalIds.has(proposal.id))
+        throw new Rejected(`Archive draft proposal ${index} repeats an id.`);
+      proposalIds.add(proposal.id);
+      if (proposal.batchId !== null && !batchIds.has(proposal.batchId))
+        throw new Rejected(`Archive draft proposal ${index} names an unknown batch.`);
+      if (!threads.has(proposal.threadId))
+        throw new Rejected(`Archive draft proposal ${index} names an unknown thread.`);
+      const propRun = runs.get(proposal.runId);
+      if (!propRun || propRun.threadId !== proposal.threadId)
+        throw new Rejected(`Archive draft proposal ${index} names an unknown run.`);
+      if (proposal.mode !== "create-scene" && proposal.sceneId === null)
+        throw new Rejected(`Archive draft proposal ${index} is missing its target scene.`);
+      if (proposal.baseRevisionId !== null) {
+        const base = history.get(proposal.baseRevisionId);
+        if (!base || base.sceneId !== proposal.sceneId)
+          throw new Rejected(`Archive draft proposal ${index} has an invalid base revision.`);
+      }
+      if (proposal.appliedRevisionId !== null) {
+        const applied = history.get(proposal.appliedRevisionId);
+        if (
+          !applied ||
+          (proposal.appliedSceneId !== null && applied.sceneId !== proposal.appliedSceneId)
+        )
+          throw new Rejected(`Archive draft proposal ${index} names an unknown applied revision.`);
+      }
+      if (proposal.appliedSceneId !== null && !sceneIds.has(proposal.appliedSceneId))
+        throw new Rejected(`Archive draft proposal ${index} names an unknown applied scene.`);
+      if (
+        proposal.status === "pending"
+          ? proposal.decidedAt !== null
+          : proposal.status !== "outdated" && proposal.decidedAt === null
+      )
+        throw new Rejected(`Archive draft proposal ${index} disagrees with its decision.`);
+    });
+  }
 
   const referencedHashes = new Set<string>();
   if (book.spreads) {

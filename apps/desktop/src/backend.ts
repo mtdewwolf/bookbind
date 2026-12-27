@@ -132,6 +132,7 @@ export class Backend {
       "TEMP",
       "LANG",
       "CODEX_HOME",
+      "BOOKBIND_ANTIGRAVITY",
       "BOOKBIND_CODEX",
       "BOOKBIND_OPENCODE",
       "BOOKBIND_GEMINI_KEY",
